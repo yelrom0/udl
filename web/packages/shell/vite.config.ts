@@ -31,6 +31,10 @@ function apiDocs(): Plugin {
 			for (const file of listed.starts) {
 				copyFileSync(resolve(starts, file), resolve(out, file));
 			}
+			const fonts = resolve(repo, "web/packages/shell/src/fonts/inter");
+			for (const file of ["inter-latin-wght-normal.woff2", "inter-latin-wght-italic.woff2"]) {
+				copyFileSync(resolve(fonts, file), resolve(out, file));
+			}
 		},
 	};
 }

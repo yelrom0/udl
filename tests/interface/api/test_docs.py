@@ -25,6 +25,7 @@ def _make(root: Path) -> FastAPI:
         "redoc.standalone.js",
         "swagger-initializer.js",
         "redoc-initializer.js",
+        "font.css",
     ):
         (root / name).write_text("// " + name)
     app = FastAPI(docs_url=None, redoc_url=None)

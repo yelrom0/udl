@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
 
@@ -76,17 +76,130 @@ export function specHeadings(text: string): readonly Entry[] {
 }
 
 /**
+ * Add the scroll wrapper and, when the browser can copy, a copy button around every code block
+ * (45.20) — at any depth, so a block inside a numbered step or a quote has one too. The button
+ * is our own markup, added after DOMPurify has run, never taken from the text.
+ */
+function withCodeButtons(html: string, canCopy: boolean): string {
+	const page = new DOMParser().parseFromString(html, "text/html");
+	for (const claimed of page.querySelectorAll("[data-copy-code]")) {
+		claimed.removeAttribute("data-copy-code");
+	}
+	for (const pre of page.querySelectorAll("pre")) {
+		const wrapper = page.createElement("div");
+		wrapper.className = "code-block relative min-w-0 max-w-full";
+		pre.className = "overflow-x-auto rounded-lg bg-base-200 p-3 text-xs";
+		pre.replaceWith(wrapper);
+		wrapper.appendChild(pre);
+		if (!canCopy) {
+			continue;
+		}
+		const button = page.createElement("button");
+		button.type = "button";
+		button.className = "btn btn-xs btn-ghost absolute right-2 top-2";
+		button.setAttribute("aria-label", "Copy code block");
+		button.setAttribute("data-copy-code", "");
+		button.textContent = "Copy";
+		wrapper.appendChild(button);
+	}
+	return page.body.innerHTML;
+}
+
+/**
  * Markdown, drawn (29.2): an agent's spec, note or question is text it wrote, so it is
  * sanitised before it is drawn — no script, no handler, no inline style — and its links open in
- * a new tab.
+ * a new tab. Every code block gets a copy button (45.20), at any depth.
  */
 export function Markdown({ text, prefix }: MarkdownProps) {
 	const html = useMemo(() => markdownOf(text, prefix), [text, prefix]);
+	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+	const canCopy = typeof clipboard?.writeText === "function";
+	const shown = useMemo(() => withCodeButtons(html, canCopy), [html, canCopy]);
+	const container = useRef<HTMLDivElement | null>(null);
+	const timers = useRef(new Map<HTMLButtonElement, number>());
+	const announceTimer = useRef<number | null>(null);
+	const [announcement, setAnnouncement] = useState("");
+	useEffect(
+		() => () => {
+			for (const timer of timers.current.values()) {
+				window.clearTimeout(timer);
+			}
+			timers.current.clear();
+			if (announceTimer.current !== null) {
+				window.clearTimeout(announceTimer.current);
+			}
+		},
+		[],
+	);
+	useEffect(() => {
+		const element = container.current;
+		if (element === null) {
+			return;
+		}
+		const handle = (event: Event): void => {
+			if (!(event.target instanceof Element)) {
+				return;
+			}
+			const button = event.target.closest("button[data-copy-code]");
+			if (!(button instanceof HTMLButtonElement)) {
+				return;
+			}
+			const block = button.parentElement?.querySelector("pre");
+			if (block === null || block === undefined) {
+				return;
+			}
+			const writing = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+			if (writing === undefined) {
+				return;
+			}
+			void (async () => {
+				try {
+					await writing.writeText(block.textContent ?? "");
+				} catch {
+					return;
+				}
+				button.textContent = "Copied";
+				button.setAttribute("aria-label", "Copied");
+				const previous = timers.current.get(button);
+				if (previous !== undefined) {
+					window.clearTimeout(previous);
+				}
+				timers.current.set(
+					button,
+					window.setTimeout(() => {
+						button.textContent = "Copy";
+						button.setAttribute("aria-label", "Copy code block");
+						timers.current.delete(button);
+					}, 1500),
+				);
+				setAnnouncement("Copied");
+				if (announceTimer.current !== null) {
+					window.clearTimeout(announceTimer.current);
+				}
+				announceTimer.current = window.setTimeout(() => {
+					setAnnouncement("");
+					announceTimer.current = null;
+				}, 1500);
+			})();
+		};
+		element.addEventListener("click", handle);
+		return () => {
+			element.removeEventListener("click", handle);
+		};
+	}, []);
 	return (
 		<div
-			className="flex flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5"
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
+			className="flex min-w-0 flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5"
+			ref={container}
+		>
+			<div
+				className="contents"
+				// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
+				dangerouslySetInnerHTML={{ __html: shown }}
+			/>
+			<output aria-live="polite" className="sr-only">
+				{announcement}
+			</output>
+		</div>
 	);
 }

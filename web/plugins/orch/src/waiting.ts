@@ -9,7 +9,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
-import { coalesced, on } from "./stores/once";
+import { coalesced, on, whenLiveBack } from "./stores/once";
 import { openWorkspace, workspaceHrefIn } from "./workspace";
 
 export { openWorkspace };
@@ -24,6 +24,7 @@ export interface WaitingLine {
 	readonly blocking: boolean;
 	readonly since: string | null;
 	readonly task: string | null;
+	readonly owner_kind?: string | null;
 }
 
 /** What the bell reads: every line, the workspaces that failed, and the workspaces asked. */
@@ -55,7 +56,10 @@ const WATCHED: readonly string[] = [
 	"orch.agent.model_switched",
 	"orch.question.asked",
 	"orch.question.answered",
+	"orch.question.closed",
 	"orch.action.needed",
+	"orch.action.finished",
+	"orch.action.dropped",
 	"orch.agent.idle",
 ];
 
@@ -69,6 +73,7 @@ export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine
 		if (kind === "" || key === "") {
 			continue;
 		}
+		const ownerKind = asText(one.owner_kind);
 		found.push({
 			workspace,
 			kind,
@@ -78,6 +83,7 @@ export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine
 			blocking: one.blocking === true,
 			since: typeof one.since === "string" ? one.since : null,
 			task: typeof one.task === "string" && one.task !== "" ? one.task : null,
+			owner_kind: ownerKind === "" ? null : ownerKind,
 		});
 	}
 	return found;
@@ -131,6 +137,26 @@ export function waitingHref(line: WaitingLine): string {
 	if (line.kind === "merge") {
 		const hash = line.task === null ? "" : `#merge-${encodeURIComponent(line.task)}`;
 		return `${base("/p/orch/merge")}${hash}`;
+	}
+	if (line.kind === "action") {
+		return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+	}
+	if (line.kind === "answer") {
+		const pages: Readonly<Record<string, string>> = {
+			task: "tasks",
+			feature: "features",
+			question: "questions",
+			action: "actions",
+		};
+		const owner = line.owner_kind ?? undefined;
+		if (owner === "action") {
+			return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+		}
+		const page = owner === undefined ? undefined : pages[owner];
+		if (page !== undefined) {
+			return base(`/p/orch/${page}/${encodeURIComponent(line.key)}`);
+		}
+		return base("/p/orch/inbox");
 	}
 	if (line.task !== null) {
 		return base(`/p/orch/tasks/${encodeURIComponent(line.task)}`);
@@ -246,9 +272,14 @@ export function useWaiting(ctx: UIContext): WaitingState {
 		});
 
 		void allReads.ask();
-		const unsubscribes = on(ctx, WATCHED, () => {
-			void openReads.ask();
-		});
+		const unsubscribes = [
+			...on(ctx, WATCHED, () => {
+				void openReads.ask();
+			}),
+			whenLiveBack(ctx, () => {
+				void allReads.ask();
+			}),
+		];
 		const visible = (): void => {
 			if (document.visibilityState === "visible") {
 				void allReads.ask();
