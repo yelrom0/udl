@@ -299,6 +299,7 @@ describe("the agents' page (29.6)", () => {
 			host: "local",
 			model: "deepseek-v4.1",
 			fallbacks: [],
+			sign_ins: [],
 			role: "implementer",
 			brief: "You build udl.",
 			max_open_tasks: 3,

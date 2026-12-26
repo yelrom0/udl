@@ -38,6 +38,7 @@ function runner(over: Partial<Runner> = {}): Runner {
 		signed_in: true,
 		version: "2.0.0",
 		models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+		sign_ins: [],
 		...over,
 	};
 }

@@ -697,6 +697,8 @@ export interface Runner {
 	readonly signed_in: boolean;
 	readonly version: string;
 	readonly models: readonly RunnerModel[];
+	/** The named sign-ins this harness has on this host (62.12). */
+	readonly sign_ins: readonly string[];
 }
 
 /** One row of a merge list, as the operation sends it. */
@@ -1390,6 +1392,9 @@ export function runnersOf(value: JsonValue | undefined): Runner[] {
 				const each = asObject(model);
 				return { id: asText(each.id), name: asText(each.name) };
 			}),
+			sign_ins: asArray(one.sign_ins)
+				.map((signIn) => asText(asObject(signIn).name))
+				.filter((name) => name !== "" && name !== "Default"),
 		};
 	});
 }

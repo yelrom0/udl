@@ -131,6 +131,10 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						{agent.fallbacks.length > 0 && (
 							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
 						)}
+						<span className="text-xs opacity-70">{`Sign-in: ${info.sign_in}`}</span>
+						{info.sign_ins.length > 0 && (
+							<span className="text-xs opacity-70">{`Sign-ins: ${info.sign_ins.join(", ")}`}</span>
+						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 					</div>
 					<div className="flex flex-wrap gap-2">
@@ -286,6 +290,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 											{session.cost !== null && <span>{`$${session.cost.toFixed(2)}`}</span>}
 											{session.task !== "" && <span>{`on ${session.task}`}</span>}
 										</p>
+										{transcript === null ? null : (
+											<p className="text-xs opacity-70">{`Sign-in: ${transcript.sign_in}`}</p>
+										)}
 										<Transcript said={transcript?.events ?? []} />
 										{session.id === current?.id && (
 											<form
