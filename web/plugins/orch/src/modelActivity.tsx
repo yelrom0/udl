@@ -235,9 +235,7 @@ export const ModelActivity: Component<AIModelProps> = ({
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">Now</h2>
 				{state.now.length === 0 ? (
-					answered && (
-						<p className="text-sm opacity-70">Nothing is running on this model now.</p>
-					)
+					answered && <p className="text-sm opacity-70">Nothing is running on this model now.</p>
 				) : (
 					<ul aria-label="Now" className="flex flex-col gap-1">
 						{state.now.map((row) => (
