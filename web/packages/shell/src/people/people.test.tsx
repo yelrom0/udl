@@ -314,6 +314,9 @@ describe("signing in to a hub", () => {
 		draw("/ui/login");
 
 		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
+		const heading = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(heading.textContent?.trim()).toBe("");
 		expect(screen.getByLabelText("Password")).toBeTruthy();
 		expect(screen.getByLabelText("Code or recovery code")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Use a passkey" })).toBeTruthy();
@@ -321,6 +324,9 @@ describe("signing in to a hub", () => {
 		expect(screen.queryByLabelText("API key")).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: "Sign in as the hub's owner" }));
+		const owner = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(owner.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(owner.textContent?.trim()).toBe("");
 		expect(screen.getByText("udl web open")).toBeTruthy();
 		expect(screen.getByLabelText("API key")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Back to signing in" }));
@@ -343,6 +349,8 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The database is away");
+		const heading = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
 		expect(screen.queryByText(/isn't paired/)).toBeNull();
 		expect(screen.queryByLabelText("API key")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -5031,6 +5039,37 @@ describe("connected programs on the account page", () => {
 		expect(writeText).toHaveBeenCalledWith(
 			"codex mcp add udl --url https://hub.example/w/default/mcp",
 		);
+	});
+
+	it("names the step that could not be copied, not the prompt", async () => {
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByRole("heading", { name: "Set up with your AI" })).toBeTruthy();
+		const steps = screen.getByLabelText("Claude Code steps");
+		fireEvent.click(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }));
+		expect(within(steps).getByRole("alert").textContent).toContain(
+			"Could not copy step 2. Select the command and copy it by hand.",
+		);
+		expect(within(steps).queryByText(/Select the prompt/)).toBeNull();
+		expect(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }).textContent).toBe(
+			"Copy",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(screen.getByText("Could not copy. Select the prompt and copy it by hand.")).toBeTruthy();
 	});
 
 	it("shows one sentence and no steps when setup is not available", async () => {

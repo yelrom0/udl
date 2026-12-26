@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { findInRoot } from "../root";
 import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
@@ -130,6 +131,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	// when the list only arrives after the page opened — once per address, so a later read of
 	// the list does not pull the page back while somebody reads or types elsewhere.)
 	const scrolled = useRef<string | null>(null);
+	const root = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const follow = (): void => {
 			const hash = window.location.hash;
@@ -145,7 +147,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 			if (!actions.some((one) => one.key === id)) {
 				return;
 			}
-			const found = document.getElementById(id);
+			const found = findInRoot(root.current, id);
 			if (found === null) {
 				return;
 			}
@@ -175,7 +177,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	};
 
 	return (
-		<div className="flex flex-col gap-3">
+		<div className="flex flex-col gap-3" ref={root}>
 			{failed !== null && said !== null && said !== "" && (
 				<p className="alert alert-error alert-soft text-sm" role="alert">
 					{failed}: {said}

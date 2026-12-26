@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace } from "./helpers";
 
@@ -73,6 +74,26 @@ test("a to-do can be read, copied and finished from the inbox (45.20)", async ({
 		"href",
 		"https://github.com/yelrom0/udl/issues/45",
 	);
+
+	const shots = process.env.UDL_E2E_SHOTS?.trim();
+	if (shots) {
+		mkdirSync(shots, { recursive: true });
+		const theme =
+			(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+			testInfo.project.name;
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.screenshot({
+			path: `${shots}/45.17-final-actions-1280-${theme}.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 360, height: 800 });
+		await page.goto(page.url());
+		await expect(row).toBeVisible();
+		await page.screenshot({
+			path: `${shots}/45.17-final-actions-360-${theme}.png`,
+			fullPage: true,
+		});
+	}
 
 	// (A phone's width: the long command scrolls inside its block, not the page.)
 	await page.setViewportSize({ width: 360, height: 800 });

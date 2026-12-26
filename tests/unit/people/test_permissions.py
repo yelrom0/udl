@@ -212,6 +212,7 @@ def test_built_in_roles_only_allow_never_deny() -> None:
             "agent-answers",
             "agent-reviews",
             "agent-plans",
+            "agent-makes-agents",
             "agent-reviewer",
             "automation-basic",
         }

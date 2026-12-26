@@ -119,6 +119,7 @@ from udl.plugins.apps.orch.models import (
     PullReader,
     PullState,
     QuestionState,
+    ReportText,
     Size,
     Spec,
     State,
@@ -132,6 +133,7 @@ from udl.plugins.apps.orch.models import (
     default_repo_guards,
     guards_from_old,
     is_object_dict,
+    period_ordered,
 )
 from udl.plugins.apps.orch.models import (
     Guard as Guard,
@@ -367,7 +369,7 @@ class Task(Record):
     Its `state` is set only by `orch.transitions.move()`: no code path writes it directly."""
 
     kind = "orch_task"
-    indexed = ("project", "feature", "key", "assignee", "position")
+    indexed = ("project", "feature", "key", "state", "assignee", "position")
     unique = (("project", "key"),)
 
     project: Name
@@ -468,6 +470,49 @@ class Note(Record):
             note_kind=NoteKind.SYSTEM,
             text="Moved to deepseek-b's queue: ernie-c must stop working on it.",
             author="udl",
+        )
+
+
+class AgentReport(Record):
+    """A supervisor's summary of what is going on (45.33): immutable once written; its author
+    or somebody who may write to its project can delete it."""
+
+    kind = "orch_report"
+    indexed = ("project", "at")
+
+    project: Name
+    """The project it is about."""
+    author: str = ""
+    """Who wrote it: an agent's name, or `user:<handle>`."""
+    agent: Name | None = None
+    """The agent that wrote it, when an agent did."""
+    session: UUID | None = None
+    """The session the agent wrote it in, when it has one."""
+    text: ReportText
+    """What it says, as markdown (1 to 16 KiB)."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was written."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        period_ordered(self.period_from, self.period_to)
+        return self
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            author="claude",
+            agent="claude",
+            session=UUID("7f3a1c2e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            text="## What is going on\n\nAll quiet on the build.",
+            period_from=datetime(2026, 12, 26, 12, 0, tzinfo=UTC),
+            period_to=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
+            at=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
         )
 
 
@@ -824,10 +869,12 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager", "owner")
+    indexed = ("name", "role", "manager", "owner", "made_by")
     unique = (("name",),)
 
     name: Name
+    made_by: Name | None = None
+    """The agent or person that made it (None: made before 62.14, or by udl itself)."""
     owner: Name | None = None
     """The handle of the user who owns it (None: the server's owner)."""
     title: Title
@@ -873,16 +920,19 @@ class Agent(Record):
 
         powers = tuple(
             power
-            for power in ("assign", "answer", "review", "plan")
+            for power in ("assign", "answer", "review", "plan", "agents")
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)
 
     def powers(self) -> ManagerPowers:
-        """The manager powers its access roles give (57.4), agreeing with `manages`."""
-        from udl.plugins.apps.orch.agents import powers_for_access
+        """The manager powers its built-in access roles give (57.4), agreeing with `manages`."""
+        from udl.people.permissions import workspace_statements
+        from udl.plugins.apps.orch.agents import powers_for_statements
 
-        return powers_for_access(self.access_roles())
+        return powers_for_statements(
+            [statement for name in self.access_roles() for statement in workspace_statements(name)]
+        )
 
     last_news: str = ""
     """What a manager was last told about its reports (27.8): the same news again is no turn."""
@@ -2288,6 +2338,10 @@ class AgentRecords:
             await self._records.delete(UsageAlert, alert.id)
         for outage in await self._records.list(ModelOutage, RecordQuery(where={"agent": name})):
             await self._records.delete(ModelOutage, outage.id)
+        for child in await self._records.list(
+            Agent, RecordQuery(where={"made_by": f"agent:{name}"})
+        ):
+            await self._records.save(child.model_copy(update={"made_by": agent.made_by}))
         return await self._records.delete(Agent, agent.id)
 
     async def _check_hierarchy(self, agent: Agent) -> None:
@@ -2717,6 +2771,92 @@ class NoteRecords:
                 author="udl",
             )
         )
+
+
+class ReportRecords:
+    """Where orch keeps the supervisor's reports (45.33): newest first, paged, one project or
+    all of them."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    @property
+    def records(self) -> AppRecords:
+        """The records the reports are kept in."""
+        return self._records
+
+    async def add(self, report: AgentReport) -> AgentReport:
+        """Store `report`."""
+        return await self._records.save(report)
+
+    async def get(self, report_id: UUID) -> AgentReport | None:
+        """The report with that id, or None when there is none."""
+        return await self._records.get(AgentReport, report_id)
+
+    def _query(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        order_by: str | None = None,
+    ) -> RecordQuery:
+        chosen = projects
+        if chosen is None and project is not None:
+            chosen = frozenset({project})
+        among = {"project": chosen} if chosen is not None else {}
+        before = {"at": until} if until is not None else {}
+        return RecordQuery(
+            among=among, before=before, limit=limit, offset=offset, order_by=order_by
+        )
+
+    async def reports(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[AgentReport]:
+        """Reports newest first by `at`, then `created_at` and id, for `project`, `projects`
+        or all, paged by the database; `until` keeps those whose `at` is before it."""
+        query = self._query(
+            project=project,
+            projects=projects,
+            until=until,
+            limit=limit,
+            offset=offset,
+            order_by="at",
+        )
+        return await self._records.list(AgentReport, query)
+
+    async def count(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
+    ) -> int:
+        """How many reports match, counted in the database without reading their text."""
+        query = self._query(project=project, projects=projects, until=until)
+        return await self._records.count(AgentReport, query)
+
+    async def oldest_at(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+    ) -> AwareDatetime | None:
+        """The oldest `at` among the reports, read in the database without their text."""
+        query = self._query(project=project, projects=projects)
+        return await self._records.oldest_at(AgentReport, query, "at")
+
+    async def delete(self, report_id: UUID) -> bool:
+        """Delete the report with that id. Returns whether there was one."""
+        return await self._records.delete(AgentReport, report_id)
 
 
 class QuestionRecords:

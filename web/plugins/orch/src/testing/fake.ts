@@ -28,6 +28,8 @@ export interface Fake {
 	closedPanels: string[];
 	emit(type: string, data?: JsonObject): void;
 	listeners(): number;
+	/** Where the page's live connection is now (`live`, `connecting`, `offline`). */
+	setConnection(connection: string): void;
 }
 
 /** The field `path` names in `event`, following its dots (`data.agent`). */
@@ -63,6 +65,8 @@ export function matches(filter: string | JsonObject, event: JsonObject): boolean
 export function fakeCtx(answer: Answer): Fake {
 	const calls: { name: string; request: JsonObject; workspace?: string }[] = [];
 	const kept = new Set<Listener>();
+	let liveState: { connection: string } = { connection: "live" };
+	const liveListeners = new Set<(state: { connection: string }) => void>();
 	const fake: Fake = {
 		// (Filled in below, so the context's own callbacks can push onto these.)
 		ctx: undefined as unknown as UIContext,
@@ -83,6 +87,12 @@ export function fakeCtx(answer: Answer): Fake {
 			}
 		},
 		listeners: () => kept.size,
+		setConnection(connection) {
+			liveState = { connection };
+			for (const listener of [...liveListeners]) {
+				listener(liveState);
+			}
+		},
 	};
 	fake.ctx = {
 		api: null,
@@ -119,7 +129,18 @@ export function fakeCtx(answer: Answer): Fake {
 			},
 		},
 		theme: { mode: "light", name: "light", tokens: {}, onChange: () => () => {} },
-		stores: {},
+		stores: {
+			live: {
+				getState: () => liveState,
+				subscribe: (listener) => {
+					const one = listener as (state: { connection: string }) => void;
+					liveListeners.add(one);
+					return () => {
+						liveListeners.delete(one);
+					};
+				},
+			},
+		},
 		navigate: (to) => {
 			fake.navigations.push(to);
 		},
