@@ -54,6 +54,7 @@ from udl.plugins.apps.orch.records import (
     ProjectRecords,
     ReportRecords,
 )
+from udl.plugins.runners.base import SessionRef
 
 
 def hub_settings() -> HubSettings:
@@ -220,7 +221,7 @@ async def test_an_agent_report_keeps_its_session_when_it_has_one(
         AgentSession(
             agent="boss",
             project="udl",
-            ref={"runner": "fake", "id": "one", "cwd": "/work", "host": "local"},
+            ref=SessionRef(runner="fake", id="one", cwd="/work", host="local"),
         )
     )
     supervisor = Principal(kind=PrincipalKind.AGENT, name="boss", roles=("agent-supervisor",))
