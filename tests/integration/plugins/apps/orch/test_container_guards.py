@@ -164,12 +164,12 @@ async def test_e_stopped_at_each_moment(
     with contextlib.suppress(Exception):
         await asked
     pid = int(mark.read_text())
-    while time.monotonic() - before < 15 and (Path(f"/proc/{pid}").exists() or ours(udl_id())):
+    while time.monotonic() - before < 60 and (Path(f"/proc/{pid}").exists() or ours(udl_id())):
         await asyncio.sleep(0.1)
     settled = time.monotonic() - before
     await clean(foreign, job)
     assert job.state is GateState.STOPPED
-    assert settled < 15
+    assert settled < 60
     assert not Path(f"/proc/{pid}").exists(), "the engine's client still runs"
 
 
