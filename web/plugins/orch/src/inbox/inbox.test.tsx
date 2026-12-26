@@ -512,6 +512,24 @@ describe("the inbox (29.3)", () => {
 		expect(hrefs.some((one) => one.includes("/tasks/A-"))).toBe(false);
 	});
 
+	it("does not repeat a question's text under its title when they are the same", async () => {
+		await drawn([
+			inbox({
+				questions: [
+					question({
+						key: "Q-10",
+						title: "The build is broken",
+						text: "The build is broken",
+						blocking: true,
+					}),
+				],
+			}),
+		]);
+
+		const pinned = screen.getByRole("region", { name: "Blocking" });
+		expect(within(pinned).getAllByText("The build is broken")).toHaveLength(1);
+	});
+
 	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {
 		const until = "2026-12-24T08:00:00Z";
 		await drawn([

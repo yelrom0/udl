@@ -8,7 +8,7 @@
 	--udl-md-border: color-mix(in oklab, var(--udl-md-text) 18%, transparent);
 	--udl-md-soft: color-mix(in oklab, var(--udl-md-text) 6%, transparent);
 	--udl-md-code-bg: color-mix(in oklab, var(--udl-md-text) 7%, var(--color-base-100, #fff));
-	--udl-md-link: var(--color-primary, #422ad5);
+	--udl-md-link: color-mix(in oklab, var(--color-primary, #422ad5) 55%, var(--udl-md-text));
 	--udl-md-command-bg: #0f172a;
 	--udl-md-command-head: #1e293b;
 	--udl-md-command-text: #e2e8f0;
@@ -117,6 +117,10 @@
 
 .udl-md li {
 	min-width: 0;
+}
+
+.udl-md li:has(> input[type="checkbox"]) {
+	list-style: none;
 }
 
 .udl-md li::marker {
@@ -301,7 +305,9 @@
 }
 
 .udl-md .udl-code-command .udl-code-pre {
+	overflow-wrap: anywhere;
 	color: var(--udl-md-command-text);
+	white-space: pre-wrap;
 }
 
 .udl-md .udl-code-command .udl-copy-button {

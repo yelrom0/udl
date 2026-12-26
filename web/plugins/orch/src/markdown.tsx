@@ -126,11 +126,16 @@ function cleaned(html: string): string {
  */
 export function markdownOf(text: string, prefix?: string): string {
 	// (No inline styles: the shell's CSP forbids them, and a spec has no reason to carry one.)
+	// (Strip `<noscript>` before DOMPurify: jsdom parses its inside as bare text, leaving
+	// DOMPurify's FORBID_CONTENTS rule no element to drop.)
+	const parsed = marked
+		.parse(text, { async: false })
+		.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, "");
 	const html = cleaned(
-		DOMPurify.sanitize(marked.parse(text, { async: false }), {
+		DOMPurify.sanitize(parsed, {
 			FORBID_ATTR: ["style"],
 			FORBID_TAGS: ["button", "form", "textarea", "select", "option"],
-			FORBID_CONTENTS: ["button", "form", "textarea", "select", "option"],
+			ADD_FORBID_CONTENTS: ["button", "form", "textarea", "select", "option"],
 		}),
 	);
 	if (prefix === undefined) {
@@ -186,9 +191,12 @@ function copyTextOf(text: string, command: boolean, consoleBlock: boolean): stri
 	const hasPrompt = lines.some((line) => line.startsWith("$ "));
 	if (consoleBlock && hasPrompt) {
 		const chosen = lines.filter((line) => line.startsWith("$ ")).map((line) => line.slice(2));
-		return `${chosen.join("\n")}\n`;
+		return chosen.join("\n").replace(/\n+$/, "");
 	}
-	return lines.map((line) => (line.startsWith("$ ") ? line.slice(2) : line)).join("\n");
+	return lines
+		.map((line) => (line.startsWith("$ ") ? line.slice(2) : line))
+		.join("\n")
+		.replace(/\n+$/, "");
 }
 
 /** Colour a diff's added and removed lines, keeping the signs in the text. */
@@ -298,6 +306,7 @@ function enhanced(html: string, canCopy: boolean): string {
 		pre.replaceWith(wrapper);
 		wrapper.appendChild(pre);
 		pre.className = "udl-code-pre overflow-x-auto";
+		pre.tabIndex = 0;
 		code.setAttribute("class", language === "" ? "" : `language-${language}`);
 		if (diff) {
 			colourDiff(code);
