@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { navigate, onNavigate, routerNavigation } from "./navigation";
+import { anchorClicks, navigate, onNavigate, routerNavigation } from "./navigation";
 
 describe("a plugin's navigation", () => {
 	it("goes through the browser's own history before the page says otherwise", () => {
@@ -37,5 +37,36 @@ describe("a plugin's navigation", () => {
 		go("p/gmail/inbox");
 
 		expect(pushed).toEqual(["/ui/sites", "/ui/p/gmail/inbox"]);
+	});
+
+	it("moves the router on a same-origin link, also inside a shadow root, and leaves others", () => {
+		const pushed: string[] = [];
+		anchorClicks({ push: (path: string) => pushed.push(path) }, "/ui");
+		const host = document.createElement("div");
+		const root = host.attachShadow({ mode: "open" });
+		const inside = document.createElement("a");
+		inside.href = "/ui/p/orch/tasks/29.2?x=1";
+		root.append(inside);
+		document.body.append(host);
+		inside.dispatchEvent(
+			new MouseEvent("click", { bubbles: true, composed: true, cancelable: true }),
+		);
+		expect(pushed).toEqual(["/ui/p/orch/tasks/29.2?x=1"]);
+
+		const outside = document.createElement("a");
+		outside.href = "https://example.com/elsewhere";
+		document.body.append(outside);
+		outside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		expect(pushed).toHaveLength(1);
+
+		const blank = document.createElement("a");
+		blank.href = "/ui/p/orch/board";
+		blank.target = "_blank";
+		document.body.append(blank);
+		blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		expect(pushed).toHaveLength(1);
+		host.remove();
+		outside.remove();
+		blank.remove();
 	});
 });
