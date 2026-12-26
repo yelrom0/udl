@@ -834,6 +834,78 @@ export async function answerDevice(
 	return text(body.status, "status");
 }
 
+export interface DeviceSignInStart {
+	readonly token: string;
+	readonly code: string;
+	readonly expires_at: string;
+	readonly url: string;
+}
+
+export interface DeviceSignInInspect {
+	readonly browser: string;
+	readonly address: string;
+	readonly expires_at: string;
+}
+
+export type DeviceSignInState =
+	| { readonly state: "pending" }
+	| { readonly state: "signed_in"; readonly user: string };
+
+export async function startDeviceSignIn(): Promise<DeviceSignInStart> {
+	const body = object(
+		await request("/auth/device/start", { method: "POST", body: {} }),
+		"device sign-in",
+	);
+	return {
+		token: text(body.token, "token"),
+		code: text(body.code, "code"),
+		expires_at: text(body.expires_at, "expiry"),
+		url: text(body.url, "link"),
+	};
+}
+
+export async function deviceSignInStatus(token: string): Promise<DeviceSignInState> {
+	const body = object(
+		await request("/auth/device/status", { method: "POST", body: { token } }),
+		"device sign-in state",
+	);
+	const state = text(body.state, "device sign-in state");
+	if (state === "pending") {
+		return { state: "pending" };
+	}
+	if (state === "signed_in") {
+		return { state: "signed_in", user: text(body.user, "user") };
+	}
+	throw new PeopleError("udl gave an unexpected answer (device sign-in state)");
+}
+
+export async function inspectDeviceSignIn(given: {
+	token?: string;
+	code?: string;
+}): Promise<DeviceSignInInspect> {
+	const body = object(
+		await request("/auth/device/inspect", { method: "POST", body: given }),
+		"device sign-in",
+	);
+	return {
+		browser: text(body.browser, "browser"),
+		address: text(body.address, "address"),
+		expires_at: text(body.expires_at, "expiry"),
+	};
+}
+
+export async function answerDeviceSignIn(given: {
+	token?: string;
+	code?: string;
+	allow: boolean;
+}): Promise<boolean> {
+	const body = object(
+		await request("/auth/device/approve", { method: "POST", body: given }),
+		"device sign-in answer",
+	);
+	return flag(body.approved, "approved");
+}
+
 export interface AccessNoticeInfo {
 	readonly id: string;
 	readonly what: string;

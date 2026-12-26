@@ -1092,14 +1092,25 @@ function SessionsSection({
 					</li>
 				))}
 			</ul>
-			<button
-				type="button"
-				className="btn btn-outline self-start"
-				disabled={busy !== null || others === 0}
-				onClick={endOthers}
-			>
-				End all other sessions
-			</button>
+			<div className="flex flex-wrap gap-2">
+				<button
+					type="button"
+					className="btn btn-outline self-start"
+					onClick={() => {
+						void navigate({ to: "/another-device" });
+					}}
+				>
+					Sign in another device
+				</button>
+				<button
+					type="button"
+					className="btn btn-outline self-start"
+					disabled={busy !== null || others === 0}
+					onClick={endOthers}
+				>
+					End all other sessions
+				</button>
+			</div>
 		</Card>
 	);
 }

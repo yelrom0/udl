@@ -1048,3 +1048,96 @@ test("the login and account pages fit a phone", async ({ page }) => {
 	expect(await fits()).toBe(true);
 	await expect(section(page, "Personal tokens")).toBeVisible();
 });
+
+test("signs in with another device from two browsers at 1280 and 360", async ({
+	browser,
+	page,
+}) => {
+	test.setTimeout(90_000);
+	const { url } = hub();
+	const fits = (one: Page) =>
+		one.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+	const leave = async () => {
+		if (!(await page.getByRole("button", { name: "Sign out" }).isVisible())) {
+			await page.getByRole("button", { name: "Menu" }).click();
+		}
+		await signOut(page);
+	};
+	for (const width of [1280, 360]) {
+		const height = width === 360 ? 800 : 900;
+		await page.setViewportSize({ width, height });
+		const handle = unique(`other${width}`);
+		await acceptPasskeyInvite(page, handle, `Other ${width}`, {
+			freshAuthenticator: width === 1280,
+		});
+		const waitingContext = await browser.newContext({ viewport: { width, height } });
+		const waiting = await waitingContext.newPage();
+		try {
+			await gotoWorkspace(waiting, `${url}/ui/login`);
+			const started = waiting.waitForResponse(
+				(response) =>
+					response.url().includes("/auth/device/start") && response.request().method() === "POST",
+			);
+			await waiting.getByRole("button", { name: "Sign in with another device" }).click();
+			const startedBody = (await (await started).json()) as {
+				token: string;
+				code: string;
+				url: string;
+			};
+			await expect(waiting.getByText(startedBody.code)).toBeVisible();
+			await expect(
+				waiting.getByRole("img", { name: "QR code to sign in with another device" }),
+			).toBeVisible();
+			expect(await fits(waiting)).toBe(true);
+
+			if (width === 1280) {
+				// (The link's token is taken out of the address bar and kept nowhere.)
+				await unconfirmSessions();
+				await page.goto(
+					startedBody.url.startsWith("http") ? startedBody.url : `${url}${startedBody.url}`,
+				);
+				await expect(
+					page.getByRole("heading", { level: 2, name: "Sign in with another device" }),
+				).toBeVisible();
+				await expect(page).not.toHaveURL(/#/);
+				await expect(page.getByText("Chrome on Linux")).toBeVisible();
+				await expect(page.getByText("127.0.0.1")).toBeVisible();
+				expect(await fits(page)).toBe(true);
+				await page.getByRole("button", { name: "Approve sign-in" }).click();
+				const dialog = page.getByRole("dialog");
+				await expect(dialog).toContainText("Confirm it's you");
+				await dialog.getByRole("button", { name: "Use a passkey" }).click();
+			} else {
+				await gotoWorkspace(page, `${url}/ui/account`);
+				await page.getByRole("button", { name: "Sign in another device" }).click();
+				await expect(
+					page.getByRole("heading", { level: 2, name: "Sign in with another device" }),
+				).toBeVisible();
+				expect(await fits(page)).toBe(true);
+				const wrong = startedBody.code === "AAAA-AAAA" ? "BBBB-BBBB" : "AAAA-AAAA";
+				await page.getByLabel("Code shown on the other device").fill(wrong);
+				await page.getByRole("button", { name: "Continue" }).click();
+				await expect(page.getByRole("alert")).toContainText("That code is not right");
+				await page.getByLabel("Code shown on the other device").fill(startedBody.code);
+				await page.getByRole("button", { name: "Continue" }).click();
+				await expect(page.getByText("Chrome on Linux")).toBeVisible();
+				await expect(page.getByText("127.0.0.1")).toBeVisible();
+				await page.getByRole("button", { name: "Approve sign-in" }).click();
+			}
+			await expect(page.getByText("Chrome on Linux is now signed in.")).toBeVisible();
+			await expect(waiting.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible({
+				timeout: 15_000,
+			});
+			await gotoWorkspace(waiting, `${url}/ui/account`);
+			await expect(waiting.getByRole("heading", { level: 1, name: "Account" })).toBeVisible({
+				timeout: 15_000,
+			});
+			await expect(section(waiting, "Sessions").getByText("Chrome on Linux").first()).toBeVisible();
+			expect(await fits(waiting)).toBe(true);
+		} finally {
+			await waitingContext.close();
+		}
+		await gotoWorkspace(page, `${url}/ui/account`);
+		await leave();
+	}
+});
