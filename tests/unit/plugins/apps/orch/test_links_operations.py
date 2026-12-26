@@ -38,14 +38,14 @@ def test_orch_offers_the_links_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in LINK_OPERATIONS] == LINK_OPERATIONS
-    assert offered["add_link"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        narrow="orch.work", resource=project_resource
-    )
+    assert offered["add_link"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(narrow="orch.work", resource=project_resource)
     assert offered["remove_link"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(narrow="orch.review_all", resource=project_resource)
     assert offered["find_links"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(read_only=True, narrow="orch.review_all")
     assert offered["add_link"].request is AddLinkRequest
     assert offered["add_link"].response is Link
