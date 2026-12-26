@@ -71,10 +71,10 @@ from udl.plugins.apps.base import (
 )
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
+from udl.plugins.apps.orch import appgit, mentions, name_rewrite, names, reading, transitions
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
-from udl.plugins.apps.orch import mentions, name_rewrite, names, reading, transitions
 from udl.plugins.apps.orch import merge as merged
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
@@ -4228,6 +4228,12 @@ class Orch(AppPlugin[OrchSettings]):
             found = stored.Repo(project=project, name=request.name, **given)
         else:
             found = found.model_copy(update=given)
+        if (
+            "account" in given
+            and self.service is not None
+            and await appgit.is_app_repo(self.service, found)
+        ):
+            appgit.require_git()
         return as_shape(Repo, await repos.save_repo(found))
 
     async def delete_repo(self, request: DeleteRepoRequest) -> Deleted:

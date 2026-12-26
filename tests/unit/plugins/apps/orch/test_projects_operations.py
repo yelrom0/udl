@@ -11,6 +11,7 @@ A project is set by its name: one that is there is edited, and what is not given
 """
 
 # System Imports
+from pathlib import Path
 from typing import Any
 
 # Package Imports
@@ -20,9 +21,10 @@ import pytest
 from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist, NotAllowed, ToolUnavailable
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
+from udl.plugins.apps.orch import appgit
 from udl.plugins.apps.orch.models import (
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -36,6 +38,7 @@ from udl.plugins.apps.orch.models import (
     SetRepoRequest,
 )
 from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.integrations.base import Account, ConnectMethod
 
 # (The operations this file is of, in the order the app offers them.)
 PROJECT_OPERATIONS: list[str] = [
@@ -251,6 +254,53 @@ async def test_an_agent_cannot_set_a_repos_tests(service: UDLService) -> None:
 async def test_a_repo_of_a_project_that_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"liively"):
         await a_repo(service, project="liively", name="udl", github="x/y", account="github:yelrom0")
+
+
+async def test_a_repo_with_an_app_account_needs_git_on_this_machine(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.APP)
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git"))
+    with pytest.raises(ToolUnavailable, match=appgit.GIT_MISSING) as caught:
+        await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert caught.value.hint == appgit.GIT_MISSING_HINT
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert [repo.name for repo in read.repos] == ["udl"]
+
+    # (An edit that moves an existing repo to an app account is refused too, and changes nothing.)
+    with pytest.raises(ToolUnavailable, match=appgit.GIT_MISSING):
+        await a_repo(service, name="udl", account="github:work")
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert read.repos[0].account == "github:yelrom0"
+
+
+async def test_a_repo_with_an_app_account_is_saved_with_git(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.APP)
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("#!/bin/sh\nexit 0\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    made = await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert made.account == "github:work"
+
+
+async def test_a_repo_with_a_token_account_is_saved_without_git(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.TOKENS)
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git"))
+    made = await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert made.account == "github:work"
 
 
 async def test_a_repo_is_deleted(service: UDLService) -> None:
