@@ -357,7 +357,6 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "decide.done",
                 "orch.work",
                 "orch.supervise",
-                "orch.agents",
                 "orch.assigns",
                 "orch.answers",
                 "orch.review",

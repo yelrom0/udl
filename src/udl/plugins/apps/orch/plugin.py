@@ -2565,6 +2565,26 @@ class Orch(AppPlugin[OrchSettings]):
         )
         return agent_name, self._maker_handle()
 
+    def _maker_key(self) -> str | None:
+        """Who made an agent, as `agent:NAME`, `user:HANDLE`, `chat:ID` or `automation:NAME`."""
+        who = _caller()
+        if who is None:
+            return None
+        if who.kind is principals.PrincipalKind.AGENT:
+            return f"agent:{who.name}"
+        if who.kind is principals.PrincipalKind.CHAT:
+            return f"chat:{who.chat if who.chat is not None else who.name}"
+        if who.kind is principals.PrincipalKind.SYSTEM:
+            from udl.automations.events import current_run
+
+            run = current_run.get()
+            return f"automation:{run.action if run is not None else who.name}"
+        if who.is_owner:
+            return "user:owner"
+        if who.kind is principals.PrincipalKind.USER:
+            return f"user:{who.name}"
+        return f"{who.kind}:{who.name}"
+
     async def _maker_statements(self, agent_maker: stored.Agent | None) -> list[Statement]:
         """The statements the maker holds, for checking that it hands on no more than it has."""
         from udl.core.service import operation_workspace
@@ -2573,22 +2593,9 @@ class Orch(AppPlugin[OrchSettings]):
         service = self.service
         if service is None:
             return []
-        if agent_maker is not None:
-            who = principals.Principal(
-                kind=principals.PrincipalKind.AGENT,
-                name=agent_maker.name,
-                role=str(agent_maker.role),
-                roles=agent_maker.access_roles(),
-                on_behalf_of=principals.Principal(
-                    kind=principals.PrincipalKind.USER,
-                    name=self._maker_handle() or "owner",
-                ),
-            )
-        else:
-            handle = self._maker_handle()
-            if handle is None:
-                return [Statement(effect="allow", permissions=("*",), resources=("*",))]
-            who = principals.Principal(kind=principals.PrincipalKind.USER, name=handle)
+        who = _caller()
+        if who is None or who.is_owner:
+            return [Statement(effect="allow", permissions=("*",), resources=("*",))]
         try:
             return list(
                 await statements_for(
@@ -2602,22 +2609,49 @@ class Orch(AppPlugin[OrchSettings]):
         except UDLError, PluginError:
             return []
 
-    @staticmethod
-    def _statement_covers(held: Statement, needed: Statement) -> bool:
-        from udl.people.resources import covers
+    async def _maker_ceiling(self) -> list[Statement] | None:
+        """The owner's ceiling on the maker, or None when the caller has no ceiling."""
+        from udl.core.service import operation_workspace
+        from udl.people.grants import ceiling_for
 
-        if held.effect != needed.effect:
-            return False
-        for permission in needed.permissions:
-            if not any(
-                fnmatch(permission, pattern) or permission == pattern
-                for pattern in held.permissions
-            ):
-                return False
-        for resource in needed.resources:
-            if not any(covers(pattern, resource) for pattern in held.resources):
-                return False
-        return True
+        service = self.service
+        if service is None:
+            return None
+        who = _caller()
+        if who is None:
+            return None
+        try:
+            found = await ceiling_for(
+                who,
+                operation_workspace(service),
+                hub=service.hub_db,
+                db=service.db,
+                registry=service.registry,
+            )
+        except UDLError, PluginError:
+            return []
+        return list(found) if found is not None else None
+
+    def _permission_names(self) -> list[str]:
+        """The permission names a needed statement's patterns are checked against."""
+        from udl.people.permissions import AREAS, NAMED_PERMISSIONS
+
+        names = {info.name for info in NAMED_PERMISSIONS}
+        areas = set(AREAS)
+        service = self.service
+        if service is not None:
+            from udl.people.permissions import catalogue
+
+            with contextlib.suppress(UDLError, PluginError):
+                names.update(catalogue(service.operations))
+                return sorted(names)
+        for area in areas:
+            for action in ("read", "write", "admin"):
+                names.add(f"{area}.{action}")
+        for area in ("orch", "github", "downloads"):
+            for action in ("read", "write", "admin"):
+                names.add(f"{area}.{action}")
+        return sorted(names)
 
     async def _role_statements_of(self, name: str) -> list[Statement] | None:
         if self.service is not None:
@@ -2628,7 +2662,61 @@ class Orch(AppPlugin[OrchSettings]):
         found = workspace_statements(name)
         return list(found) if found else None
 
-    async def _may_hand_on_roles(self, maker: list[Statement], roles: Sequence[str]) -> None:
+    @staticmethod
+    def _maker_covers(
+        held: Sequence[Statement],
+        permission: str,
+        resource: str,
+        *,
+        check_denies: bool = True,
+    ) -> bool:
+        from udl.people.policy import matches_permission
+        from udl.people.resources import overlaps
+
+        if check_denies:
+            for statement in held:
+                if statement.effect != "deny":
+                    continue
+                if not any(
+                    matches_permission(pattern, permission, "deny")
+                    for pattern in statement.permissions
+                ):
+                    continue
+                if any(overlaps(pattern, resource) for pattern in statement.resources):
+                    return False
+        return evaluate(held, permission, resource).allowed
+
+    def _hand_on_allowed(
+        self,
+        needed: Statement,
+        maker: Sequence[Statement],
+        ceiling: Sequence[Statement] | None,
+    ) -> bool:
+        from udl.people.policy import matches_permission
+
+        if needed.effect == "deny":
+            return True
+        universe = self._permission_names()
+        for pattern in needed.permissions:
+            names = [name for name in universe if matches_permission(pattern, name, "allow")]
+            if not names:
+                names = [pattern]
+            for permission in names:
+                for resource in needed.resources:
+                    if not self._maker_covers(maker, permission, resource):
+                        return False
+                    if ceiling is not None and not self._maker_covers(
+                        ceiling, permission, resource
+                    ):
+                        return False
+        return True
+
+    async def _may_hand_on_roles(
+        self,
+        maker: list[Statement],
+        roles: Sequence[str],
+        ceiling: list[Statement] | None = None,
+    ) -> None:
         for name in roles:
             statements = await self._role_statements_of(name)
             if statements is None:
@@ -2637,7 +2725,7 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Use one of the roles there are.",
                 )
             for needed in statements:
-                if not any(self._statement_covers(held, needed) for held in maker):
+                if not self._hand_on_allowed(needed, maker, ceiling):
                     raise NotAllowed(
                         f"You cannot give the role {name!r}: it holds more than you have",
                         hint="Only a role whose every statement you hold yourself can be "
@@ -2656,7 +2744,7 @@ class Orch(AppPlugin[OrchSettings]):
         self, example: stored.Agent, agent_maker: str | None, maker_handle: str | None
     ) -> bool:
         if agent_maker is not None:
-            if example.name == agent_maker:
+            if example.name == agent_maker or example.made_by == f"agent:{agent_maker}":
                 return True
             return await in_subtree(stored.AgentRecords(self.records), agent_maker, example.name)
         if maker_handle is None:
@@ -2675,12 +2763,14 @@ class Orch(AppPlugin[OrchSettings]):
         by those limits."""
         agents = stored.AgentRecords(self.records)
         original = await agents.agent(request.name)
+        free = await self._caller_is_free_maker()
         admin = self._caller_is_admin_or_owner()
+        maker_key = self._maker_key()
         agent_maker_name, maker_handle = await self._maker_who()
         agent_maker = await agents.agent(agent_maker_name) if agent_maker_name is not None else None
         if original is not None:
             await self._may_control_agent(original)
-            if not admin and agent_maker_name is not None and original.name == agent_maker_name:
+            if agent_maker_name is not None and original.name == agent_maker_name:
                 raise NotAllowed(
                     f"{original.name!r} cannot edit itself",
                     hint="An agent cannot raise its own rights, limits or options.",
@@ -2689,10 +2779,10 @@ class Orch(AppPlugin[OrchSettings]):
         if request.like is not None:
             example = await agents.agent(request.like)
             if example is None or (
-                not admin
+                not free
                 and not await self._may_use_example(example, agent_maker_name, maker_handle)
             ):
-                if admin and example is None:
+                if free and example is None:
                     raise DoesNotExist(
                         f"There is no agent {request.like!r}",
                         hint="List the agents to see their names.",
@@ -2705,8 +2795,6 @@ class Orch(AppPlugin[OrchSettings]):
         given = request.model_dump(exclude={"name", "manager", "owner", "like"}, exclude_none=True)
         if example is not None:
             for field in (
-                "title",
-                "brief",
                 "runner",
                 "runner_options",
                 "model",
@@ -2714,7 +2802,6 @@ class Orch(AppPlugin[OrchSettings]):
                 "fallback_after",
                 "fallback_retry",
                 "host",
-                "projects",
                 "max_nudges",
                 "max_open_tasks",
             ):
@@ -2836,7 +2923,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
                 given["access"] = access
                 given["manages"] = powers_for_access(access)
-            given["made_by"] = agent_maker_name or maker
+            given["made_by"] = maker_key
             found = stored.Agent(name=request.name, **given)
             was_new = True
         else:
@@ -2858,7 +2945,7 @@ class Orch(AppPlugin[OrchSettings]):
             found = original.model_copy(update=given)
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
-        if not admin:
+        if not free:
             if was_new and original is None:
                 found = found.model_copy(update={"enabled": True, "paused": False})
             allowed_fields = {
@@ -2919,18 +3006,21 @@ class Orch(AppPlugin[OrchSettings]):
                             f"Only a hub admin or the server's owner may change {field}",
                             hint="Use `like` on an agent you may use, or ask a hub admin.",
                         )
-                if request.model is not None and not self._same_provider(
-                    example.model, request.model
-                ):
-                    raise NotAllowed(
-                        "Only a model of the same provider connection may be chosen",
-                        hint="Use `like` on an agent you may use, or ask a hub admin.",
-                    )
+            baseline = example if example is not None else original
+            if (
+                request.model is not None
+                and baseline is not None
+                and not self._same_provider(baseline.model, request.model)
+            ):
+                raise NotAllowed(
+                    "Only a model of the same provider connection may be chosen",
+                    hint="Use `like` on an agent you may use, or ask a hub admin.",
+                )
             # Its place in the tree: below its maker when that supervises, else below the
             # maker's own supervisor.
             allowed_managers: set[str | None]
             if agent_maker is not None:
-                if agent_maker.role == AgentRole.MANAGER or agent_maker.manages.agents:
+                if agent_maker.role == AgentRole.MANAGER:
                     allowed_managers = {agent_maker.name}
                 else:
                     allowed_managers = {agent_maker.manager}
@@ -2960,31 +3050,20 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             # Rights: only roles whose every statement the maker holds itself.
             maker_statements = await self._maker_statements(agent_maker)
-            await self._may_hand_on_roles(maker_statements, found.access or [])
+            ceiling = await self._maker_ceiling()
+            await self._may_hand_on_roles(maker_statements, found.access or [], ceiling)
             # Projects: only the ones it works on.
-            maker_projects = (
-                agent_maker.projects
-                if agent_maker is not None
-                else (example.projects if example is not None else [])
-            )
-            if maker_projects:
-                if found.projects and any(
-                    project not in maker_projects for project in found.projects
-                ):
-                    raise NotAllowed(
-                        "You cannot give an agent a project you do not work on",
-                        hint="Choose from your own projects.",
-                    )
-                if not found.projects:
-                    found = found.model_copy(update={"projects": list(maker_projects)})
-            limit_tasks = (
-                example.max_open_tasks
-                if example is not None
-                else (agent_maker.max_open_tasks if agent_maker is not None else None)
-            )
+            await self._check_maker_projects(agent_maker, found.projects)
+            limit_tasks = baseline.max_open_tasks if baseline is not None else None
             if limit_tasks is not None and found.max_open_tasks > limit_tasks:
                 raise NotAllowed(
                     f"{found.max_open_tasks} open tasks is more than {limit_tasks}",
+                    hint="Not above the agent it is like (or its maker).",
+                )
+            limit_nudges = baseline.max_nudges if baseline is not None else None
+            if limit_nudges is not None and found.max_nudges > limit_nudges:
+                raise NotAllowed(
+                    f"{found.max_nudges} nudges is more than {limit_nudges}",
                     hint="Not above the agent it is like (or its maker).",
                 )
         if owner_changed:
@@ -2994,12 +3073,12 @@ class Orch(AppPlugin[OrchSettings]):
             if self.service is not None:
                 with contextlib.suppress(UDLError, PluginError):
                     await self.service.secrets.delete(secret_ref(found.name))
-        if was_new and not admin:
+        if was_new and not free and maker_key is not None and not maker_key.startswith("user:"):
             count_limit = self.settings.agents_per_maker
-            key = agent_maker_name or maker or "owner"
+            key = maker_key
             if count_limit > 0:
                 async with _making_lock(key):
-                    made = [one for one in await agents.agents() if one.made_by == key]
+                    made = await self._agents_made_by(agents, key)
                     if len(made) >= count_limit:
                         raise NotAllowed(
                             f"{key!r} has already made {len(made)} agents (at most "
@@ -3046,6 +3125,105 @@ class Orch(AppPlugin[OrchSettings]):
         who = _behind(_caller())
         return who is None or who.is_owner or who.is_hub_admin
 
+    async def _caller_is_free_maker(self) -> bool:
+        """Whether the caller may make agents without a maker's bounds: `orch.admin` on the
+        workspace by the usual check, with an unlimited credential (or one with `admin`).
+        A chat is always bound."""
+        who = _caller()
+        if who is None:
+            return True
+        if who.kind is principals.PrincipalKind.CHAT:
+            return False
+        if who.scopes is not None and "admin" not in who.scopes:
+            return False
+        if who.is_owner:
+            return True
+        service = self.service
+        if service is None:
+            return who.is_hub_admin
+        found = await readable_for(service, "orch.admin")
+        return found.allows(WORKSPACE)
+
+    async def _agents_made_by(self, agents: stored.AgentRecords, key: str) -> list[stored.Agent]:
+        """Agents whose maker chain leads to `key`, including what its helpers made."""
+        every = await agents.agents()
+        by_name = {one.name: one for one in every}
+        counted: list[stored.Agent] = []
+        for one in every:
+            maker = one.made_by
+            seen: set[str] = set()
+            while maker is not None and maker.startswith("agent:"):
+                if maker == key:
+                    counted.append(one)
+                    break
+                name = maker[len("agent:") :]
+                if name in seen:
+                    break
+                seen.add(name)
+                parent = by_name.get(name)
+                if parent is None:
+                    break
+                maker = parent.made_by
+            else:
+                if maker == key:
+                    counted.append(one)
+        return counted
+
+    async def _check_maker_projects(
+        self, agent_maker: stored.Agent | None, projects: Sequence[str]
+    ) -> None:
+        """Refuse projects the maker may not hand on (62.14): an agent those it works on, a
+        person those they may write in (an empty list means all, only if they may write in all)."""
+        if agent_maker is not None:
+            allowed = list(agent_maker.projects)
+            if projects and allowed and any(project not in allowed for project in projects):
+                raise NotAllowed(
+                    "You cannot give an agent a project you do not work on",
+                    hint="Choose from your own projects.",
+                )
+            if not projects and allowed:
+                raise NotAllowed(
+                    "You cannot give an agent every project",
+                    hint="Choose from your own projects.",
+                )
+            return
+        service = self.service
+        if service is None:
+            return
+        write = await readable_for(service, "orch.write")
+        if projects:
+            if any(not write.allows(f"project:{project}") for project in projects):
+                raise NotAllowed(
+                    "You cannot give an agent a project you may not write in",
+                    hint="Choose projects you may write in.",
+                )
+            return
+        from udl.people.policy import matches_permission
+        from udl.people.resources import overlaps
+
+        if write.allows(WORKSPACE):
+            return
+        if write.allows("project:*"):
+            for statements in (write.statements, write.ceiling or ()):
+                for statement in statements:
+                    if statement.effect != "deny":
+                        continue
+                    if not any(
+                        matches_permission(pattern, "orch.write", "deny")
+                        for pattern in statement.permissions
+                    ):
+                        continue
+                    if any(overlaps(pattern, "project:*") for pattern in statement.resources):
+                        raise NotAllowed(
+                            "You cannot give an agent every project",
+                            hint="Choose projects you may write in.",
+                        )
+            return
+        raise NotAllowed(
+            "You cannot give an agent every project",
+            hint="Choose projects you may write in.",
+        )
+
     def _require_server_owner(self, message: str) -> None:
         who = _behind(_caller())
         if who is not None and not who.is_owner:
@@ -3061,6 +3239,12 @@ class Orch(AppPlugin[OrchSettings]):
         found = await agents.agent(request.name)
         if found is not None:
             await self._may_control_agent(found)
+            who = _caller()
+            if who is not None and who.is_agent and who.name == request.name:
+                raise NotAllowed(
+                    f"{request.name!r} cannot delete itself",
+                    hint="Only a person, or an agent's maker, may delete it.",
+                )
         await self._remove_agent_from_groups(request.name)
         deleted = await agents.delete_agent(request.name)
         if deleted:
@@ -3204,6 +3388,12 @@ class Orch(AppPlugin[OrchSettings]):
         agents = stored.AgentRecords(self.records)
         found = await self._require_agent(name)
         await self._may_control_agent(found)
+        who = _caller()
+        if who is not None and who.is_agent and who.name == name:
+            raise NotAllowed(
+                f"{name!r} cannot {'pause' if paused else 'resume'} itself",
+                hint="Only a person, or an agent's maker, may pause or resume it.",
+            )
         saved = await agents.save_agent(found.model_copy(update={"paused": paused}))
         await self._agent_changed(saved.name)
         return as_shape(Agent, saved)
@@ -3240,8 +3430,10 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None or who.is_owner or who.is_hub_admin:
             return
         if who.is_agent:
-            if who.name == agent.name or await in_subtree(
-                stored.AgentRecords(self.records), who.name, agent.name
+            if (
+                who.name == agent.name
+                or agent.made_by == f"agent:{who.name}"
+                or await in_subtree(stored.AgentRecords(self.records), who.name, agent.name)
             ):
                 return
             raise NotAllowed(
