@@ -97,10 +97,15 @@ describe("waiting lines and links", () => {
 			"/ui/w/beta/p/orch/merge#merge-1.1",
 		);
 		expect(waitingHref({ ...base, kind: "merge", task: null })).toBe("/ui/w/beta/p/orch/merge");
-		expect(waitingHref({ ...base, kind: "action", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/tasks/1.1",
+		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: "1.1" })).toBe(
+			"/ui/w/beta/p/orch/actions#A-1",
 		);
-		expect(waitingHref({ ...base, kind: "action", task: null })).toBe("/ui/w/beta/p/orch/actions");
+		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: null })).toBe(
+			"/ui/w/beta/p/orch/actions#A-1",
+		);
+		expect(
+			waitingHref({ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null }),
+		).toBe("/ui/w/beta/p/orch/actions#A-1");
 	});
 });
 

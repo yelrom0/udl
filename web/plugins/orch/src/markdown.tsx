@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
 
@@ -75,18 +75,107 @@ export function specHeadings(text: string): readonly Entry[] {
 	return headingsOf(markdownOf(text, "spec"));
 }
 
+/** One top-level part of a markdown answer: HTML to draw, or a code block with a copy button. */
+type Piece =
+	| { readonly id: string; readonly kind: "html"; readonly html: string }
+	| { readonly id: string; readonly kind: "code"; readonly text: string };
+
+/** Split sanitised HTML into its top-level parts, keeping each code block's text whole (45.20). */
+function piecesOf(html: string): readonly Piece[] {
+	const page = new DOMParser().parseFromString(html, "text/html");
+	const pieces: Piece[] = [];
+	for (const node of [...page.body.childNodes]) {
+		const id = `piece-${pieces.length}`;
+		if (node instanceof Element && node.tagName === "PRE") {
+			const code = node.querySelector("code");
+			pieces.push({ id, kind: "code", text: code?.textContent ?? node.textContent ?? "" });
+			continue;
+		}
+		const holder = page.createElement("div");
+		holder.appendChild(node.cloneNode(true));
+		pieces.push({ id, kind: "html", html: holder.innerHTML });
+	}
+	return pieces;
+}
+
+/** A code block, with a copy button when the browser gives one (45.20). */
+function CodeBlock({ text }: { readonly text: string }) {
+	const [copied, setCopied] = useState(false);
+	const timer = useRef<number | null>(null);
+	useEffect(
+		() => () => {
+			if (timer.current !== null) {
+				window.clearTimeout(timer.current);
+			}
+		},
+		[],
+	);
+	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+	const canCopy = typeof clipboard?.writeText === "function";
+	const copy = async (): Promise<void> => {
+		if (clipboard === undefined) {
+			return;
+		}
+		try {
+			await clipboard.writeText(text);
+		} catch {
+			return;
+		}
+		setCopied(true);
+		if (timer.current !== null) {
+			window.clearTimeout(timer.current);
+		}
+		timer.current = window.setTimeout(() => {
+			setCopied(false);
+			timer.current = null;
+		}, 1500);
+	};
+	return (
+		<div className="relative min-w-0 max-w-full">
+			<pre className="overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">
+				<code className="font-mono">{text}</code>
+			</pre>
+			{canCopy && (
+				<button
+					aria-label={copied ? "Copied" : "Copy code block"}
+					className="btn btn-xs btn-ghost absolute right-2 top-2"
+					onClick={() => {
+						void copy();
+					}}
+					type="button"
+				>
+					{copied ? "Copied" : "Copy"}
+				</button>
+			)}
+			<output aria-live="polite" className="sr-only">
+				{copied ? "Copied" : ""}
+			</output>
+		</div>
+	);
+}
+
 /**
  * Markdown, drawn (29.2): an agent's spec, note or question is text it wrote, so it is
  * sanitised before it is drawn — no script, no handler, no inline style — and its links open in
- * a new tab.
+ * a new tab. A code block gets a copy button (45.20).
  */
 export function Markdown({ text, prefix }: MarkdownProps) {
 	const html = useMemo(() => markdownOf(text, prefix), [text, prefix]);
+	const pieces = useMemo(() => piecesOf(html), [html]);
 	return (
-		<div
-			className="flex flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5"
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
+		<div className="flex min-w-0 flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5">
+			{pieces.map((piece) =>
+				piece.kind === "code" ? (
+					<CodeBlock key={piece.id} text={piece.text} />
+				) : (
+					<div
+						className="contents"
+						// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
+						dangerouslySetInnerHTML={{ __html: piece.html }}
+						key={piece.id}
+					/>
+				),
+			)}
+		</div>
 	);
 }

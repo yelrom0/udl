@@ -483,6 +483,35 @@ describe("the inbox (29.3)", () => {
 		);
 	});
 
+	it("links an action's key to its to-do, and its task to the task, never to a task called A-1", async () => {
+		await drawn([
+			inbox({
+				actions: [
+					{
+						key: "A-1",
+						title: "Read the spec",
+						text: "",
+						when: "now",
+						after: null,
+						task: "27.3",
+						agent: null,
+						assignee: "user:daniel",
+					},
+				],
+			}),
+		]);
+
+		const actions = within(card("To action"));
+		expect(actions.getByRole("link", { name: "A-1 Read the spec" }).getAttribute("href")).toBe(
+			"/ui/p/orch/actions#A-1",
+		);
+		expect(actions.getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
+			"/ui/p/orch/tasks/27.3",
+		);
+		const hrefs = [...document.querySelectorAll("a")].map((one) => one.getAttribute("href") ?? "");
+		expect(hrefs.some((one) => one.includes("/tasks/A-"))).toBe(false);
+	});
+
 	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {
 		const until = "2026-12-24T08:00:00Z";
 		await drawn([
