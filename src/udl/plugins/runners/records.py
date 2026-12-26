@@ -39,6 +39,10 @@ class SignIn(Record):
     """The account the harness says it is signed in as (empty when unknown)."""
     plan: str = ""
     """The plan the harness says it is on (empty when unknown)."""
+    notice: str = ""
+    """A plain-words note from the last sign-in check (empty when all was well)."""
+    offer_sign_out: bool = False
+    """Whether signing this sign-in out is offered (when it took another's answer)."""
 
     @field_validator("folder")
     @classmethod

@@ -557,7 +557,7 @@ def _health(version: str, status: str, problems: list[str]) -> RunnerHealth:
         return RunnerHealth(
             installed=True,
             version=version,
-            detail=status.strip() or None,
+            detail=status.strip() or "claude auth status did not answer",
             guards=True,  # (its deny list is a settings file per session: 25.8's)
             problems=problems,
         )

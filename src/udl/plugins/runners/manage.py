@@ -145,6 +145,10 @@ class SignInInfo(_Model):
     """The agents that use this sign-in."""
     health: RunnerHealth | None = None
     """The full health of this sign-in's folder, when it could be asked."""
+    notice: str = ""
+    """A plain-words note from the last sign-in check (empty when all was well)."""
+    offer_sign_out: bool = False
+    """Whether signing this sign-in out is offered (when it took another's answer)."""
 
 
 class SignInList(_Model):
@@ -1001,6 +1005,17 @@ class Harnesses:
                 )
         return SignInList(items=items)
 
+    async def _sign_in_state(self, host: str, runner: str, sign_in: str) -> tuple[bool, str] | None:
+        """Whether `sign_in` is signed in and as whom, or None when it cannot be read."""
+        try:
+            made = await self.runner(host, runner, sign_in)
+            health = await self._health(host, runner, made, sign_in)
+        except _ASK_FAILED:
+            return None
+        if not health.installed or (not health.signed_in and health.detail):
+            return None
+        return (bool(health.signed_in), health.account or "")
+
     async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
         """Make a named sign-in with its own folder, mode 0700, under
         `~/.local/share/udl/sign-ins/<harness>/s-<short id>`."""
@@ -1021,26 +1036,13 @@ class Harnesses:
                 f"{request.host}",
                 hint="Pick another name, or sign in to it.",
             )
+        before: dict[str, tuple[bool, str] | None] = {}
+        existing_names = ["Default", *[one.name for one in existing]]
         if request.runner == "claude-code":
-            existing_names = ["Default", *[one.name for one in existing]]
             for existing_name in existing_names:
-                try:
-                    existing_runner = await self.runner(request.host, request.runner, existing_name)
-                    health = await self._health(
-                        request.host, request.runner, existing_runner, existing_name
-                    )
-                except _ASK_FAILED:
-                    continue
-                if (
-                    health.signed_in
-                    and health.auth_method == "console"
-                    and not health.api_key_source
-                ):
-                    raise NotAllowed(
-                        "Claude Code's Console sign-in without an API key cannot be kept apart "
-                        "from another sign-in",
-                        hint="Use a Claude subscription sign-in, or set an API key for Console.",
-                    )
+                before[existing_name] = await self._sign_in_state(
+                    request.host, request.runner, existing_name
+                )
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
         home = await self._home(found, shell)
@@ -1067,6 +1069,68 @@ class Harnesses:
                 folder=folder,
             )
         )
+        notice = ""
+        offer_sign_out = False
+        signed_in = saved.signed_in
+        account = saved.account
+        plan = saved.plan
+        if request.runner == "claude-code":
+            now = await self._sign_in_state(request.host, request.runner, request.name)
+            if now is None:
+                notice = (
+                    "udl could not read whether this new sign-in is signed in. "
+                    "Sign in to it, or sign out the new sign-in if it is not right."
+                )
+                offer_sign_out = True
+            else:
+                signed_in, account = now
+                if not signed_in:
+                    notice = (
+                        "This new sign-in is not signed in yet. "
+                        "Sign in to it, or sign out the new sign-in and try again."
+                    )
+                    offer_sign_out = True
+            changed: list[str] = []
+            for existing_name in existing_names:
+                was = before.get(existing_name)
+                current = await self._sign_in_state(request.host, request.runner, existing_name)
+                if was is not None and current is not None and current != was:
+                    if not current[0]:
+                        changed.append(f"{existing_name} is now signed out")
+                    else:
+                        changed.append(
+                            f"{existing_name} now answers as {current[1] or 'another account'}"
+                        )
+                    if existing_name != "Default":
+                        record = await self._sign_in_record(
+                            request.host, request.runner, existing_name
+                        )
+                        existing_notice = (
+                            f"The new sign-in {request.name!r} changed this one's answer: "
+                            f"{changed[-1]}. You can sign out {request.name!r} to put it back."
+                        )
+                        await self._records().save(
+                            record.model_copy(
+                                update={"notice": existing_notice, "offer_sign_out": True}
+                            )
+                        )
+            if changed:
+                text = "The new sign-in changed another sign-in: " + "; ".join(changed) + "."
+                notice = (
+                    f"{notice} {text} You can sign out {request.name!r} to put it back.".strip()
+                )
+                offer_sign_out = True
+        saved = await self._records().save(
+            saved.model_copy(
+                update={
+                    "signed_in": signed_in,
+                    "account": account,
+                    "plan": plan,
+                    "notice": notice,
+                    "offer_sign_out": offer_sign_out,
+                }
+            )
+        )
         return SignInInfo(
             host=saved.machine,
             runner=saved.harness,
@@ -1076,6 +1140,8 @@ class Harnesses:
             account=saved.account,
             plan=saved.plan,
             agents=[],
+            notice=saved.notice,
+            offer_sign_out=saved.offer_sign_out,
         )
 
     async def rename_sign_in(self, request: RenameSignInRequest) -> SignInInfo:
@@ -1141,6 +1207,8 @@ class Harnesses:
             problems=list(health.problems) if health else [],
             agents=await self._agents_using(record.machine, record.harness, record.name),
             health=health,
+            notice=record.notice,
+            offer_sign_out=record.offer_sign_out,
         )
 
     async def remove_sign_in(self, request: RemoveSignInRequest) -> SignInRemoved:
