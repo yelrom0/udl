@@ -60,6 +60,17 @@ def test_ignore_collect_skips_a_file_of_another_part() -> None:
     assert hooks.pytest_ignore_collect(root / other, _Config(None)) is None
 
 
+def test_ignore_collect_leaves_what_no_part_deals_to_collection(tmp_path: Path) -> None:
+    hooks = _conftest()
+    _, _, root = hooks._shard_files(_Config("1/4"))
+    for path in (
+        root / "tests/conftest.py",
+        tmp_path / "test_outside.py",
+        root / "tests/unit/test_nobody_deals_this.py",
+    ):
+        assert hooks.pytest_ignore_collect(path, _Config("1/4")) is None, path
+
+
 def test_modifyitems_keeps_the_chosen_and_deselects_the_rest() -> None:
     hooks = _conftest()
     chosen, known, root = hooks._shard_files(_Config("1/4"))
