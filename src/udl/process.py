@@ -175,8 +175,42 @@ async def stop_process(
 async def _stop(process: asyncio.subprocess.Process, grace: float, *, group: bool = False) -> None:
     """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
     close its pipes once it has ended (see close_pipes)."""
-    await stop_process(process, grace, group=group)
-    close_pipes(process)
+    try:
+        await stop_process(process, grace, group=group)
+    finally:
+        close_pipes(process)
+
+
+async def _settled[T](task: asyncio.Task[T]) -> T:
+    """Wait for `task` to finish, even when the caller is cancelled meanwhile; answer its result."""
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.shield(task)
+    return task.result()
+
+
+async def start_process(
+    make: Callable[[], Awaitable[asyncio.subprocess.Process]],
+    *,
+    grace: float = GRACE,
+    group: bool = False,
+) -> asyncio.subprocess.Process:
+    """Start a program with `make`, and if the caller is cancelled while it is starting, wait for
+    it to be made, end it and close its pipes (a transport left behind warns at collection)."""
+    start = asyncio.ensure_future(make())
+    try:
+        return await asyncio.shield(start)
+    except asyncio.CancelledError:
+        process: asyncio.subprocess.Process | None = None
+        with contextlib.suppress(OSError):
+            process = await _settled(start)
+        if process is not None:
+            cleanup = asyncio.ensure_future(_stop(process, grace, group=group))
+            try:
+                await _settled(cleanup)
+            except Exception as error:  # noqa: BLE001 - a failed stop must not hide the cancel
+                log.warning("Stopping a program that was starting when cancelled failed: %s", error)
+        raise
 
 
 async def _first(stream: asyncio.StreamReader | None, limit: int | None) -> tuple[bytes, bool]:
@@ -245,14 +279,18 @@ async def run_process(
     cancel.check(cancelled)
     log.debug("Running %s", " ".join(args))
     try:
-        process = await asyncio.create_subprocess_exec(
-            *args,
-            stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=None if env is None else dict(env),
-            cwd=cwd,
-            start_new_session=new_group,
+        process = await start_process(
+            lambda: asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=None if env is None else dict(env),
+                cwd=cwd,
+                start_new_session=new_group,
+            ),
+            grace=grace,
+            group=new_group,
         )
     except FileNotFoundError as e:
         raise ToolUnavailable(f"{args[0]} is not installed") from e

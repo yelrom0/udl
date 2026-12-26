@@ -18,6 +18,7 @@ import signal
 import sys
 import time
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 
 # Package Imports
@@ -216,6 +217,92 @@ async def test_cancelling_the_task_during_a_token_stop_ends_the_program_once(
         await task
     assert not await asyncio.to_thread(running, pid_file.read_text())
     assert own_tasks() == set()
+
+
+async def test_cancelling_the_task_while_the_program_starts_stops_it_and_closes_its_pipes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = asyncio.create_subprocess_exec
+    started, release = asyncio.Event(), asyncio.Event()
+    created: list[asyncio.subprocess.Process] = []
+
+    async def slow_start(
+        program: str,
+        *args: str,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        env: Mapping[str, str] | None = None,
+        cwd: str | Path | None = None,
+        start_new_session: bool = False,
+    ) -> asyncio.subprocess.Process:
+        process = await real(
+            program,
+            *args,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+            cwd=cwd,
+            start_new_session=start_new_session,
+        )
+        created.append(process)
+        started.set()
+        await release.wait()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_start)
+    task = asyncio.create_task(
+        run_process(python("import time; time.sleep(30)"), cancel=CancelToken(), interval=0.05)
+    )
+    await started.wait()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        del task
+        gc.collect()
+    ended = bool(created) and created[0].returncode is not None
+    for process in created:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert ended
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+async def test_a_stop_that_raises_still_closes_the_pipes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = stop_process
+
+    async def failing_stop(
+        process: asyncio.subprocess.Process,
+        grace: float,
+        *,
+        terminate: bool = True,
+        group: bool = False,
+    ) -> None:
+        await original(process, grace, terminate=terminate, group=group)
+        raise RuntimeError("stop failed")
+
+    monkeypatch.setattr("udl.process.stop_process", failing_stop)
+    process = await asyncio.create_subprocess_exec(
+        "sh",
+        "-c",
+        "sleep 2 & wait",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(RuntimeError, match="stop failed"):
+            await _stop(process, grace=1.0)
+        del process
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
 
 
 async def test_a_stop_error_is_logged_and_the_caller_is_still_cancelled(
