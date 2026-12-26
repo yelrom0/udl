@@ -54,13 +54,13 @@ class CancelToken:
             raise Cancelled(message)
 
 
-CLEANUP_GRACE: Final[float] = 2.5
-"""How long `cancellable` waits for the cancelled work to clean up before leaving it in the
-background (a page that is still stopping Chromium must not hold a person's cancel for ever)."""
+_BACKGROUND: set[object] = set()
+"""Tasks left behind after their cleanup grace, held until they end."""
 
 
 def _finished_in_background[T](task: asyncio.Future[T]) -> None:
     """Log what a cancelled task that outlived its cleanup grace ended with."""
+    _BACKGROUND.discard(task)
     if task.cancelled():
         return
     failure = task.exception()
@@ -73,14 +73,15 @@ async def cancellable[T](
     cancel: CancelToken,
     *,
     interval: float = 0.1,
-    grace: float = CLEANUP_GRACE,
+    grace: float | None = None,
     message: str = _DOWNLOAD_CANCELLED,
 ) -> T:
     """Await `awaitable`, stopping it (and raising Cancelled, saying `message`) within `interval`
     seconds of `cancel` being cancelled, even if it is stuck waiting (e.g. on a stalled server).
-    It waits at most `grace` seconds for the cancelled work to clean up; work still going after
-    that is logged and left to finish in the background. If the awaiting task is cancelled,
-    `cancel` is cancelled too."""
+    With `grace`, it waits at most that many seconds for the cancelled work to clean up; work
+    still going after that is logged and left to finish in the background (held in
+    `_BACKGROUND` until it ends). With no `grace`, it waits for the clean-up as before. If the
+    awaiting task is cancelled, `cancel` is cancelled too."""
     task = asyncio.ensure_future(awaitable)
     try:
         while not cancel.cancelled:
@@ -96,9 +97,14 @@ async def cancellable[T](
     raise Cancelled(message)
 
 
-async def _stop_within[T](task: asyncio.Future[T], grace: float) -> None:
-    """Wait up to `grace` seconds for a cancelled task to finish; log and leave it behind if it
-    does not."""
+async def _stop_within[T](task: asyncio.Future[T], grace: float | None) -> None:
+    """Wait for a cancelled task to finish, up to `grace` seconds when one is given; log and
+    leave it behind if it does not."""
+    if grace is None:
+        await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()  # (consumed: a cancelled work's own failure is not the caller's)
+        return
     done, _ = await asyncio.wait({task}, timeout=grace)
     if done:
         if not task.cancelled():
@@ -107,6 +113,7 @@ async def _stop_within[T](task: asyncio.Future[T], grace: float) -> None:
     log.warning(
         "cancelled work is still cleaning up after %.1f seconds: left in the background", grace
     )
+    _BACKGROUND.add(task)
     task.add_done_callback(_finished_in_background)
 
 

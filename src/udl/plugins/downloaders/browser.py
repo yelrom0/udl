@@ -270,6 +270,7 @@ CANCEL_COOKIE_TIMEOUT: Final[float] = 0.5
 """After a cancel: how long saving the session cookies may take."""
 
 CANCEL_CLOSE_TIMEOUT: Final[float] = 1.5
+CANCEL_CLEANUP_GRACE: Final[float] = 2.5
 """After a cancel: how long Playwright gets to close before udl ends its driver and browser."""
 
 KILL_GRACE: Final[float] = 0.3
@@ -277,20 +278,40 @@ KILL_GRACE: Final[float] = 0.3
 
 
 def _descendants(pid: int) -> list[int]:
-    """Every child process of `pid`, directly or through another (this machine's `/proc`)."""
+    """Every child process of `pid`, directly or through another, read from every
+    `/proc/<pid>/task/*/children` (Linux's `/proc`; elsewhere none are found)."""
     found: list[int] = []
     pending = [pid]
     while pending:
         parent = pending.pop()
         try:
-            children = Path(f"/proc/{parent}/task/{parent}/children").read_text().split()
+            files = list(Path(f"/proc/{parent}/task").glob("*/children"))
         except OSError:
             continue
-        for child in children:
-            number = int(child)
-            found.append(number)
-            pending.append(number)
+        for path in files:
+            try:
+                children = path.read_text().split()
+            except OSError:
+                continue
+            for child in children:
+                number = int(child)
+                found.append(number)
+                pending.append(number)
     return found
+
+
+class _Endable(Protocol):
+    """A process that can be asked to end: the driver process this call holds."""
+
+    @property
+    def pid(self) -> int: ...
+
+    @property
+    def returncode(self) -> int | None: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
 
 
 class _PlaywrightManager(Protocol):
@@ -314,7 +335,16 @@ def playwright_private(
 
 
 def _alive(pid: int) -> bool:
-    """Whether `pid` is still a running process (a zombie is not)."""
+    """Whether `pid` is still a running process (a zombie is not). Needs Linux's `/proc` for
+    zombies; without it, asks the kernel whether the process exists."""
+    if not Path("/proc").exists():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
     except OSError, IndexError:
@@ -322,22 +352,26 @@ def _alive(pid: int) -> bool:
     return state != "Z"
 
 
-async def _end_processes(roots: set[int]) -> None:
-    """End `roots` and every process under them: SIGTERM, a short grace, then SIGKILL."""
-    pids: set[int] = set()
-    for root in roots:
-        pids.add(root)
-        pids.update(_descendants(root))
-    pids = {pid for pid in pids if _alive(pid)}
-    for pid in sorted(pids, reverse=True):
+async def end_processes(process: _Endable) -> None:
+    """End `process` and every process under it: SIGTERM, a short grace, then SIGKILL. The
+    process itself is ended through its own `terminate()`/`kill()`; its children need Linux's
+    `/proc` to be found."""
+    children = {pid for pid in _descendants(process.pid) if _alive(pid)}
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            process.terminate()
+    for pid in sorted(children, reverse=True):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGTERM)
     deadline = asyncio.get_running_loop().time() + KILL_GRACE
-    while pids and asyncio.get_running_loop().time() < deadline:
-        if not any(_alive(pid) for pid in pids):
+    while asyncio.get_running_loop().time() < deadline:
+        if process.returncode is not None and not any(_alive(pid) for pid in children):
             break
         await asyncio.sleep(0.05)
-    for pid in sorted(pids, reverse=True):
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            process.kill()
+    for pid in sorted(children, reverse=True):
         if _alive(pid):
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
@@ -355,7 +389,7 @@ async def _stop_playwright(manager: _PlaywrightManager, *, cancelled: bool) -> N
         log.debug("Playwright did not stop cleanly", exc_info=True)
     finally:
         if proc is not None and proc.returncode is None:
-            await _end_processes({proc.pid})
+            await end_processes(proc)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=0.5)
 
@@ -770,7 +804,7 @@ class BrowserDownloader(Downloader[BrowserOptions]):
                 await context.set_extra_http_headers(ctx.headers)
                 return await work(context)
 
-        return await cancellable(run(), ctx.cancel)
+        return await cancellable(run(), ctx.cancel, grace=CANCEL_CLEANUP_GRACE)
 
     async def _load(self, context: BrowserContext, ctx: ProbeContext) -> tuple[Page, list[Find]]:
         """A page with ctx.url loaded, and the media it requested (waiting a little for some)."""
