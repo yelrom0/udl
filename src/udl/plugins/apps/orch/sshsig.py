@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 MAGIC: Final = b"SSHSIG"
 NAMESPACE: Final = b"git"
 HASH_ALGORITHM: Final = b"sha512"
+UNREADABLE: Final = "The host sent an answer udl could not read"
 
 
 def _string(data: bytes) -> bytes:
@@ -239,20 +240,23 @@ async def sign_range(
         return b"".join(pieces)
 
     for _attempt in range(5):
-        listing = (
-            await ask_bytes(
-                [
-                    "rev-list",
-                    "--reverse",
-                    "--topo-order",
-                    "--parents",
-                    head,
-                    "--not",
-                    base,
-                    "--remotes=origin",
-                ]
-            )
-        ).decode("ascii")
+        try:
+            listing = (
+                await ask_bytes(
+                    [
+                        "rev-list",
+                        "--reverse",
+                        "--topo-order",
+                        "--parents",
+                        head,
+                        "--not",
+                        base,
+                        "--remotes=origin",
+                    ]
+                )
+            ).decode("ascii")
+        except UnicodeDecodeError as error:
+            raise PluginFailed(UNREADABLE) from error
         rows = [line.split() for line in listing.splitlines() if line.strip()]
         if not rows:
             return head
@@ -262,13 +266,20 @@ async def sign_range(
         raw_by: dict[str, bytes] = {}
         pos = 0
         for sha in order:
-            end = data.index(b"\n", pos)
-            header = data[pos:end].split()
-            if len(header) < 3 or header[1] != b"commit":
-                raise PluginFailed(f"Could not read commit {sha}")
-            size = int(header[2])
-            start = end + 1
-            raw = data[start : start + size]
+            try:
+                end = data.index(b"\n", pos)
+                header = data[pos:end].split()
+                if len(header) < 3 or header[1] != b"commit":
+                    raise ValueError
+                size = int(header[2])
+                if size < 0:
+                    raise ValueError
+                start = end + 1
+                raw = data[start : start + size]
+                if len(raw) != size:
+                    raise ValueError
+            except (ValueError, IndexError) as error:
+                raise PluginFailed(UNREADABLE) from error
             if hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest() != sha and (  # noqa: S324
                 hashlib.sha256(b"commit %d\0" % len(raw) + raw).hexdigest() != sha
             ):
