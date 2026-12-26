@@ -437,6 +437,22 @@ async def ensure_built_image(
         return tag, log_text
 
 
+def _parse_created(value: str) -> datetime | None:
+    """An image's creation time from `image inspect --format {{.Created}}`: Docker's RFC 3339,
+    or Podman's `YYYY-MM-DD HH:MM:SS.fffffffff +0000 UTC`."""
+    text = value.strip()
+    if not text:
+        return None
+    parts = text.split()
+    if len(parts) == 4 and parts[2].startswith(("+", "-")) and parts[3].isalpha():
+        text = f"{parts[0]}T{parts[1]}{parts[2]}"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
 async def cleanup_old_images(
     base: HostShell,
     *,
@@ -457,7 +473,7 @@ async def cleanup_old_images(
             "--filter",
             f"label={IMAGE_LABEL}",
             "--format",
-            "{{.ID}}|{{.Repository}}:{{.Tag}}|{{.CreatedAt}}",
+            "{{.ID}}|{{.Repository}}:{{.Tag}}",
         ],
         check=False,
     )
@@ -465,8 +481,8 @@ async def cleanup_old_images(
     removed: list[str] = []
     for line in listed.stdout.splitlines():
         ident, _, rest = line.strip().partition("|")
-        ref, _, created = rest.partition("|")
-        if not ident or not created:
+        ref = rest.partition("|")[0]
+        if not ident:
             continue
         used: datetime | None = None
         if last_used is not None:
@@ -477,12 +493,19 @@ async def cleanup_old_images(
         if used is not None:
             when = used
         else:
-            try:
-                when = datetime.fromisoformat(created.replace(" ", "T").split(".")[0]).astimezone()
-            except ValueError:
+            inspected = await base.run(
+                [engine, "image", "inspect", "--format", "{{.Created}}", ident], check=False
+            )
+            if inspected.returncode != 0:
                 continue
+            parsed = _parse_created(inspected.stdout)
+            if parsed is None:
+                continue
+            when = parsed
         if when > cutoff:
             continue
-        await base.run([engine, "rmi", ident], check=False)
+        said = await base.run([engine, "rmi", ident], check=False)
+        if said.returncode != 0:
+            continue
         removed.append(ident)
     return removed

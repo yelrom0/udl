@@ -232,13 +232,35 @@ async def test_cleanup_old_images_goes_by_last_use(tmp_path: Path) -> None:
 
     folder = tmp_path / "bin"
     folder.mkdir()
+    log = tmp_path / "docker.log"
     script = folder / "docker"
     script.write_text(
         "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
         'if [ "$1" = images ]; then\n'
-        '  echo "id1|udl-built:old|2020-01-01 00:00:00 +0000"\n'
-        '  echo "id2|udl-built:used|2020-01-01 00:00:00 +0000"\n'
+        '  echo "id1|udl-built:old|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id2|udl-built:used|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id3|udl-built:podman|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id4|udl-built:stuck|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id5|udl-built:bad|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id6|udl-built:naive|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id7|udl-built:noinspect|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "id8|udl-built:empty|2020-01-01 00:00:00 +0000 UTC"\n'
+        '  echo "|udl-built:noid|2020-01-01 00:00:00 +0000 UTC"\n'
         "fi\n"
+        'if [ "$1" = image ] && [ "$2" = inspect ]; then\n'
+        '  case "$5" in\n'
+        '    id1) echo "2020-01-01T00:00:00.123456789+00:00";;\n'
+        '    id2) echo "2020-01-01T00:00:00.123456789+00:00";;\n'
+        '    id3) echo "2020-01-01 00:00:00.123456 +0000 UTC";;\n'
+        '    id4) echo "2020-01-01T00:00:00.123456789+00:00";;\n'
+        '    id5) echo "not a time";;\n'
+        '    id6) echo "2020-01-01T00:00:00";;\n'
+        "    id7) exit 1;;\n"
+        '    id8) echo "";;\n'
+        "  esac\n"
+        "fi\n"
+        'if [ "$1" = rmi ] && [ "$2" = id4 ]; then exit 1; fi\n'
         "exit 0\n"
     )
     script.chmod(0o755)
@@ -253,4 +275,8 @@ async def test_cleanup_old_images_goes_by_last_use(tmp_path: Path) -> None:
         now=now,
         last_used={"id2": now - timedelta(days=1)},
     )
-    assert removed == ["id1"]
+    assert removed == ["id1", "id3"]
+    calls = log.read_text().splitlines()
+    assert "image inspect --format {{.Created}} id1" in calls
+    assert not any(one.endswith(" id2") and "inspect" in one for one in calls)
+    assert "rmi id4" in calls

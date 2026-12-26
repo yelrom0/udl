@@ -132,3 +132,82 @@ async def test_a_two_stage_build_works_and_a_failing_one_keeps_its_output(tmp_pa
 async def test_a_refused_containerfile_never_builds() -> None:
     with pytest.raises(NotAllowed):
         parse_containerfile("FROM python@sha256:" + "a" * 64 + "\nRUN --mount=type=cache true\n")
+
+
+async def test_cleanup_old_images_removes_our_old_image_and_keeps_another_owner(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from udl.hosts.images import cleanup_old_images
+
+    done = await asyncio.to_thread(
+        subprocess.run,
+        ["docker", "info"],
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        pytest.skip("docker daemon is not reachable")
+    shell = LocalShell(Host.local(str(tmp_path)))
+    owner = f"test-owner-{uuid4().hex[:8]}"
+    other = f"other-owner-{uuid4().hex[:8]}"
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "a").write_text("a\n")
+    (context / "Dockerfile").write_text("FROM scratch\nCOPY a /a\n")
+    mine = f"udl-test-old-{uuid4().hex[:8]}"
+    theirs = f"udl-test-keep-{uuid4().hex[:8]}"
+
+    def build(tag: str, owner_label: str) -> None:
+        subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "docker",
+                "build",
+                "--network",
+                "none",
+                "--label",
+                f"udl-owner={owner_label}",
+                "--label",
+                "udl-image=key",
+                "-t",
+                tag,
+                str(context),
+            ],
+            capture_output=True,
+            check=True,
+        )
+
+    await asyncio.to_thread(build, mine, owner)
+    await asyncio.to_thread(build, theirs, other)
+    try:
+        removed = await cleanup_old_images(
+            shell,
+            engine="docker",
+            owner_id=owner,
+            now=datetime.now(UTC) + timedelta(days=30),
+        )
+        assert len(removed) == 1
+        gone = await asyncio.to_thread(
+            subprocess.run,
+            ["docker", "image", "inspect", mine],
+            capture_output=True,
+            check=False,
+        )
+        assert gone.returncode != 0
+        kept = await asyncio.to_thread(
+            subprocess.run,
+            ["docker", "image", "inspect", theirs],
+            capture_output=True,
+            check=False,
+        )
+        assert kept.returncode == 0
+    finally:
+        for tag in (mine, theirs):
+            await asyncio.to_thread(
+                subprocess.run,
+                ["docker", "rmi", "-f", tag],
+                capture_output=True,
+                check=False,
+            )
