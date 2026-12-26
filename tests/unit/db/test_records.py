@@ -11,6 +11,7 @@ up (RecordQuery)
 import re
 from datetime import UTC, datetime
 from enum import IntEnum
+from typing import Literal
 from uuid import UUID
 
 # Package Imports
@@ -126,6 +127,42 @@ def test_an_indexed_field_may_be_typed_with_an_alias() -> None:
         assert indexed_type(Named, "other") == (str, True)
     finally:
         RECORD_KINDS.pop("test_named", None)
+
+
+def test_an_indexed_field_may_be_a_literal_of_texts() -> None:
+    type Mode = Literal["a", "b"]
+
+    class Kind(Record):
+        kind = "test_literal"
+        indexed = ("mode",)
+
+        mode: Mode = "a"
+
+        @classmethod
+        def example(cls) -> Kind:
+            return cls()
+
+    try:
+        assert indexed_type(Kind, "mode") == (str, False)
+    finally:
+        RECORD_KINDS.pop("test_literal", None)
+
+
+def test_a_literal_that_is_not_only_texts_is_still_refused() -> None:
+    type Mixed = Literal["a", 1]
+
+    with pytest.raises(TypeError, match="mixed cannot be indexed"):
+        type(
+            "Bad",
+            (Record,),
+            {
+                "__module__": __name__,
+                "__annotations__": {"mixed": Mixed},
+                "kind": "test_bad_literal",
+                "mixed": "a",
+                "indexed": ("mixed",),
+            },
+        )
 
 
 def test_another_class_cannot_be_a_kind_that_is_taken() -> None:
