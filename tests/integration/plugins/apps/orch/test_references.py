@@ -8,6 +8,7 @@ and GitHub, in the order asked, and leaves out the ones that are missing.
 """
 
 # System Imports
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,15 +18,30 @@ import pytest
 from pydantic import SecretStr
 
 # Local Imports
+from support.engine import registry as base_registry
+from support.engine import settings
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
+from udl.db.records import Record, RecordQuery
 from udl.hosts import Host
+from udl.hub.config import HubSettings
+from udl.hub.manager import hub_manager
 from udl.integrations.models import ConnectAccountRequest
+from udl.people.policy import Statement
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import actions as acted
-from udl.plugins.apps.orch.models import Feature as FeatureShape
-from udl.plugins.apps.orch.models import References
+from udl.plugins.apps.orch.links import LinkRecords
+from udl.plugins.apps.orch.models import OwnerKind, PullState, References
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -46,7 +62,7 @@ from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import APPS, INTEGRATIONS
 
 REPO: str = "acme/widgets"
-TOKEN: str = "token-work"
+TOKEN: str = "token-work"  # noqa: S105 - (a fake's own)
 
 
 @pytest.fixture
@@ -270,7 +286,9 @@ async def test_missing_references_are_left_out(
         "udl:task/udl/F-1.1",
     ]
 
-    answer = await service.call("orch_references", {"project": "udl", "refs": asked})
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": asked})
+    )
 
     assert [one.ref for one in answer.refs] == ["udl:task/udl/F-1.1"]
 
@@ -280,15 +298,17 @@ async def test_a_bare_key_is_a_task_and_a_file_address_can_be_a_github_url(
 ) -> None:
     service, _fake = references_service
 
-    answer = await service.call(
-        "orch_references",
-        {
-            "project": "udl",
-            "refs": [
-                "F-1.1",
-                "https://github.com/acme/widgets/blob/main/src/udl/hub/app.py#L10",
-            ],
-        },
+    answer = References.model_validate(
+        await service.call(
+            "orch_references",
+            {
+                "project": "udl",
+                "refs": [
+                    "F-1.1",
+                    "https://github.com/acme/widgets/blob/main/src/udl/hub/app.py#L10",
+                ],
+            },
+        )
     )
 
     assert [(one.kind, one.key) for one in answer.refs] == [
@@ -308,8 +328,342 @@ async def test_a_bare_number_is_a_feature_key(
         Feature(project="udl", key="45", title="A numbered feature")
     )
 
-    answer = await service.call("orch_references", {"project": "udl", "refs": ["45"]})
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": ["45"]})
+    )
 
     assert [(one.ref, one.kind, one.key, one.title, one.url) for one in answer.refs] == [
         ("45", "feature", "45", "A numbered feature", "udl:feature/udl/45")
+    ]
+
+
+async def test_a_stored_link_is_used_before_github(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.save_task(task.model_copy(update={"assignee": "deepseek-a", "size": "M"}))
+    links = LinkRecords(records)
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="pull",
+        url="https://github.com/acme/widgets/pull/7",
+        title="Stored pull",
+        state=PullState(state="merged", checks="pass", review="approved"),
+    )
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="issue",
+        url="https://github.com/acme/widgets/issues/12",
+        title="Stored issue",
+        state=PullState(state="closed"),
+    )
+    before = len(fake.calls)
+
+    answer = References.model_validate(
+        await service.call(
+            "orch_references",
+            {
+                "project": "udl",
+                "refs": [
+                    "#7",
+                    "https://github.com/acme/widgets/pull/7",
+                    "#12",
+                    "https://github.com/acme/widgets/issues/12",
+                ],
+            },
+        )
+    )
+
+    assert len(fake.calls) == before
+    assert [
+        (
+            one.ref,
+            one.kind,
+            one.key,
+            one.title,
+            one.state,
+            one.checks,
+            one.review,
+            one.assignee,
+            one.size,
+        )
+        for one in answer.refs
+    ] == [
+        ("#7", "pull", "7", "Stored pull", "merged", "pass", "approved", "deepseek-a", "M"),
+        (
+            "https://github.com/acme/widgets/pull/7",
+            "pull",
+            "7",
+            "Stored pull",
+            "merged",
+            "pass",
+            "approved",
+            "deepseek-a",
+            "M",
+        ),
+        ("#12", "issue", "12", "Stored issue", "closed", None, None, "deepseek-a", "M"),
+        (
+            "https://github.com/acme/widgets/issues/12",
+            "issue",
+            "12",
+            "Stored issue",
+            "closed",
+            None,
+            None,
+            "deepseek-a",
+            "M",
+        ),
+    ]
+
+
+async def test_200_refs_read_udl_in_a_fixed_number_of_queries(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, _fake = references_service
+    await service.call("orch_references", {"project": "udl", "refs": ["F-1.1"]})
+
+    async def count(refs: list[str]) -> int:
+        seen = 0
+        original = service.db.list_records
+
+        async def listing(kind: type[Record], query: RecordQuery) -> list[Record]:
+            nonlocal seen
+            seen += 1
+            return list(await original(kind, query))
+
+        service.db.list_records = listing
+        try:
+            await service.call("orch_references", {"project": "udl", "refs": refs})
+        finally:
+            service.db.list_records = original
+        return seen
+
+    one = await count(["F-1.1"])
+    many = await count(["F-1.1", "F-1", "Q-1", "A-1"] * 50)
+    assert many == one
+
+
+async def test_github_answers_are_cached_and_a_slow_one_is_left_out(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    commit = "https://github.com/acme/widgets/commit/0edfd354"
+    await service.call("orch_references", {"project": "udl", "refs": [commit]})
+    before = len(fake.calls)
+
+    cached = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [commit]})
+    )
+
+    assert len(fake.calls) == before
+    assert [one.ref for one in cached.refs] == [commit]
+
+    fake.delay = 2.0
+    started = time.monotonic()
+    slow = References.model_validate(
+        await service.call(
+            "orch_references",
+            {"project": "udl", "refs": ["F-1.1", "https://github.com/acme/widgets/issues/12"]},
+        )
+    )
+    assert time.monotonic() - started < 2.5
+    assert [one.ref for one in slow.refs] == ["F-1.1"]
+
+    fake.delay = 0.0
+    again = References.model_validate(
+        await service.call(
+            "orch_references",
+            {"project": "udl", "refs": ["https://github.com/acme/widgets/issues/12"]},
+        )
+    )
+    assert [one.ref for one in again.refs] == ["https://github.com/acme/widgets/issues/12"]
+
+
+async def test_many_github_refs_make_at_most_a_few_requests(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    refs: list[str] = []
+    for index in range(200):
+        sha = f"{index:07x}a"
+        fake.add_commit(REPO, sha, message=f"Commit {index}")
+        refs.append(f"https://github.com/{REPO}/commit/{sha}")
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": refs})
+    )
+
+    assert len(fake.calls) <= 18
+    assert len(answer.refs) == 16
+
+
+def hub_settings() -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        }
+    )
+
+
+@pytest.fixture
+async def guest_references_service(
+    tmp_path: Path,
+) -> AsyncIterator[tuple[UDLService, User, FakeGitHub]]:
+    fake = FakeGitHub(token=TOKEN)
+    plugins = base_registry()
+    plugins.register(INTEGRATIONS, GitHubIntegration)
+    plugins.register(APPS, Orch)
+    async with (
+        hub_manager(hub_settings(), plugins) as hub,
+        UDLService(
+            settings(tmp_path),
+            registry=plugins,
+            workspace="acme",
+            hub_db=hub,
+            http=fake.http(),
+        ) as service,
+    ):
+        await service.db.upsert_record(Host.local(str(tmp_path)))
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.TOKENS,
+                options={"api_url": BASE, "repos": [REPO]},
+                tokens={"token": SecretStr(TOKEN)},
+            )
+        )
+        records = AppRecords(service.db)
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        features = FeatureRecords(records)
+        await features.save_feature(Feature(project="udl", key="F-1", title="Readable"))
+        await features.save_feature(Feature(project="udl", key="F-2", title="Hidden"))
+        tasks = TaskRecords(records)
+        await tasks.save_task(
+            Task(project="udl", feature="F-1", key="F-1.1", title="Readable task")
+        )
+        await tasks.save_task(Task(project="udl", feature="F-2", key="F-2.1", title="Hidden task"))
+        await RepoRecords(records).save_repo(
+            Repo(
+                project="udl",
+                name="widgets",
+                github=REPO,
+                account="github:work",
+                base_branch="main",
+            )
+        )
+        committed = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+        _seed_github(fake, committed)
+        fake.open_pull(number=8, title="Hidden pull", body="Hidden")
+        links = LinkRecords(records)
+        await links.add(
+            project="udl",
+            owner_kind=OwnerKind.TASK,
+            owner="F-1.1",
+            kind="pull",
+            url="https://github.com/acme/widgets/pull/7",
+            title="Readable pull",
+        )
+        await links.add(
+            project="udl",
+            owner_kind=OwnerKind.TASK,
+            owner="F-2.1",
+            kind="pull",
+            url="https://github.com/acme/widgets/pull/8",
+            title="Hidden pull",
+        )
+        await links.add(
+            project="udl",
+            owner_kind=OwnerKind.TASK,
+            owner="F-1.1",
+            kind="commit",
+            url="https://github.com/acme/widgets/commit/0edfd354",
+            title="Readable commit",
+        )
+        await links.add(
+            project="udl",
+            owner_kind=OwnerKind.TASK,
+            owner="F-1.1",
+            kind="branch",
+            url="https://github.com/acme/widgets/tree/feat/x",
+            title="Readable branch",
+        )
+        user = await hub.upsert_record(
+            User(handle="fay", display_name="Fay", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="fay", workspace="acme", role=Role.GUEST))
+        await hub.upsert_record(
+            CustomRole(
+                workspace="acme",
+                name="feature-reader",
+                statements=[
+                    Statement(
+                        effect="allow",
+                        permissions=("orch.read",),
+                        resources=("feature:udl/F-1",),
+                    )
+                ],
+            )
+        )
+        await hub.upsert_record(
+            RoleBinding(workspace="acme", subject="user:fay", role="feature-reader")
+        )
+        yield service, user, fake
+
+
+async def test_a_partial_caller_sees_only_what_hangs_on_a_task_they_may_read(
+    guest_references_service: tuple[UDLService, User, FakeGitHub],
+) -> None:
+    service, user, _fake = guest_references_service
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        answer = References.model_validate(
+            await service.call(
+                "orch_references",
+                {
+                    "project": "udl",
+                    "refs": [
+                        "F-1.1",
+                        "F-2.1",
+                        "F-1",
+                        "F-2",
+                        "https://github.com/acme/widgets/pull/7",
+                        "#7",
+                        "https://github.com/acme/widgets/pull/8",
+                        "#8",
+                        "https://github.com/acme/widgets/commit/0edfd354",
+                        "feat/x",
+                        "src/udl/hub/app.py",
+                        "udl:agent/deepseek-a",
+                    ],
+                },
+            )
+        )
+    finally:
+        current_principal.reset(token)
+
+    assert [(one.ref, one.kind) for one in answer.refs] == [
+        ("F-1.1", "task"),
+        ("F-1", "feature"),
+        ("https://github.com/acme/widgets/pull/7", "pull"),
+        ("#7", "pull"),
+        ("https://github.com/acme/widgets/commit/0edfd354", "commit"),
+        ("feat/x", "branch"),
     ]

@@ -159,10 +159,6 @@ __all__ = [
     "Principal",
     "Progress",
     "ProgressRequest",
-    "Reference",
-    "ReferenceKind",
-    "References",
-    "ReferencesRequest",
     "Project",
     "ProjectInfo",
     "Projects",
@@ -177,6 +173,10 @@ __all__ = [
     "QueueRequest",
     "RateInfo",
     "RecentTask",
+    "Reference",
+    "ReferenceKind",
+    "References",
+    "ReferencesRequest",
     "RemoveLinkRequest",
     "ReorderQueueRequest",
     "ReplyRequest",
@@ -3518,6 +3518,13 @@ ReferenceKind = Literal[
 """What a reference in a text points at (45.22)."""
 
 
+ReferenceText = Annotated[str, StringConstraints(max_length=500)]
+"""One reference text found in a text: short enough to be a key, address, sha, branch or path."""
+
+REFERENCES_MAX: Final = 200
+"""The most references one request may name."""
+
+
 class ReferencesRequest(_Model):
     """Asking what the references in a text point at."""
 
@@ -3525,7 +3532,9 @@ class ReferencesRequest(_Model):
     """The project the text is in."""
     repo: str | None = None
     """The repo of the project the text is in (None: its only repo)."""
-    refs: list[str] = Field(default_factory=list[str])
+    refs: list[ReferenceText] = Field(
+        default_factory=list[ReferenceText], max_length=REFERENCES_MAX
+    )
     """The reference texts found in the text, in order."""
 
 

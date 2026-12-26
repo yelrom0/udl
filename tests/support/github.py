@@ -897,7 +897,7 @@ class FakeGitHub:
     async def _issue(self, request: Request) -> Response:
         repo = self._name(request)
         number = int(request.path_params["number"])
-        found = self.issues.get(_key(repo, number))
+        found: JsonObject | None = self.issues.get(_key(repo, number))
         if found is None:
             pull = next((one for one in self.pulls.get(repo, []) if one.number == number), None)
             if pull is None:
@@ -935,10 +935,17 @@ class FakeGitHub:
                 paths = self.trees.get(f"{repo}@{sha}")
         if paths is None:
             return self._answer(request, 404, {"message": "Not Found"})
-        tree: list[JsonObject] = [
-            {"path": path, "type": "blob", "mode": "100644", "sha": "0" * 40} for path in paths
-        ]
-        return self._answer(request, 200, {"sha": ref, "tree": tree, "truncated": False})
+        tree: list[JsonValue] = []
+        for path in paths:
+            entry: JsonObject = {
+                "path": path,
+                "type": "blob",
+                "mode": "100644",
+                "sha": "0" * 40,
+            }
+            tree.append(entry)
+        body: JsonObject = {"sha": ref, "tree": tree, "truncated": False}
+        return self._answer(request, 200, body)
 
     async def _check_runs(self, request: Request) -> Response:
         repo = self._name(request)

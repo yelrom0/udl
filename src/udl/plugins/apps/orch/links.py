@@ -34,6 +34,7 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
     PullChecksWord,
     PullReader,
+    PullReviewWord,
     PullState,
     PullStateWord,
 )

@@ -10,9 +10,10 @@ for a preview.
 
 # Package Imports
 import pytest
+from pydantic import ValidationError
 
 # Local Imports
-from udl.plugins.apps.orch.models import Totals
+from udl.plugins.apps.orch.models import ReferencesRequest, Totals
 from udl.plugins.apps.orch.references import (
     GitHubAddress,
     canonical_udl,
@@ -72,25 +73,25 @@ def test_something_that_is_not_a_github_address_is_none(given: str) -> None:
 
 
 def test_a_github_address_has_a_canonical_form() -> None:
-    assert (
-        github_address("https://github.com/yelrom0/udl/pull/254").canonical
-        == "https://github.com/yelrom0/udl/pull/254"
+    def canonical_of(text: str) -> str:
+        found = github_address(text)
+        assert found is not None
+        return found.canonical
+
+    assert canonical_of("https://github.com/yelrom0/udl/pull/254") == (
+        "https://github.com/yelrom0/udl/pull/254"
     )
-    assert (
-        github_address("https://github.com/yelrom0/udl/issues/12").canonical
-        == "https://github.com/yelrom0/udl/issues/12"
+    assert canonical_of("https://github.com/yelrom0/udl/issues/12") == (
+        "https://github.com/yelrom0/udl/issues/12"
     )
-    assert (
-        github_address("https://github.com/yelrom0/udl/commit/0edfd354").canonical
-        == "https://github.com/yelrom0/udl/commit/0edfd354"
+    assert canonical_of("https://github.com/yelrom0/udl/commit/0edfd354") == (
+        "https://github.com/yelrom0/udl/commit/0edfd354"
     )
-    assert (
-        github_address("https://github.com/yelrom0/udl/tree/feat/x").canonical
-        == "https://github.com/yelrom0/udl/tree/feat/x"
+    assert canonical_of("https://github.com/yelrom0/udl/tree/feat/x") == (
+        "https://github.com/yelrom0/udl/tree/feat/x"
     )
-    assert (
-        github_address("https://github.com/yelrom0/udl/blob/main/a.py").canonical
-        == "https://github.com/yelrom0/udl/blob/main/a.py"
+    assert canonical_of("https://github.com/yelrom0/udl/blob/main/a.py") == (
+        "https://github.com/yelrom0/udl/blob/main/a.py"
     )
 
 
@@ -129,9 +130,7 @@ def test_a_udl_url_names_a_kind_a_project_and_a_key(
         ("not a key", None),
     ],
 )
-def test_a_bare_key_names_a_kind_and_its_key(
-    given: str, want: tuple[str, str] | None
-) -> None:
+def test_a_bare_key_names_a_kind_and_its_key(given: str, want: tuple[str, str] | None) -> None:
     assert parse_key(given) == want
 
 
@@ -257,3 +256,11 @@ def test_a_feature_s_progress_is_said_in_45_19_s_words(totals: Totals, want: str
 def test_a_summary_has_no_control_or_direction_characters() -> None:
     assert plain_summary("hello\x00\u202e world") == "hello world"
     assert plain_summary("a\nb") == "a b"
+
+
+def test_a_references_request_takes_at_most_200_short_refs() -> None:
+    assert len(ReferencesRequest(project="udl", refs=["F-1.1"] * 200).refs) == 200
+    with pytest.raises(ValidationError):
+        ReferencesRequest(project="udl", refs=["F-1.1"] * 201)
+    with pytest.raises(ValidationError):
+        ReferencesRequest(project="udl", refs=["x" * 501])

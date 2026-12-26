@@ -17,6 +17,8 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -294,6 +296,7 @@ from udl.plugins.apps.orch.models import (
     ReadinessRequest,
     ReadyRequest,
     Reference,
+    ReferenceKind,
     References,
     ReferencesRequest,
     RemoveGuardRequest,
@@ -580,6 +583,71 @@ class OrchContext(Protocol):
     def service(self) -> PullReader:
         """The service to call `github_get_pull` on."""
         ...
+
+
+_REF_CACHE_SECONDS: Final = 300.0
+"""How long a GitHub answer for a reference is kept (45.22)."""
+
+_REF_CACHE_MAX: Final = 256
+"""How many GitHub answers for references are kept at most."""
+
+_REF_GITHUB_TIMEOUT: Final = 1.5
+"""How long one GitHub answer may take while resolving references."""
+
+_REF_GITHUB_DEADLINE: Final = 2.5
+"""How long all GitHub answers of one references call may take together."""
+
+_REF_GITHUB_BUDGET: Final = 16
+"""How many GitHub requests one references call may spend (a pull costs 8, others 1)."""
+
+_LINK_REFERENCE_KINDS: Final[dict[str, ReferenceKind]] = {
+    "pull": "pull",
+    "issue": "issue",
+    "commit": "commit",
+    "branch": "branch",
+    "file": "file",
+}
+"""The stored link kinds a reference can point at."""
+
+
+def _link_key(kind: ReferenceKind, url: str) -> str:
+    """The key a stored GitHub link names: a number, a sha, a branch or a path."""
+    if kind in ("pull", "issue", "commit"):
+        return url.rsplit("/", 1)[-1]
+    if kind == "branch":
+        return url.split("/tree/", 1)[-1]
+    if kind == "file":
+        return url.split("/blob/", 1)[-1]
+    return url
+
+
+@dataclass
+class _ProjectReferences:
+    """Everything of one project that references may resolve against, read once."""
+
+    features: dict[str, stored.Feature]
+    tasks: dict[str, stored.Task]
+    questions: dict[str, stored.Question]
+    actions: dict[str, stored.HumanAction]
+    links: list[stored.Link]
+
+
+@dataclass
+class _ReferenceState:
+    """What one references call keeps while it resolves the refs it was asked for."""
+
+    project: str
+    repo: stored.Repo | None
+    read: ResourceFilter
+    service: UDLService | None
+    projects: dict[str, _ProjectReferences]
+    links: dict[str, list[stored.Link]]
+    resources: dict[tuple[str, str], str]
+    accounts: dict[tuple[str, str], str | None]
+    github_budget: int
+    github_deadline: float
+    agents_all: dict[str, stored.Agent] | None
+    agent_refs: dict[str, Reference]
 
 
 class _Key(BaseModel):
@@ -1600,7 +1668,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
     "find_links": _anywhere_resource,
-    "references": _project_resource,
+    "references": _filtered_project_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
 
@@ -1889,6 +1957,10 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
+        self._reference_cache: OrderedDict[tuple[int, str, str], tuple[float, BaseModel | None]] = (
+            OrderedDict()
+        )
+        """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -2303,7 +2375,8 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "references",
                 title="What the references in a text point at",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
+                cli=CLISpec(path=("orch", "references")),
             ),
             cls.operation(
                 "add_note",
@@ -4683,15 +4756,31 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def references(self, request: ReferencesRequest) -> References:
         """What the references in a text point at (45.22): each one resolved against udl and
-        GitHub, in the order asked; one that is missing is left out."""
+        GitHub, in the order asked; one that is missing is left out. Records are read once for
+        the whole call, GitHub's answers are cached for a few minutes and a call spends only a
+        few requests, and a caller who may read only part of a project sees only what hangs on
+        a task they may read."""
         read = await self._read_filter()
         service = self.service
         repo = await self._reference_repo(request.project, request.repo)
+        state = _ReferenceState(
+            project=request.project,
+            repo=repo,
+            read=read,
+            service=service,
+            projects={},
+            links={},
+            resources={},
+            accounts={},
+            github_budget=_REF_GITHUB_BUDGET,
+            github_deadline=time.monotonic() + _REF_GITHUB_DEADLINE,
+            agents_all=None,
+            agent_refs={},
+        )
+        await self._project_data(state, request.project)
         found: list[Reference] = []
         for text in request.refs:
-            one = await self._resolve_reference(
-                text, project=request.project, repo=repo, read=read, service=service
-            )
+            one = await self._resolve_reference(text, state)
             if one is not None:
                 found.append(one)
         return References(project=request.project, refs=found)
@@ -4711,78 +4800,248 @@ class Orch(AppPlugin[OrchSettings]):
         every = await repos.repos(project)
         return every[0] if len(every) == 1 else None
 
-    async def _resolve_reference(
+    async def _project_data(self, state: _ReferenceState, project: str) -> _ProjectReferences:
+        """Everything of `project` a reference can point at, read once for the whole call."""
+        known = state.projects.get(project)
+        if known is not None:
+            return known
+        features = {
+            one.key: one
+            for one in await self.records.list(
+                stored.Feature, RecordQuery(where={"project": project})
+            )
+        }
+        tasks = {
+            one.key: one
+            for one in await self.records.list(stored.Task, RecordQuery(where={"project": project}))
+        }
+        questions = {
+            one.key: one
+            for one in await self.records.list(
+                stored.Question, RecordQuery(where={"project": project})
+            )
+        }
+        actions = {
+            one.key: one
+            for one in await self.records.list(
+                stored.HumanAction, RecordQuery(where={"project": project})
+            )
+        }
+        links = await LinkRecords(self.records).for_project(project)
+        data = _ProjectReferences(
+            features=features, tasks=tasks, questions=questions, actions=actions, links=links
+        )
+        state.projects[project] = data
+        for task in tasks.values():
+            state.resources[(project, task.key)] = _task_resource_of(task)
+        for link in links:
+            state.links.setdefault(link.url, []).append(link)
+        return data
+
+    async def _reference_account(
+        self, state: _ReferenceState, project: str, github: str
+    ) -> str | None:
+        """The account of `project`'s repo for `github`, read once per call."""
+        key = (project, github)
+        if key not in state.accounts:
+            state.accounts[key] = await self._repo_account(state.service, project, github)
+        return state.accounts[key]
+
+    def _remember_github(
+        self, key: tuple[int, str, str], now: float, value: BaseModel | None
+    ) -> None:
+        """Keep one GitHub answer for a few minutes, bounded to the newest answers."""
+        cache = self._reference_cache
+        cache[key] = (now + _REF_CACHE_SECONDS, value)
+        cache.move_to_end(key)
+        while len(cache) > _REF_CACHE_MAX:
+            cache.popitem(last=False)
+
+    async def _github_answer(
         self,
-        text: str,
-        *,
-        project: str,
-        repo: stored.Repo | None,
-        read: ResourceFilter,
-        service: UDLService | None,
+        state: _ReferenceState,
+        name: str,
+        request: dict[str, object],
+    ) -> BaseModel | None:
+        """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
+        has spent its few requests. A successful answer (or a missing one) is cached for a few
+        minutes; a timeout or failure is not, so the next call may try again."""
+        service = state.service
+        if service is None:
+            return None
+        now = time.monotonic()
+        if now >= state.github_deadline:
+            return None
+        key = (id(service), name, repr(sorted(request.items())))
+        cached = self._reference_cache.get(key)
+        if cached is not None:
+            expires, value = cached
+            if expires > now:
+                self._reference_cache.move_to_end(key)
+                return value
+            del self._reference_cache[key]
+        cost = 8 if name == "github_get_pull" else 1
+        if state.github_budget < cost:
+            return None
+        remaining = state.github_deadline - now
+        if remaining <= 0:
+            return None
+        state.github_budget -= cost
+        # (udl reads GitHub on its own behalf once the caller's rights to the reference are
+        # checked: a guest who may read the task it hangs on is not given GitHub's operations.)
+        from udl.people.principals import current_principal
+
+        calling = current_principal.set(None)
+        try:
+            answer = await asyncio.wait_for(
+                service.call(name, request),
+                timeout=min(_REF_GITHUB_TIMEOUT, remaining),
+            )
+        except TimeoutError:
+            return None
+        except DoesNotExist:
+            self._remember_github(key, now, None)
+            return None
+        except PluginError, UDLError:
+            return None
+        finally:
+            current_principal.reset(calling)
+        self._remember_github(key, now, answer)
+        return answer
+
+    def _link_reference(
+        self, ref: str, link: stored.Link, state: _ReferenceState
     ) -> Reference | None:
+        """A stored link as a reference: its title, state and, for a pull, checks and review."""
+        kind = _LINK_REFERENCE_KINDS.get(link.link_kind)
+        if kind is None:
+            return None
+        owner = None
+        data = state.projects.get(link.project)
+        if data is not None and link.owner_kind == OwnerKind.TASK:
+            owner = data.tasks.get(link.owner)
+        return Reference(
+            ref=ref,
+            kind=kind,
+            key=_link_key(kind, link.url),
+            title=link.title,
+            state=link.state.state,
+            url=link.url,
+            project=link.project,
+            assignee=owner.assignee if owner is not None else None,
+            size=owner.size if owner is not None else None,
+            updated_at=link.updated_at,
+            checks=link.state.checks if kind == "pull" else None,
+            review=link.state.review if kind == "pull" else None,
+        )
+
+    def _stored_reference_for(
+        self,
+        ref: str,
+        urls: Sequence[str],
+        state: _ReferenceState,
+        kinds: tuple[str, ...],
+    ) -> tuple[Reference | None, bool]:
+        """A readable stored link to one of `urls`, and whether any matching link was stored."""
+        had = False
+        for url in urls:
+            for link in state.links.get(canonical(url), []):
+                if link.link_kind not in kinds:
+                    continue
+                if _LINK_REFERENCE_KINDS.get(link.link_kind) is None:
+                    continue
+                had = True
+                if state.read.allows(_link_resource(link, state.resources)):
+                    found = self._link_reference(ref, link, state)
+                    if found is not None:
+                        return found, True
+        return None, had
+
+    def _may_read_github(self, state: _ReferenceState, url: str) -> bool:
+        """Whether the caller may see a GitHub thing at `url`: the whole project, or a task
+        they may read that the thing hangs on."""
+        if state.read.allows(f"project:{state.project}"):
+            return True
+        for link in state.links.get(canonical(url), []):
+            if link.owner_kind != OwnerKind.TASK:
+                continue
+            if state.read.allows(_link_resource(link, state.resources)):
+                return True
+        return False
+
+    async def _resolve_reference(self, text: str, state: _ReferenceState) -> Reference | None:
         """One reference text, resolved to what it points at, or None when it is missing."""
         ref = text.strip()
         if not ref:
             return None
         udl = canonical_udl(ref)
         if udl is not None:
-            return await self._udl_reference(ref, udl, project=project, read=read)
+            return await self._udl_reference(ref, udl, state)
         address = github_address(ref)
         if address is not None:
-            return await self._github_address_reference(
-                ref, address, project=project, service=service
-            )
+            return await self._github_address_reference(ref, address, state)
         number = parse_number(ref)
         if number is not None:
-            if repo is None:
+            if state.repo is None:
                 return None
-            return await self._github_number_reference(ref, repo, number, service=service)
+            return await self._github_number_reference(ref, state.repo, number, state)
         key = parse_key(ref)
         if key is not None:
             kind, name = key
-            return await self._udl_reference(ref, (kind, project, name), project=project, read=read)
+            return await self._udl_reference(ref, (kind, state.project, name), state)
         branch = parse_branch(ref)
         if branch is not None:
-            if repo is None:
+            if state.repo is None:
                 return None
-            return await self._github_branch_reference(ref, repo.github, branch, service=service)
+            if not self._may_read_github(
+                state, f"https://github.com/{state.repo.github}/tree/{branch}"
+            ):
+                return None
+            return await self._github_branch_reference(ref, state.repo.github, branch, state=state)
         commit = parse_commit(ref)
         if commit is not None:
-            if repo is None:
+            if state.repo is None:
                 return None
-            return await self._github_commit_reference(ref, repo.github, commit, service=service)
+            if not self._may_read_github(
+                state, f"https://github.com/{state.repo.github}/commit/{commit}"
+            ):
+                return None
+            return await self._github_commit_reference(ref, state.repo.github, commit, state=state)
         parsed = parse_file(ref)
         if parsed is not None:
-            if repo is None:
+            if state.repo is None:
                 return None
-            account = await self._repo_account(service, project, repo.github)
+            if not self._may_read_github(
+                state,
+                f"https://github.com/{state.repo.github}/blob/{state.repo.base_branch}/{parsed.path}",
+            ):
+                return None
+            account = await self._reference_account(state, state.project, state.repo.github)
             return await self._github_file_at(
                 ref,
-                repo.github,
-                repo.base_branch,
+                state.repo.github,
+                state.repo.base_branch,
                 parsed.path,
                 parsed.fragment,
                 account=account,
-                service=service,
+                state=state,
             )
         return None
 
     async def _udl_reference(
-        self,
-        ref: str,
-        udl: tuple[str, str, str],
-        *,
-        project: str,
-        read: ResourceFilter,
+        self, ref: str, udl: tuple[str, str, str], state: _ReferenceState
     ) -> Reference | None:
-        """A `udl:` URL or a task key, resolved to its record."""
+        """A `udl:` URL or a task key, resolved to its record, when the caller may read it."""
         kind, named, key = udl
-        where = named or project
-        if where and not read.may_see(f"project:{where}"):
+        where = named or state.project
+        if where and not state.read.may_see(f"project:{where}"):
             return None
+        if kind == "agent":
+            return await self._agent_reference(ref, key, state)
+        data = await self._project_data(state, where)
         if kind == "task":
-            task = await stored.TaskRecords(self.records).task(where, key)
-            if task is None:
+            task = data.tasks.get(key)
+            if task is None or not state.read.allows(_task_resource_of(task)):
                 return None
             return Reference(
                 ref=ref,
@@ -4798,8 +5057,8 @@ class Orch(AppPlugin[OrchSettings]):
                 updated_at=task.updated_at,
             )
         if kind == "feature":
-            feature = await stored.FeatureRecords(self.records).feature(where, key)
-            if feature is None:
+            feature = data.features.get(key)
+            if feature is None or not state.read.may_see(_feature_resource_of(where, key)):
                 return None
             return Reference(
                 ref=ref,
@@ -4813,8 +5072,11 @@ class Orch(AppPlugin[OrchSettings]):
                 updated_at=feature.updated_at,
             )
         if kind == "question":
-            question = await stored.QuestionRecords(self.records).question(where, key)
+            question = data.questions.get(key)
             if question is None:
+                return None
+            resource = _task_resource_or_project(where, question.task, state.resources)
+            if not state.read.allows(resource):
                 return None
             return Reference(
                 ref=ref,
@@ -4828,8 +5090,13 @@ class Orch(AppPlugin[OrchSettings]):
                 updated_at=question.updated_at,
             )
         if kind == "action":
-            action = await acted.ActionRecords(self.records).action(where, key)
+            action = data.actions.get(key)
             if action is None:
+                return None
+            resource = _task_resource_or_project(
+                where, action.task or action.after, state.resources
+            )
+            if not state.read.allows(resource):
                 return None
             return Reference(
                 ref=ref,
@@ -4843,72 +5110,88 @@ class Orch(AppPlugin[OrchSettings]):
                 assignee=action.assignee,
                 updated_at=action.updated_at,
             )
-        if kind == "agent":
-            agent = await stored.AgentRecords(self.records).agent(key)
-            if agent is None:
-                return None
-            info = await self._agent_info(agent)
-            return Reference(
-                ref=ref,
-                kind="agent",
-                key=agent.name,
-                title=agent.title,
-                state=info.status.value,
-                url=f"udl:agent/{agent.name}",
-                summary=plain_summary(agent.brief),
-                updated_at=agent.updated_at,
-            )
         return None
 
-    async def _github_answer(
-        self,
-        service: UDLService | None,
-        name: str,
-        request: dict[str, object],
-    ) -> BaseModel | None:
-        """One GitHub answer, or None when the thing is missing or GitHub cannot be asked."""
-        if service is None:
+    async def _agent_reference(
+        self, ref: str, name: str, state: _ReferenceState
+    ) -> Reference | None:
+        """An agent reference, when the caller may read the project it is shown in."""
+        if not state.read.allows(f"project:{state.project}"):
             return None
-        try:
-            return await service.call(name, request)
-        except DoesNotExist, PluginError:
+        if state.agents_all is None:
+            state.agents_all = {
+                one.name: one for one in await stored.AgentRecords(self.records).agents()
+            }
+        agent = state.agents_all.get(name)
+        if agent is None:
             return None
+        cached = state.agent_refs.get(name)
+        if cached is not None:
+            return cached.model_copy(update={"ref": ref})
+        info = await self._agent_info(agent)
+        one = Reference(
+            ref=ref,
+            kind="agent",
+            key=agent.name,
+            title=agent.title,
+            state=info.status.value,
+            url=f"udl:agent/{agent.name}",
+            summary=plain_summary(agent.brief),
+            updated_at=agent.updated_at,
+        )
+        state.agent_refs[name] = one
+        return one
 
     async def _github_address_reference(
-        self,
-        ref: str,
-        address: GitHubAddress,
-        *,
-        project: str,
-        service: UDLService | None,
+        self, ref: str, address: GitHubAddress, state: _ReferenceState
     ) -> Reference | None:
         """A GitHub URL, resolved by what part of GitHub it names."""
-        account = await self._repo_account(service, project, address.slug)
+        account = await self._reference_account(state, state.project, address.slug)
         if address.kind == "pull":
             if address.number is None:
                 return None
+            url = canonical(f"https://github.com/{address.slug}/pull/{address.number}")
+            stored, had = self._stored_reference_for(ref, [url], state, ("pull",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
+                return None
             return await self._github_pull_reference(
-                ref, address.slug, address.number, account=account, service=service
+                ref, address.slug, address.number, account=account, state=state
             )
         if address.kind == "issue":
             if address.number is None:
                 return None
+            url = canonical(f"https://github.com/{address.slug}/issues/{address.number}")
+            stored, had = self._stored_reference_for(ref, [url], state, ("issue",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
+                return None
             return await self._github_issue_reference(
-                ref, address.slug, address.number, account=account, service=service
+                ref, address.slug, address.number, account=account, state=state
             )
         if address.kind == "commit":
+            url = canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
+            if not self._may_read_github(state, url):
+                return None
             return await self._github_commit_reference(
-                ref, address.slug, address.sha, account=account, service=service
+                ref, address.slug, address.sha, account=account, state=state
             )
         if address.kind == "branch":
+            url = canonical(f"https://github.com/{address.slug}/tree/{address.rest}")
+            if not self._may_read_github(state, url):
+                return None
             return await self._github_branch_reference(
-                ref, address.slug, address.rest, account=account, service=service
+                ref, address.slug, address.rest, account=account, state=state
             )
+        if not self._may_read_github(state, canonical(ref)):
+            return None
         pieces = [piece for piece in address.rest.split("/") if piece]
         for index in range(len(pieces) - 1, 0, -1):
             branch = "/".join(pieces[:index])
             found = await self._github_answer(
-                service,
+                state,
                 "github_get_branch",
                 self._with_account({"repo": address.slug, "branch": branch}, account),
             )
@@ -4922,7 +5205,7 @@ class Orch(AppPlugin[OrchSettings]):
                 path,
                 address.fragment,
                 account=account,
-                service=service,
+                state=state,
             )
         return None
 
@@ -4939,29 +5222,29 @@ class Orch(AppPlugin[OrchSettings]):
         number: int,
         *,
         account: str | None,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
         """A pull, resolved through `github_get_pull`."""
         detail = await self._github_answer(
-            service,
+            state,
             "github_get_pull",
             self._with_account({"repo": slug, "number": number}, account),
         )
         if detail is None:
             return None
         answer = PullAnswer.model_validate(detail)
-        state = pull_state_of(detail)
+        state_word = pull_state_of(detail)
         return Reference(
             ref=ref,
             kind="pull",
             key=str(number),
             title=answer.title,
-            state=state.state,
+            state=state_word.state,
             url=f"https://github.com/{slug}/pull/{number}",
             summary=plain_summary(answer.body),
             updated_at=answer.updated_at,
-            checks=state.checks,
-            review=state.review,
+            checks=state_word.checks,
+            review=state_word.review,
         )
 
     async def _github_issue_reference(
@@ -4971,11 +5254,11 @@ class Orch(AppPlugin[OrchSettings]):
         number: int,
         *,
         account: str | None,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
         """An issue, resolved through `github_get_issue`."""
         detail = await self._github_answer(
-            service,
+            state,
             "github_get_issue",
             self._with_account({"repo": slug, "number": number}, account),
         )
@@ -4998,18 +5281,31 @@ class Orch(AppPlugin[OrchSettings]):
         ref: str,
         repo: stored.Repo,
         number: int,
-        *,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
-        """A bare `#254`: the repo's pull with that number, else its issue."""
-        account = await self._repo_account(service, repo.project, repo.github)
+        """A bare `#254`: a stored link first, else the repo's pull with that number, else its
+        issue."""
+        pull_url = canonical(f"https://github.com/{repo.github}/pull/{number}")
+        issue_url = canonical(f"https://github.com/{repo.github}/issues/{number}")
+        stored, had = self._stored_reference_for(
+            ref, [pull_url, issue_url], state, ("pull", "issue")
+        )
+        if stored is not None:
+            return stored
+        if had:
+            return None
+        if not self._may_read_github(state, pull_url) and not self._may_read_github(
+            state, issue_url
+        ):
+            return None
+        account = await self._reference_account(state, repo.project, repo.github)
         found = await self._github_pull_reference(
-            ref, repo.github, number, account=account, service=service
+            ref, repo.github, number, account=account, state=state
         )
         if found is not None:
             return found
         return await self._github_issue_reference(
-            ref, repo.github, number, account=account, service=service
+            ref, repo.github, number, account=account, state=state
         )
 
     async def _github_commit_reference(
@@ -5019,11 +5315,11 @@ class Orch(AppPlugin[OrchSettings]):
         sha: str,
         *,
         account: str | None = None,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
         """A commit, resolved through `github_get_commit`."""
         detail = await self._github_answer(
-            service,
+            state,
             "github_get_commit",
             self._with_account({"repo": slug, "sha": sha}, account),
         )
@@ -5047,11 +5343,11 @@ class Orch(AppPlugin[OrchSettings]):
         branch: str,
         *,
         account: str | None = None,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
         """A branch, resolved through `github_get_branch`."""
         detail = await self._github_answer(
-            service,
+            state,
             "github_get_branch",
             self._with_account({"repo": slug, "branch": branch}, account),
         )
@@ -5076,18 +5372,18 @@ class Orch(AppPlugin[OrchSettings]):
         fragment: str,
         *,
         account: str | None,
-        service: UDLService | None,
+        state: _ReferenceState,
     ) -> Reference | None:
         """A file, checked against `github_list_paths` (a truncated listing leaves it out)."""
         detail = await self._github_answer(
-            service,
+            state,
             "github_list_paths",
             self._with_account({"repo": slug, "ref": branch}, account),
         )
         if detail is None:
             return None
         answer = PathsAnswer.model_validate(detail)
-        if path not in answer.paths:
+        if answer.truncated or path not in answer.paths:
             return None
         url = f"https://github.com/{slug}/blob/{branch}/{path}"
         if fragment:
