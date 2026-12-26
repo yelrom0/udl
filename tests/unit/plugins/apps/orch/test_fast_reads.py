@@ -169,7 +169,7 @@ def _count_calls(db: object) -> dict[str, int]:
 async def test_the_three_calls_make_the_same_reads_for_20_and_200_tasks(
     tmp_path: Path, operation: str, body: dict[str, str]
 ) -> None:
-    """45.15: reads do not grow with the number of tasks (at most 15 reads)."""
+    """45.15: reads do not grow with the number of tasks (at most 16 reads; 66's mentions add one)."""
     counts: dict[int, int] = {}
     for count in (20, 200):
         service = await _seeded(tmp_path / str(count), count)
@@ -180,7 +180,7 @@ async def test_the_three_calls_make_the_same_reads_for_20_and_200_tasks(
         finally:
             await service.__aexit__(None, None, None)
     assert counts[20] == counts[200], (operation, counts)
-    assert counts[200] <= 15, (operation, counts)
+    assert counts[200] <= 16, (operation, counts)
 
 
 async def test_a_task_merged_long_ago_keeps_its_merged_by(tmp_path: Path) -> None:

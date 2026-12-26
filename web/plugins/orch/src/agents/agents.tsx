@@ -2,7 +2,7 @@ import type { RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useAgents } from "../hooks";
+import { useAgents, useReading } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
@@ -151,7 +151,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 	const { items, usage, loaded, error, refresh } = useAgents(ctx);
 	const [editing, setEditing] = useState<AgentDetail | null>(null);
 	const [making, setMaking] = useState(false);
-	const reading = !loaded && error === null;
+	const reading = useReading(!loaded && error === null);
 	const edit = (agent: AgentDetail): void => {
 		setMaking(false);
 		setEditing(agent);
