@@ -506,3 +506,40 @@ describe("row actions (57.9)", () => {
 		expect(screen.queryByText(/^Act /)).toBeNull();
 	});
 });
+
+describe("a markdown field in a generated page (45.31)", () => {
+	const markdownObject = {
+		type: "object",
+		properties: {
+			note: { type: "string", format: "markdown", title: "Note" },
+		},
+	};
+	const markdownList = {
+		type: "object",
+		properties: {
+			notes: { type: "array", title: "Notes", items: markdownObject },
+		},
+	};
+	const text = "**Bold**\n\n```sh\n$ echo hi\n```";
+
+	it("is compact, at most three lines, in a table", async () => {
+		const { container } = render(
+			<ResultView schema={markdownList} value={{ notes: [{ note: text }] }} />,
+		);
+		const bold = await screen.findByText("Bold");
+		expect(bold.tagName).toBe("STRONG");
+		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-lines-3");
+		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-compact");
+		expect(container.querySelector("pre")).toBeNull();
+	});
+
+	it("is full style when one record is shown alone", async () => {
+		const { container } = render(<ResultView schema={markdownObject} value={{ note: text }} />);
+		const bold = await screen.findByText("Bold");
+		expect(bold.tagName).toBe("STRONG");
+		const root = container.querySelector(".udl-md");
+		expect(root?.className).not.toContain("udl-md-compact");
+		expect(root?.className).not.toContain("udl-md-lines");
+		expect(container.querySelector("pre")).not.toBeNull();
+	});
+});

@@ -609,3 +609,27 @@ describe("markdown clipboard removed before click", () => {
 		vi.useRealTimers();
 	});
 });
+
+describe("markdown in a list or table cell (45.31)", () => {
+	it("keeps at most three lines, without tables or code blocks breaking it open", () => {
+		const { container } = render(
+			<Markdown
+				compact
+				lines={3}
+				text={"**Bold prose**\n\n```sh\n$ echo hi\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |"}
+			/>,
+		);
+		const root = container.querySelector(".udl-md");
+		expect(root?.className).toContain("udl-md-lines-3");
+		expect(container.querySelector("strong")?.textContent).toBe("Bold prose");
+		expect(container.querySelector("pre")).toBeNull();
+		expect(container.querySelector("table")).toBeNull();
+		expect(container.textContent).not.toContain("echo hi");
+	});
+
+	it("shows an ellipsis when the preview is only a code block or table", () => {
+		const { container } = render(<Markdown lines={3} text={"```\nonly code\n```"} />);
+		expect(container.textContent).toContain("…");
+		expect(container.querySelector("pre")).toBeNull();
+	});
+});

@@ -1362,8 +1362,9 @@ class ChatPermission(Record):
     """What it wants to use it on, as the harness asked."""
     state: ChatPermissionState = ChatPermissionState.PENDING
     """Where it is: waiting for the person, allowed, or denied."""
-    message: str = ""
+    message: Markdown = ""
     """Why it was denied, when the person said why."""
+
     allowed_for_chat: bool = False
     """Whether the person allowed this tool for the rest of the chat, not this call only."""
 

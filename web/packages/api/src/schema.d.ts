@@ -5445,6 +5445,7 @@ export interface components {
             access?: string[] | null;
             /**
              * Brief
+             * Format: markdown
              * @description What it is told of itself, as markdown, added to its instructions.
              * @default
              */
@@ -6787,6 +6788,7 @@ export interface components {
             note?: string | null;
             /**
              * Quote
+             * Format: markdown
              * @description The quoted text, when the chat was opened from a selection.
              * @default
              */
@@ -6962,6 +6964,7 @@ export interface components {
             input?: components["schemas"]["JsonObject"];
             /**
              * Message
+             * Format: markdown
              * @description Why it was denied, when the person said why.
              * @default
              */
@@ -12158,6 +12161,7 @@ export interface components {
             key: string;
             /**
              * Note
+             * Format: markdown
              * @description What it waits on, or why it was cancelled or moved.
              * @default
              */
@@ -12638,6 +12642,7 @@ export interface components {
             behavior: "allow" | "deny";
             /**
              * Message
+             * Format: markdown
              * @description Why not, when it may not.
              * @default
              */
@@ -12663,6 +12668,7 @@ export interface components {
             decision: components["schemas"]["ChatDecision"];
             /**
              * Message
+             * Format: markdown
              * @description Why, when it is denied (the harness is told).
              * @default
              */
@@ -13145,6 +13151,7 @@ export interface components {
         PromoteRequest: {
             /**
              * Note
+             * Format: markdown
              * @description What to write as each task's note (empty: a line saying it was promoted).
              * @default
              */
@@ -13832,6 +13839,7 @@ export interface components {
             key: string;
             /**
              * Note
+             * Format: markdown
              * @description What to write as the task's `progress` note (empty: a line saying it is ready).
              * @default
              */
@@ -15171,6 +15179,7 @@ export interface components {
             kind: "said";
             /**
              * Text
+             * Format: markdown
              * @description What they said.
              */
             text: string;
@@ -15455,12 +15464,14 @@ export interface components {
             chat: string;
             /**
              * Draft
+             * Format: markdown
              * @description The comment draft as it is now (66.3).
              * @default
              */
             draft: string;
             /**
              * Text
+             * Format: markdown
              * @description What to say (the turn's prompt).
              */
             text: string;
@@ -15494,6 +15505,7 @@ export interface components {
             delivery: "turn" | "steer";
             /**
              * Text
+             * Format: markdown
              * @description What is said (markdown).
              */
             text: string;
@@ -16161,6 +16173,7 @@ export interface components {
             note?: string | null;
             /**
              * Quote
+             * Format: markdown
              * @description The quoted text, when it was opened from a selection.
              * @default
              */
@@ -16933,6 +16946,7 @@ export interface components {
             directory: string;
             /**
              * Draft
+             * Format: markdown
              * @description The comment draft this turn is given (66.3).
              * @default
              */
@@ -16959,6 +16973,7 @@ export interface components {
             runner?: components["schemas"]["Name"] | null;
             /**
              * Text
+             * Format: markdown
              * @description What to say first (empty: the chat waits for its first message).
              * @default
              */

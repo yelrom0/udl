@@ -26,8 +26,33 @@ export interface MarkdownProps {
 	readonly compact?: boolean | undefined;
 	/** Inside a line of text: bold, code and links only, no blocks. */
 	readonly inline?: boolean | undefined;
+	/** In a list or a table cell: at most this many lines, cut softly, without tables or code
+	 * blocks breaking the row open; the whole text has its own page (45.31). */
+	readonly lines?: number | undefined;
 	/** Wire links to references in the drawn text (45.22), returning a cleanup. */
 	readonly linkReferences?: ((root: HTMLElement) => undefined | (() => void)) | undefined;
+}
+
+/** A list or table preview: prose only, without code blocks or tables breaking it open. */
+function previewOf(text: string): string {
+	const kept: string[] = [];
+	let fence: string | null = null;
+	for (const line of text.split(/\r?\n/)) {
+		const opened = /^\s*(`{3,}|~{3,})/.exec(line);
+		if (opened !== null) {
+			fence = fence === null ? (opened[1] ?? "") : null;
+			continue;
+		}
+		if (fence !== null) {
+			continue;
+		}
+		if (/^\s*\|.*\|\s*$/.test(line) || /^\s*\|?\s*:?-{3,}/.test(line)) {
+			continue;
+		}
+		kept.push(line);
+	}
+	const prose = kept.join("\n").trim();
+	return prose === "" ? "…" : prose;
 }
 
 const COMMAND_LANGUAGES: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "shell", "console"]);
@@ -353,9 +378,13 @@ export function Markdown({
 	prefix,
 	compact = false,
 	inline = false,
+	lines,
 	linkReferences,
 }: MarkdownProps) {
-	const html = useMemo(() => markdownOf(text, prefix, inline), [text, prefix, inline]);
+	const html = useMemo(
+		() => markdownOf(lines === undefined ? text : previewOf(text), prefix, inline),
+		[text, prefix, inline, lines],
+	);
 	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
 	const canCopy = typeof clipboard?.writeText === "function";
 	const shown = useMemo(() => enhanced(html, canCopy), [html, canCopy]);
@@ -493,7 +522,7 @@ export function Markdown({
 	}, [shown, linkReferences]);
 	return (
 		<div
-			className={`udl-md${compact ? " udl-md-compact" : ""}${inline ? " udl-md-inline" : ""}`}
+			className={`udl-md${compact ? " udl-md-compact" : ""}${inline ? " udl-md-inline" : ""}${lines === undefined ? "" : ` udl-md-lines udl-md-lines-${String(Math.max(1, Math.min(3, lines)))}`}`}
 			ref={container}
 		>
 			<div

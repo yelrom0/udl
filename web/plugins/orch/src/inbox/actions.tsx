@@ -26,7 +26,7 @@ function Row({ action, project }: { readonly action: Action; readonly project: s
 				) : (
 					<KeyLink kind="action" label={action.key} project={project} title={action.title} />
 				)}
-				{action.text !== "" && <Markdown compact text={action.text} />}
+				{action.text !== "" && <Markdown compact lines={3} text={action.text} />}
 			</span>
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">

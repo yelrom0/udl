@@ -69,6 +69,8 @@ from udl.plugins.apps.orch.models import (
     ChatAbout,
     ChatPermissionState,
     HostName,
+    Markdown,
+    MarkdownText,
     Text,
     Title,
 )
@@ -146,7 +148,7 @@ class ChatPermissionInfo(_Model):
     """What it wants to use it on, as the harness asked."""
     state: ChatPermissionState = ChatPermissionState.PENDING
     """Where it is: waiting for the person, allowed, or denied."""
-    message: str = ""
+    message: Markdown = ""
     """Why it was denied, when the person said why."""
     allowed_for_chat: bool = False
     """Whether the person allowed this tool for the rest of the chat."""
@@ -227,9 +229,9 @@ class StartChatRequest(_Model):
     """The model (empty: the harness's own default)."""
     host: HostName = "local"
     """The host it runs on."""
-    text: Text = ""
+    text: MarkdownText = ""
     """What to say first (empty: the chat waits for its first message)."""
-    draft: Text = ""
+    draft: MarkdownText = ""
     """The comment draft this turn is given (66.3)."""
     about: ChatAbout | None = None
     """What the chat belongs to (66.3): its item, note and quoted text."""
@@ -254,7 +256,7 @@ class SetChatAboutRequest(_Model):
     """The item it is about (empty: detach it)."""
     note: UUID | None = None
     """The note in the thread it was opened from, when one was."""
-    quote: Text = ""
+    quote: MarkdownText = ""
     """The quoted text, when it was opened from a selection."""
 
 
@@ -263,9 +265,9 @@ class SendChatRequest(_Model):
 
     chat: UUID
     """The chat."""
-    text: Text
+    text: MarkdownText
     """What to say (the turn's prompt)."""
-    draft: Text = ""
+    draft: MarkdownText = ""
     """The comment draft as it is now (66.3)."""
     wait: bool = True
     """Whether to wait for the turn to end (a client that streams sets this False and reads the
@@ -341,7 +343,7 @@ class PermissionRequest(_Model):
     """What was asked (its id)."""
     decision: ChatDecision = ChatDecision.DENY
     """What the person decided."""
-    message: str = ""
+    message: Markdown = ""
     """Why, when it is denied (the harness is told)."""
 
 
@@ -363,7 +365,7 @@ class PermissionAnswer(_Model):
     """Whether it may act."""
     updated_input: JsonObject | None = Field(default=None, alias="updatedInput")
     """What it may run (the input it asked with: udl never changes it)."""
-    message: str = ""
+    message: Markdown = ""
     """Why not, when it may not."""
 
     def as_text(self) -> str:

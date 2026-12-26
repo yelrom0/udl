@@ -1207,6 +1207,7 @@
           "brief": {
             "default": "",
             "description": "What it is told of itself, as markdown, added to its instructions.",
+            "format": "markdown",
             "title": "Brief",
             "type": "string"
           },
@@ -3704,6 +3705,7 @@
           "quote": {
             "default": "",
             "description": "The quoted text, when the chat was opened from a selection.",
+            "format": "markdown",
             "title": "Quote",
             "type": "string"
           }
@@ -3979,6 +3981,7 @@
           "message": {
             "default": "",
             "description": "Why it was denied, when the person said why.",
+            "format": "markdown",
             "title": "Message",
             "type": "string"
           },
@@ -13270,6 +13273,7 @@
           "note": {
             "default": "",
             "description": "What it waits on, or why it was cancelled or moved.",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Note",
             "type": "string"
@@ -14076,6 +14080,7 @@
           "message": {
             "default": "",
             "description": "Why not, when it may not.",
+            "format": "markdown",
             "title": "Message",
             "type": "string"
           },
@@ -14115,6 +14120,7 @@
           "message": {
             "default": "",
             "description": "Why, when it is denied (the harness is told).",
+            "format": "markdown",
             "title": "Message",
             "type": "string"
           },
@@ -14961,6 +14967,7 @@
           "note": {
             "default": "",
             "description": "What to write as each task's note (empty: a line saying it was promoted).",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Note",
             "type": "string"
@@ -16089,6 +16096,7 @@
           "note": {
             "default": "",
             "description": "What to write as the task's `progress` note (empty: a line saying it is ready).",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Note",
             "type": "string"
@@ -18510,6 +18518,7 @@
           },
           "text": {
             "description": "What they said.",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -19021,12 +19030,14 @@
           "draft": {
             "default": "",
             "description": "The comment draft as it is now (66.3).",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Draft",
             "type": "string"
           },
           "text": {
             "description": "What to say (the turn's prompt).",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Text",
             "type": "string"
@@ -19065,6 +19076,7 @@
           },
           "text": {
             "description": "What is said (markdown).",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -19888,6 +19900,7 @@
           "brief": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -20398,6 +20411,7 @@
           "quote": {
             "default": "",
             "description": "The quoted text, when it was opened from a selection.",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Quote",
             "type": "string"
@@ -22088,6 +22102,7 @@
           "draft": {
             "default": "",
             "description": "The comment draft this turn is given (66.3).",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Draft",
             "type": "string"
@@ -22126,6 +22141,7 @@
           "text": {
             "default": "",
             "description": "What to say first (empty: the chat waits for its first message).",
+            "format": "markdown",
             "maxLength": 2000,
             "title": "Text",
             "type": "string"

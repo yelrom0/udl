@@ -10,7 +10,7 @@ import { useCallback } from "react";
 import { candidateRefs, linkReferences, type Reference, requestReferences } from "./references";
 
 export { headingsOf, markdownOf, specHeadings };
-export type { MarkdownEntry as Entry } from "@udl/ui";
+export type { MarkdownEntry as Entry } from "@udl/ui/markdown";
 
 /** What `<Markdown>` is given in the orchestrator: the text and where it is drawn. */
 export interface MarkdownProps extends BaseMarkdownProps {

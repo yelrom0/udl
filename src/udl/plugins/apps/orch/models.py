@@ -273,8 +273,11 @@ Title = Annotated[str, StringConstraints(min_length=1), AfterValidator(_not_empt
 
 # (Text a page draws as markdown: the schema says so, so a generated page knows it.)
 Markdown = Annotated[str, Field(json_schema_extra={"format": "markdown"})]
+"""Text a page draws as markdown."""
 MarkdownSpec = Annotated[Spec, Field(json_schema_extra={"format": "markdown"})]
-"""A title: not empty, not only spaces."""
+"""A spec, as markdown (with the spec's limit)."""
+MarkdownText = Annotated[Text, Field(json_schema_extra={"format": "markdown"})]
+"""A short text, as markdown (with a line's limit)."""
 
 TAG_MAX: Final = 32
 """What a tag may be (characters): a word to search for, not a sentence."""
@@ -1448,7 +1451,7 @@ class ChatAbout(_Model):
     """The item it is about, as `task:<project>:<key>` (empty: no item)."""
     note: UUID | None = None
     """The note in the thread it was opened from, when one was."""
-    quote: str = ""
+    quote: Markdown = ""
     """The quoted text, when the chat was opened from a selection."""
 
 
@@ -2152,7 +2155,7 @@ class ReadyRequest(_Model):
 
     key: Key
     """The task whose pull is ready (`27.6`)."""
-    note: Spec = ""
+    note: MarkdownSpec = ""
     """What to write as the task's `progress` note (empty: a line saying it is ready)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -2564,7 +2567,7 @@ class PromoteRequest(_Model):
 
     tasks: list[Key]
     """The tasks the promotion carried."""
-    note: Spec = ""
+    note: MarkdownSpec = ""
     """What to write as each task's note (empty: a line saying it was promoted)."""
     project: Name | None = None
     """The project they are in (None: the only one, while udl has one)."""
@@ -3274,7 +3277,7 @@ class MoveTaskRequest(_Model):
     """The task's key."""
     to: State
     """The state it is moving to."""
-    note: Text = ""
+    note: MarkdownText = ""
     """What it waits on, or why it was cancelled or moved."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
