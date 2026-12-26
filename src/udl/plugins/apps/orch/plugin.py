@@ -2250,6 +2250,8 @@ class Orch(AppPlugin[OrchSettings]):
         held_hosts = {one.host for one in await stored.HostIssueRecords(self.records).open()}
         by_host: dict[str, int] = {}
         for one in waiting:
+            if not full and one.project not in visible:
+                continue
             by_host[one.host] = by_host.get(one.host, 0) + 1
         busy = [
             f"{host} has {count} gate jobs waiting"
@@ -2855,16 +2857,10 @@ class Orch(AppPlugin[OrchSettings]):
         items: list[OpenTask] = []
         for task in tasks:
             session = await sessions.of_task(agent.name, task.key, task.project)
-            pull = next(
-                (
-                    one.url
-                    for one in await links.for_owner(task.project, OwnerKind.TASK, task.key)
-                    if one.link_kind == "pull"
-                ),
-                None,
-            )
+            found_pull = await links.pull_of(task.project, task.key)
+            pull = found_pull.url if found_pull is not None else None
             job = await jobs.active(task.project, task.key)
-            state: Literal["working", "waiting", "set_aside"] = "working"
+            state: Literal["working", "waiting", "set_aside", "idle"] = "idle"
             waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
             since = session.updated_at if session is not None else task.updated_at
             job_id: UUID | None = None
@@ -5192,10 +5188,7 @@ class Orch(AppPlugin[OrchSettings]):
         task's row needs none)."""
         if task.state in (OPEN, CANCELLED, MOVED):
             return None
-        links = await stored.LinkRecords(self.records).for_owner(
-            project.name, OwnerKind.TASK, task.key
-        )
-        link = next((one for one in links if one.link_kind == "pull"), None)
+        link = await stored.LinkRecords(self.records).pull_of(project.name, task.key)
         if link is None:
             return None
         ref = pull_ref(link.url)
@@ -5663,8 +5656,7 @@ class Orch(AppPlugin[OrchSettings]):
         task = await stored.TaskRecords(self.records).task(project, key)
         if task is None:
             raise DoesNotExist(f"There is no task called {key!r} in {project!r}")
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        found = next((link for link in links if link.link_kind == "pull"), None)
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
         if found is None:
             return task, None, "it has no pull"
         ref = pull_ref(found.url)
@@ -5688,8 +5680,8 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _pull_url(self, project: str, key: str) -> str:
         """The URL of the task `key`'s pull, or "" when it has none."""
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        return next((link.url for link in links if link.link_kind == "pull"), "")
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
+        return found.url if found is not None else ""
 
     async def _assess(self, task: stored.Task, pull: Pull, project: str) -> Readiness:
         """`readiness()` for `task`, with its project's review bot and every task's state."""
