@@ -2957,8 +2957,8 @@ export interface paths {
         /**
          * Mark the answers to your mentions on an item seen: the page calls this once the
          * @description Mark the answers to your mentions on an item seen: the page calls this once the
-         *     answer is on screen. Only a signed-in person may call it, and only their own answers
-         *     are marked.
+         *     answer is on screen. Only a person in the browser (or the server's owner) may call it,
+         *     and only their own answers are marked.
          */
         post: operations["orch_mark_answers_seen"];
         delete?: never;
