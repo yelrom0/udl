@@ -198,7 +198,7 @@ describe("references in a text (45.22)", () => {
 			});
 			await vi.advanceTimersByTimeAsync(100);
 			expect(answers).toHaveLength(1);
-			expect([...answers[0]?.keys() ?? []]).toEqual([udlRef]);
+			expect([...(answers[0]?.keys() ?? [])]).toEqual([udlRef]);
 		} finally {
 			vi.useRealTimers();
 		}
