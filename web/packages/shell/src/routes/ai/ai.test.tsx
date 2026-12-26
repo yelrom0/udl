@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onNavigate, routerNavigation } from "../../plugins/navigation";
 import { registerPlugins } from "../../plugins/shell";
+import { resetPeopleForTests } from "../../people/store";
 import { BASE } from "../../router";
 import { routeTree } from "../../routeTree.gen";
 import { setGenerated } from "../../stores/generated";
@@ -69,7 +70,11 @@ vi.mock("../../plugins/load", () => ({
 	}),
 }));
 
-function udl(answers: (path: string) => Response | undefined): void {
+function udl(
+	answers: (path: string) => Response | undefined,
+	who: { people?: boolean; reads?: readonly string[] } = {},
+): void {
+	const people = who.people ?? false;
 	vi.stubGlobal(
 		"fetch",
 		vi.fn((input: RequestInfo | URL) => {
@@ -78,7 +83,40 @@ function udl(answers: (path: string) => Response | undefined): void {
 			}
 			const path = pathOf(input);
 			if (path === "/auth/methods") {
-				return Promise.resolve(answer(200, { people: false, oauth: false }));
+				return Promise.resolve(answer(200, { people, oauth: false }));
+			}
+			if (path === "/auth/account" && people) {
+				return Promise.resolve(
+					answer(200, {
+						user: {
+							handle: "gina",
+							display_name: "Gina",
+							email: null,
+							status: "active",
+							hub_admin: false,
+							default_workspace: "default",
+						},
+						memberships: [{ workspace: "default", role: "guest" }],
+						reads: who.reads ?? [],
+						manages: [],
+						ai_setup: {
+							available: true,
+							text: "Connect a program.",
+							address: "https://hub.example/w/default/mcp",
+							workspace: "default",
+							hub: true,
+							check_operation: "get_me",
+							programs: [],
+						},
+						passkeys: [],
+						has_password: true,
+						recovery_codes_left: 0,
+						totp: { configured: false, confirmed: false },
+						sessions: [],
+						tokens: [],
+						signed_in_with: "password",
+					}),
+				);
 			}
 			if (path === "/events") {
 				return Promise.resolve(new Response(null, { status: 204 }));
@@ -86,6 +124,12 @@ function udl(answers: (path: string) => Response | undefined): void {
 			return Promise.resolve(answers(path) ?? answer(200, {}));
 		}),
 	);
+}
+
+function calledPaths(): string[] {
+	return vi
+		.mocked(globalThis.fetch)
+		.mock.calls.map(([input]) => pathOf(input as RequestInfo | URL));
 }
 
 function draw(path: string) {
@@ -114,6 +158,7 @@ beforeEach(() => {
 	startFakingMatchMedia();
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
+	resetPeopleForTests();
 	clear();
 	localStorage.clear();
 	registerPlugins([]);
@@ -219,6 +264,29 @@ describe("the AI page", () => {
 		const link = await screen.findByRole("link", { name: "A model" });
 		expect(link.getAttribute("href")).toBe("/ui/w/default/ai/models/openrouter/a%3Ab%40c%20d/e");
 		expect(link.getAttribute("href")).not.toContain("%2F");
+	});
+
+	it("asks orch for nothing when the person may not read it", async () => {
+		setPlugins([PLUGIN], []);
+		registerPlugins([PLUGIN]);
+		udl(() => undefined, { people: true, reads: ["ai"] });
+		draw("/ui/ai");
+		expect(
+			await screen.findByText("No plugin reports what a model has worked on."),
+		).toBeTruthy();
+		expect(calledPaths().filter((path) => path.startsWith("/plugins/orch"))).toEqual([]);
+	});
+
+	it("a model's page asks orch for nothing when the person may not read it", async () => {
+		setPlugins([PLUGIN], []);
+		registerPlugins([PLUGIN]);
+		udl(() => undefined, { people: true, reads: ["ai"] });
+		draw("/ui/ai/models/-/deepseek/deepseek-v4.1");
+		expect(
+			await screen.findByRole("heading", { level: 1, name: "deepseek/deepseek-v4.1" }),
+		).toBeTruthy();
+		expect(screen.getByText("No plugin reports what a model has worked on.")).toBeTruthy();
+		expect(calledPaths().filter((path) => path.startsWith("/plugins/orch"))).toEqual([]);
 	});
 });
 

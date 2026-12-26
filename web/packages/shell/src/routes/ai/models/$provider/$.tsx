@@ -7,6 +7,8 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { mayReadPlugin } from "../../../../people/nav";
+import { usePeople } from "../../../../people/store";
 import { shellRegistry } from "../../../../plugins/shell";
 import { PluginSlot } from "../../../../plugins/slot";
 import { usePlugins } from "../../../../stores/plugins";
@@ -38,14 +40,20 @@ function ModelPage() {
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const manifests = usePlugins();
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
+	const mayRead = (plugin: string): boolean =>
+		mayReadPlugin(plugin, manifests, reads, hubAdmin, isPerson);
 	const provider = params.provider === "-" ? "" : decoded(params.provider);
 	const name = decoded(params._splat ?? "");
 	const kind = search.kind ?? "";
 	const project = search.project ?? "";
-	const hasPlugin = (() => {
-		void manifests;
-		return shellRegistry.point("aiModel").every().length > 0;
-	})();
+	const hasPlugin = shellRegistry
+		.point("aiModel")
+		.every()
+		.some((one) => mayRead(one.plugin.name));
 
 	useEffect(() => {
 		rememberTitle(name);
@@ -70,6 +78,7 @@ function ModelPage() {
 							});
 						},
 					}}
+					allow={mayRead}
 				/>
 			) : (
 				<p className="opacity-70">No plugin reports what a model has worked on.</p>

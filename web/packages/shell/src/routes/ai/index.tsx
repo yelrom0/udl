@@ -9,6 +9,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { OperationsTab } from "../../generated/Operations";
 import type { GeneratedOperation, GeneratedPlugin } from "../../generated/spec";
+import { mayReadPlugin } from "../../people/nav";
+import { usePeople } from "../../people/store";
 import { shellRegistry } from "../../plugins/shell";
 import { PluginSlot } from "../../plugins/slot";
 import { useGeneratedPlugin } from "../../stores/generated";
@@ -76,14 +78,15 @@ function AIPage() {
 	const [search, setSearch] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
-	const hasModelPlugin = useMemo(() => {
-		// (The manifests are the dependency: the registry fills as they arrive.)
-		void manifests;
-		return (
-			shellRegistry.point("aiModel").every().length > 0 ||
-			shellRegistry.point("aiModels").every().length > 0
-		);
-	}, [manifests]);
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
+	const mayRead = (plugin: string): boolean =>
+		mayReadPlugin(plugin, manifests, reads, hubAdmin, isPerson);
+	const hasModelPlugin =
+		shellRegistry.point("aiModel").every().some((one) => mayRead(one.plugin.name)) ||
+		shellRegistry.point("aiModels").every().some((one) => mayRead(one.plugin.name));
 
 	useEffect(() => {
 		let live = true;
@@ -146,7 +149,7 @@ function AIPage() {
 				{!hasModelPlugin && (
 					<p className="opacity-70">No plugin reports what a model has worked on.</p>
 				)}
-				<PluginSlot point="aiModels" props={{ modelHref: modelPageHref }} />
+				<PluginSlot point="aiModels" props={{ modelHref: modelPageHref }} allow={mayRead} />
 				<label className="input input-sm flex items-center gap-2">
 					<span className="text-sm opacity-70">Search models</span>
 					<input
