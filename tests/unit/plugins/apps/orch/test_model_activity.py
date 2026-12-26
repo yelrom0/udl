@@ -687,6 +687,69 @@ async def test_a_guest_sees_only_their_project_s_activity(
         }
 
 
+async def test_paging_reads_each_source_until_it_has_a_full_page_of_visible_rows(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(
+            settings(tmp_path), registry=registry, workspace="acme", hub_db=hub, clock=clock
+        ) as running,
+    ):
+        records = AppRecords(running.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(Project(name="mine", title="Mine"))
+        await projects.save_project(Project(name="other", title="Other"))
+        features = FeatureRecords(records)
+        for project in ("mine", "other"):
+            await features.save_feature(Feature(project=project, key="1", title=project))
+            await TaskRecords(records).save_task(
+                Task(project=project, feature="1", key="1.1", title=f"{project} task", state=OPEN)
+            )
+        for index in range(2):
+            await records.save(
+                Chat(
+                    owner="user:gina",
+                    runner="fake",
+                    model="openrouter/deepseek/x",
+                    title=f"Chat {index}",
+                    state=SessionState.ENDED,
+                )
+            )
+        await clock.advance(timedelta(days=1))
+        await add_session(running, project="mine", task="1.1", agent="mine-agent")
+        await clock.advance(timedelta(days=1))
+        for index in range(50):
+            await add_session(running, project="other", task="1.1", agent=f"hidden-{index}")
+        user = await hub.upsert_record(
+            User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
+        await running.db.upsert_record(
+            ProjectMember(project="mine", user="gina", role=ProjectRole.VIEWER)
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            found = await running.call(
+                "orch_model_activity",
+                {"model": "openrouter/deepseek/x", "limit": 2},
+            )
+        finally:
+            current_principal.reset(token)
+        assert isinstance(found, ModelActivity)
+        assert next((row.kind, row.title) for row in found.recent) == ("task", "mine task")
+        assert [row.kind for row in found.recent] == ["task", "chat"]
+
+
 async def test_a_session_without_a_project_shows_only_a_task_the_reader_may_read(
     tmp_path: Path,
 ) -> None:

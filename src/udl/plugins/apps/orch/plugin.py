@@ -3035,16 +3035,6 @@ class Orch(AppPlugin[OrchSettings]):
 
         needed = request.offset + request.limit
         page_size = max(needed, 50)
-        session_model_offset = 0
-        session_switched_offset = 0
-        chat_offset = 0
-        chat_provider_offset = 0
-        mention_offset = 0
-        exhausted_model = request.kind not in (None, "task")
-        exhausted_switched = request.kind not in (None, "task")
-        exhausted_chats = request.kind not in (None, "chat") or request.project is not None
-        exhausted_provider_chats = exhausted_chats or ref.provider == ""
-        exhausted_mentions = request.kind not in (None, "comment")
         item_cache: dict[tuple[OwnerKind, str, str], tuple[str, bool] | None] = {}
 
         async def shown_item(run: stored.MentionRun) -> tuple[str, bool] | None:
@@ -3078,75 +3068,44 @@ class Orch(AppPlugin[OrchSettings]):
 
         by_task: dict[tuple[str, str], stored.Task] = {}
         known_keys: set[str] = set()
-        candidates: list[ModelActivityRow] = []
-        while True:
-            new_sessions: list[tuple[stored.AgentSession, int, str]] = []
-            if not exhausted_model:
-                page = await self.records.list(
-                    stored.AgentSession,
-                    RecordQuery(
-                        where={"model": model_key},
-                        limit=page_size,
-                        offset=session_model_offset,
-                    ),
-                )
-                if len(page) < page_size:
-                    exhausted_model = True
-                session_model_offset += len(page)
-                new_sessions.extend((one, 0, one.model) for one in page)
-            if not exhausted_switched:
-                page = await self.records.list(
-                    stored.AgentSession,
-                    RecordQuery(
-                        where={"switched_from": model_key},
-                        limit=page_size,
-                        offset=session_switched_offset,
-                    ),
-                )
-                if len(page) < page_size:
-                    exhausted_switched = True
-                session_switched_offset += len(page)
-                new_sessions.extend((one, 1, one.switched_from) for one in page)
-            new_chats: list[stored.Chat] = []
-            if not exhausted_chats:
-                page = await self.records.list(
-                    stored.Chat,
-                    RecordQuery(where={"model": model_key}, limit=page_size, offset=chat_offset),
-                )
-                if len(page) < page_size:
-                    exhausted_chats = True
-                chat_offset += len(page)
-                new_chats.extend(page)
-            if not exhausted_provider_chats:
-                page = await self.records.list(
-                    stored.Chat,
-                    RecordQuery(
-                        where={"model": ref.name, "provider": ref.provider},
-                        limit=page_size,
-                        offset=chat_provider_offset,
-                    ),
-                )
-                if len(page) < page_size:
-                    exhausted_provider_chats = True
-                chat_provider_offset += len(page)
-                new_chats.extend(page)
-            new_mentions: list[stored.MentionRun] = []
-            if not exhausted_mentions:
-                mention_query = (
-                    RecordQuery(
-                        where={"project": request.project},
-                        limit=page_size,
-                        offset=mention_offset,
-                    )
-                    if request.project is not None
-                    else RecordQuery(limit=page_size, offset=mention_offset)
-                )
-                page = await self.records.list(stored.MentionRun, mention_query)
-                if len(page) < page_size:
-                    exhausted_mentions = True
-                mention_offset += len(page)
-                new_mentions.extend(page)
-            new_keys = {one.task for one, _, _ in new_sessions if one.task} - known_keys
+        candidates: list[tuple[datetime, ModelActivityRow]] = []
+        source_exhausted = {
+            "model": request.kind not in (None, "task"),
+            "switched": request.kind not in (None, "task"),
+            "chats": request.kind not in (None, "chat") or request.project is not None,
+            "provider_chats": (
+                request.kind not in (None, "chat")
+                or request.project is not None
+                or ref.provider == ""
+            ),
+            "mentions": request.kind not in (None, "comment"),
+        }
+        offsets = dict.fromkeys(source_exhausted, 0)
+        visible_counts = dict.fromkeys(source_exhausted, 0)
+
+        def add_row(created_at: datetime, row: ModelActivityRow) -> bool:
+            if request.since is not None:
+                when = row.end or row.start
+                if when is None or when < request.since:
+                    return False
+            candidates.append((created_at, row))
+            return True
+
+        async def read_sessions(
+            name: str, field: str, value_of: Callable[[stored.AgentSession], str]
+        ) -> None:
+            page = await self.records.list(
+                stored.AgentSession,
+                RecordQuery(
+                    where={field: model_key},
+                    limit=page_size,
+                    offset=offsets[name],
+                ),
+            )
+            if len(page) < page_size:
+                source_exhausted[name] = True
+            offsets[name] += len(page)
+            new_keys = {one.task for one in page if one.task} - known_keys
             if new_keys:
                 named = await self.records.list(
                     stored.Task, RecordQuery(among={"key": frozenset(new_keys)})
@@ -3154,7 +3113,7 @@ class Orch(AppPlugin[OrchSettings]):
                 known_keys.update(new_keys)
                 for task in named:
                     by_task[(task.project, task.key)] = task
-            for session, index, value in new_sessions:
+            for session in page:
                 shown = _session_task_shown(session, by_task, visibility)
                 if shown is None:
                     continue
@@ -3163,6 +3122,7 @@ class Orch(AppPlugin[OrchSettings]):
                     continue
                 if (shown_project, session.task) in now_keys:
                     continue
+                value = value_of(session)
                 if not value or models_seen.model_ref(value) != ref:
                     continue
                 ended = session.state in (
@@ -3172,7 +3132,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
                 end = (
                     (session.switched_at or session.updated_at)
-                    if index == 1
+                    if name == "switched"
                     else (session.updated_at if ended else None)
                 )
                 row = ModelActivityRow(
@@ -3188,89 +3148,126 @@ class Orch(AppPlugin[OrchSettings]):
                     tokens=session.tokens_in + session.tokens_out,
                     cost=session.cost,
                 )
-                if request.since is not None:
-                    when = row.end or row.start
-                    if when is None or when < request.since:
-                        continue
-                candidates.append(row)
-            for chat in new_chats:
-                if (
-                    not _chat_visible(chat, who)
-                    or not chat.model
-                    or models_seen.chat_ref(chat.model, chat.provider) != ref
-                ):
-                    continue
-                ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
-                row = ModelActivityRow(
-                    kind="chat",
-                    title=chat.title,
-                    project="",
-                    key=str(chat.id),
-                    agent=chat.owner,
-                    state=chat.state.value,
-                    start=chat.created_at,
-                    end=chat.updated_at if ended else None,
-                    turns=chat.turns,
-                    tokens=chat.tokens_in + chat.tokens_out,
-                    cost=chat.cost,
-                )
-                if request.since is not None:
-                    when = row.end or row.start
-                    if when is None or when < request.since:
-                        continue
-                candidates.append(row)
-            for run in new_mentions:
-                if (
-                    not run.model.model
-                    or models_seen.model_ref(run.model.model, run.model.provider or None) != ref
-                    or not visibility.reads(run.project)
-                    or (request.project is not None and run.project != request.project)
-                ):
-                    continue
-                shown = await shown_item(run)
-                if shown is None or not shown[1]:
-                    continue
-                title, _ = shown
-                row = ModelActivityRow(
-                    kind="comment",
-                    title=title,
-                    project=run.project,
-                    key=run.owner_key,
-                    agent=run.asked_by,
-                    state=run.state.value,
-                    start=run.started_at,
-                    end=run.ended_at,
-                    turns=1,
-                    tokens=(run.tokens_in or 0) + (run.tokens_out or 0),
-                    cost=run.cost_usd,
-                )
-                if request.since is not None:
-                    when = row.end or row.start
-                    if when is None or when < request.since:
-                        continue
-                candidates.append(row)
-            if len(candidates) >= needed:
-                break
+                if add_row(session.created_at, row):
+                    visible_counts[name] += 1
+
+        def chat_row(chat: stored.Chat) -> ModelActivityRow | None:
             if (
-                exhausted_model
-                and exhausted_switched
-                and exhausted_chats
-                and exhausted_provider_chats
-                and exhausted_mentions
+                not _chat_visible(chat, who)
+                or not chat.model
+                or models_seen.chat_ref(chat.model, chat.provider) != ref
             ):
+                return None
+            ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
+            return ModelActivityRow(
+                kind="chat",
+                title=chat.title,
+                project="",
+                key=str(chat.id),
+                agent=chat.owner,
+                state=chat.state.value,
+                start=chat.created_at,
+                end=chat.updated_at if ended else None,
+                turns=chat.turns,
+                tokens=chat.tokens_in + chat.tokens_out,
+                cost=chat.cost,
+            )
+
+        async def mention_row(run: stored.MentionRun) -> ModelActivityRow | None:
+            if (
+                not run.model.model
+                or models_seen.model_ref(run.model.model, run.model.provider or None) != ref
+                or not visibility.reads(run.project)
+                or (request.project is not None and run.project != request.project)
+            ):
+                return None
+            shown = await shown_item(run)
+            if shown is None or not shown[1]:
+                return None
+            title, _ = shown
+            return ModelActivityRow(
+                kind="comment",
+                title=title,
+                project=run.project,
+                key=run.owner_key,
+                agent=run.asked_by,
+                state=run.state.value,
+                start=run.started_at,
+                end=run.ended_at,
+                turns=1,
+                tokens=(run.tokens_in or 0) + (run.tokens_out or 0),
+                cost=run.cost_usd,
+            )
+
+        while True:
+            progressed = False
+            if not source_exhausted["model"] and visible_counts["model"] < needed:
+                progressed = True
+                await read_sessions("model", "model", lambda one: one.model)
+            if not source_exhausted["switched"] and visible_counts["switched"] < needed:
+                progressed = True
+                await read_sessions("switched", "switched_from", lambda one: one.switched_from)
+            if not source_exhausted["chats"] and visible_counts["chats"] < needed:
+                progressed = True
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(
+                        where={"model": model_key},
+                        limit=page_size,
+                        offset=offsets["chats"],
+                    ),
+                )
+                if len(page) < page_size:
+                    source_exhausted["chats"] = True
+                offsets["chats"] += len(page)
+                for chat in page:
+                    row = chat_row(chat)
+                    if row is not None and add_row(chat.created_at, row):
+                        visible_counts["chats"] += 1
+            if not source_exhausted["provider_chats"] and visible_counts["provider_chats"] < needed:
+                progressed = True
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(
+                        where={"model": ref.name, "provider": ref.provider},
+                        limit=page_size,
+                        offset=offsets["provider_chats"],
+                    ),
+                )
+                if len(page) < page_size:
+                    source_exhausted["provider_chats"] = True
+                offsets["provider_chats"] += len(page)
+                for chat in page:
+                    row = chat_row(chat)
+                    if row is not None and add_row(chat.created_at, row):
+                        visible_counts["provider_chats"] += 1
+            if not source_exhausted["mentions"] and visible_counts["mentions"] < needed:
+                progressed = True
+                mention_query = (
+                    RecordQuery(
+                        where={"project": request.project},
+                        limit=page_size,
+                        offset=offsets["mentions"],
+                    )
+                    if request.project is not None
+                    else RecordQuery(limit=page_size, offset=offsets["mentions"])
+                )
+                page = await self.records.list(stored.MentionRun, mention_query)
+                if len(page) < page_size:
+                    source_exhausted["mentions"] = True
+                offsets["mentions"] += len(page)
+                for run in page:
+                    row = await mention_row(run)
+                    if row is not None and add_row(run.created_at, row):
+                        visible_counts["mentions"] += 1
+            if not progressed:
                 break
 
         if request.kind is not None:
-            candidates = [row for row in candidates if row.kind == request.kind]
-        candidates.sort(
-            key=lambda row: (
-                row.end or row.start or datetime.min.replace(tzinfo=UTC),
-                row.kind,
-                row.key,
-            ),
-            reverse=True,
-        )
-        page_rows = candidates[request.offset : request.offset + request.limit]
+            candidates = [(at, row) for at, row in candidates if row.kind == request.kind]
+        candidates.sort(key=lambda pair: (pair[0], pair[1].kind, pair[1].key), reverse=True)
+        rows = [row for _, row in candidates]
+        page_rows = rows[request.offset : request.offset + request.limit]
         all_chats = who is None or who.is_owner or who.is_hub_admin
         if (
             not now_keys
@@ -3298,18 +3295,12 @@ class Orch(AppPlugin[OrchSettings]):
                         RecordQuery(where={"model": ref.name, "provider": ref.provider}),
                     )
         else:
-            more = not (
-                exhausted_model
-                and exhausted_switched
-                and exhausted_chats
-                and exhausted_provider_chats
-                and exhausted_mentions
-            )
-            total = (
-                request.offset
-                + len(page_rows)
-                + (1 if more and len(page_rows) == request.limit else 0)
-            )
+            if all(source_exhausted.values()):
+                total = len(rows)
+            else:
+                total = (
+                    request.offset + len(page_rows) + (1 if len(page_rows) == request.limit else 0)
+                )
         now_rows.sort(
             key=lambda row: (row.start or datetime.min.replace(tzinfo=UTC), row.key), reverse=True
         )
