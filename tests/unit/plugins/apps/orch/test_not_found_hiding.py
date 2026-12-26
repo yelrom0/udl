@@ -13,6 +13,7 @@ from udl.audit.log import AuditLog
 from udl.audit.models import AuditOutcome
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
+from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -22,6 +23,8 @@ from udl.people.records import CustomRole, Membership, Role, RoleBinding, User, 
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import MergePolicy
 from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
     Feature,
     FeatureRecords,
     Project,
@@ -208,3 +211,143 @@ async def test_with_the_refused_choice_off_neither_call_is_recorded_and_on_both_
         ]
     finally:
         current_principal.reset(token)
+
+
+async def add_member(hub: DBManager, handle: str = "mia") -> User:
+    user = await hub.upsert_record(
+        User(handle=handle, display_name=handle.title(), status=UserStatus.ACTIVE)
+    )
+    await hub.upsert_record(Membership(user=handle, workspace="acme", role=Role.MEMBER))
+    return user
+
+
+def principal_for_user(user: User, role: str) -> Principal:
+    return Principal(
+        kind=PrincipalKind.USER,
+        name=user.handle,
+        user_id=user.id,
+        workspace="acme",
+        role=role,
+    )
+
+
+async def count_queries(service: UDLService, operation: str, body: dict[str, object]) -> int:
+    seen = {"n": 0}
+    original_list = service.db.list_records
+    original_get = service.db.get_record
+
+    async def listing(kind: type[Record], query: RecordQuery) -> list[Record]:
+        seen["n"] += 1
+        return list(await original_list(kind, query))
+
+    async def getting(kind: type[Record], record_id: object) -> object:
+        seen["n"] += 1
+        return await original_get(kind, record_id)  # type: ignore[arg-type]
+
+    name = "list_records"
+    other_name = "get_record"
+    setattr(service.db, name, listing)
+    setattr(service.db, other_name, getting)
+    try:
+        await service.call(operation, body)
+    finally:
+        setattr(service.db, name, original_list)
+        setattr(service.db, other_name, original_get)
+    return seen["n"]
+
+
+async def test_an_allowed_call_reads_no_more_than_before_33_15(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await add_member(hub)
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(Agent(name="doer", title="Doer", runner="command"))
+    token = current_principal.set(principal_for_user(user, "member"))
+    try:
+        counts = {
+            "get_feature": await count_queries(
+                service, "orch_get_feature", {"project": "udl", "key": "26"}
+            ),
+            "list_tasks": await count_queries(
+                service, "orch_list_tasks", {"project": "udl", "feature": "26"}
+            ),
+            "get_agent": await count_queries(service, "orch_get_agent", {"name": "doer"}),
+        }
+    finally:
+        current_principal.reset(token)
+    assert counts == {"get_feature": 22, "list_tasks": 8, "get_agent": 15}
+
+
+async def test_a_missing_thing_in_a_hidden_project_is_refused_like_a_hidden_one(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await add_feature_guest(service, hub)
+    token = current_principal.set(principal_for_user(user, "guest"))
+    try:
+        with pytest.raises(DoesNotExist) as hidden:
+            await service.call("orch_get_task", {"project": "other", "key": "1.1"})
+        with pytest.raises(DoesNotExist) as missing:
+            await service.call("orch_get_task", {"project": "other", "key": "99.9"})
+        assert hidden.value.hidden is True
+        assert missing.value.hidden is True
+        assert hidden.value.to_info().model_dump() == missing.value.to_info().model_dump()
+        with pytest.raises(DoesNotExist) as missing_feature:
+            await service.call("orch_get_feature", {"project": "other", "key": "9"})
+        assert missing_feature.value.hidden is True
+    finally:
+        current_principal.reset(token)
+    entries = [
+        one
+        for one in await AuditLog(service.db, service.audit_log).entries()
+        if one.action in ("orch_get_task", "orch_get_feature")
+    ]
+    assert [(one.action, one.outcome) for one in entries] == [
+        ("orch_get_task", AuditOutcome.REFUSED),
+        ("orch_get_task", AuditOutcome.REFUSED),
+        ("orch_get_feature", AuditOutcome.REFUSED),
+    ]
+
+
+async def test_a_missing_thing_where_the_caller_may_see_is_not_found(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    member = await add_member(hub)
+    token = current_principal.set(principal_for_user(member, "member"))
+    try:
+        with pytest.raises(DoesNotExist) as project:
+            await service.call("orch_get_project", {"name": "nope"})
+        assert project.value.hidden is False
+        with pytest.raises(DoesNotExist) as feature:
+            await service.call("orch_get_feature", {"project": "udl", "key": "99"})
+        assert feature.value.hidden is False
+        with pytest.raises(DoesNotExist) as agent:
+            await service.call("orch_get_agent", {"name": "nobody"})
+        assert agent.value.hidden is False
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_missing_project_is_refused_where_the_caller_sees_no_workspace_part(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await add_feature_guest(service, hub)
+    token = current_principal.set(principal_for_user(user, "guest"))
+    try:
+        with pytest.raises(DoesNotExist) as hidden:
+            await service.call("orch_get_project", {"name": "other"})
+        assert hidden.value.hidden is True
+        with pytest.raises(DoesNotExist) as missing:
+            await service.call("orch_get_project", {"name": "nope"})
+        assert missing.value.hidden is False
+    finally:
+        current_principal.reset(token)
+
+
+def test_a_request_naming_no_resource_is_not_missing() -> None:
+    from udl.core.service import all_missing_resources
+
+    assert all_missing_resources(()) is False

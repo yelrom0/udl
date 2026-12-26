@@ -953,21 +953,31 @@ async def _project_resource(service: PermissionService, request: BaseModel) -> s
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
     name = await _resolve_project(service, getattr(request, "project", None))
-    if not name:
-        return WORKSPACE
-    if await _project_exists(service, name):
-        return f"project:{name}"
-    return MissingResource(f"project:{name}")
+    return f"project:{name}" if name else WORKSPACE
+
+
+async def _project_resource_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the project a `_project_resource` request names is there."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    return not name or await _project_exists(service, name)
 
 
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A project named by the request (`get_project`, `delete_project`)."""
     name = getattr(request, "name", None)
-    if not isinstance(name, str) or not name:
-        return WORKSPACE
-    if await _project_exists(service, name):
-        return f"project:{name}"
-    return MissingResource(f"project:{name}")
+    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+
+
+async def _named_project_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the project a `_named_project_resource` request names is there."""
+    name = getattr(request, "name", None)
+    return not (isinstance(name, str) and name) or await _project_exists(service, name)
+
+
+async def _request_project_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether a request's own `project` field names a project that is there."""
+    name = getattr(request, "project", None)
+    return not (isinstance(name, str) and name) or await _project_exists(service, name)
 
 
 async def _set_project_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1045,13 +1055,20 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     if not name:
         return WORKSPACE
     if isinstance(key, str) and key:
-        found = await AppRecords(service.db).list(
-            stored.Feature, RecordQuery(where={"project": name, "key": key}, limit=1)
-        )
-        if found:
-            return f"feature:{name}/{key}"
-        return MissingResource(f"project:{name}")
+        return f"feature:{name}/{key}"
     return f"project:{name}"
+
+
+async def _feature_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the feature a request's `project` and `key` name is there."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    key = getattr(request, "key", None)
+    if not name or not isinstance(key, str) or not key:
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Feature, RecordQuery(where={"project": name, "key": key}, limit=1)
+    )
+    return bool(found)
 
 
 async def _feature_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1209,26 +1226,34 @@ def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
     return WORKSPACE
 
 
-async def _agent_name_resource_checked(
-    service: PermissionService, request: BaseModel, field: str
-) -> str:
-    name = getattr(request, field, None)
-    if isinstance(name, str) and name and not name.startswith("user:"):
-        found = await AppRecords(service.db).list(
-            stored.Agent, RecordQuery(where={"name": name}, limit=1)
-        )
-        if not found:
-            return MissingResource(f"agent:{name}")
-        return f"agent:{name}"
-    return WORKSPACE
-
-
 async def _agent_resource(service: PermissionService, request: BaseModel) -> str:
-    return await _agent_name_resource_checked(service, request, "agent")
+    return _agent_name_resource(request, "agent")
 
 
 async def _named_agent_resource(service: PermissionService, request: BaseModel) -> str:
-    return await _agent_name_resource_checked(service, request, "name")
+    return _agent_name_resource(request, "name")
+
+
+async def _agent_name_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the agent a request's `name` field names is there."""
+    name = getattr(request, "name", None)
+    if not isinstance(name, str) or not name or name.startswith("user:"):
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Agent, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
+
+
+async def _agent_field_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the agent a request's `agent` field names is there."""
+    name = getattr(request, "agent", None)
+    if not isinstance(name, str) or not name or name.startswith("user:"):
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Agent, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
 
 
 async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1336,6 +1361,14 @@ async def _list_tasks_resource(service: PermissionService, request: BaseModel) -
     if isinstance(feature, str) and feature:
         return await _feature_resource_for(service, getattr(request, "project", None), feature)
     return await _project_resource(service, request)
+
+
+async def _list_tasks_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the feature or project a task list names is there."""
+    feature = getattr(request, "feature", None)
+    if isinstance(feature, str) and feature:
+        return await _feature_exists(service, request)
+    return await _project_resource_exists(service, request)
 
 
 async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1577,6 +1610,38 @@ def _orch_resource(name: str) -> ResourceRule:
             f"The orch operation {name} has no resource rule",
             hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
         ) from None
+
+
+type ResourceExists = Callable[[PermissionService, BaseModel], Awaitable[bool]]
+
+
+def _orch_exists(name: str) -> ResourceExists | None:
+    """How to ask whether the resource `name` names is there, only when the permission check
+    refuses (None when the resolver looked it up already)."""
+    rule = ORCH_RESOURCES[name]
+    if rule is _project_resource:
+        return _project_resource_exists
+    if rule is _named_project_resource:
+        return _named_project_exists
+    if rule is _feature_resource:
+        return _feature_exists
+    if rule is _list_tasks_resource:
+        return _list_tasks_exists
+    if rule is _agent_resource:
+        return _agent_field_exists
+    if rule is _named_agent_resource:
+        return _agent_name_exists
+    if rule is _filtered_project_resource:
+        return _request_project_exists
+    if rule in (
+        _guard_image_resource,
+        _project_and_agent_resource,
+        _project_and_account_resource,
+        _promote_resource,
+        _reorder_queue_resource,
+    ):
+        return _project_resource_exists
+    return None
 
 
 def _replace_request_guards(
@@ -2412,6 +2477,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=op.hints.model_copy(
                     update={
                         "resource_async": _orch_resource(op.name),
+                        "resource_exists": _orch_exists(op.name),
                         "narrow": _narrow_for(op),
                     }
                 ),
@@ -3750,12 +3816,6 @@ class Orch(AppPlugin[OrchSettings]):
         """The project a list is of, or DoesNotExist when the caller may not read it."""
         if project is None:
             return await self._project(None)
-        found = await stored.ProjectRecords(self.records).project(project)
-        if found is None:
-            raise DoesNotExist(
-                f"There is no project called {project!r}",
-                hint="List the projects you may read.",
-            )
         if not read.may_see(f"project:{project}"):
             raise DoesNotExist(
                 f"There is no project called {project!r}",
@@ -4218,14 +4278,14 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's tasks, by key, narrowed by feature, state, assignee and text."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
-        if request.feature is not None:
-            await self._require_feature(project, request.feature)
-            if not read.may_see(_feature_resource_of(project, request.feature)):
-                raise DoesNotExist(
-                    f"There is no feature {request.feature!r} in {project!r}",
-                    hint="List the project's features to see its keys.",
-                    hidden=True,
-                )
+        if request.feature is not None and not read.may_see(
+            _feature_resource_of(project, request.feature)
+        ):
+            raise DoesNotExist(
+                f"There is no feature {request.feature!r} in {project!r}",
+                hint="List the project's features to see its keys.",
+                hidden=True,
+            )
         found = [
             one
             for one in await stored.TaskRecords(self.records).tasks(

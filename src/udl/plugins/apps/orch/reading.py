@@ -5,7 +5,7 @@ operations show it to a person, and udl's read-only operations as model tools.""
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Package Imports
 from pydantic import BaseModel
@@ -20,6 +20,9 @@ from udl.plugins.ai.base import ToolSpec
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.models import OwnerKind
+
+if TYPE_CHECKING:
+    from udl.plugins.apps.base import AppRecords
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +115,7 @@ def _fit(spec: str, notes_text: str, budget: int | None) -> tuple[str, str]:
     return spec, "\n".join(reversed(kept))
 
 
-async def item_exists(records: Any, item: str) -> bool:
+async def item_exists(records: AppRecords, item: str) -> bool:
     """Whether the item string (`task:<project>:<key>`) names something that is there."""
     parts = item.split(":", 2)
     if len(parts) != 3:
