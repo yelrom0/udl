@@ -36,8 +36,10 @@ from udl.plugins.apps.orch.models import (
     AnswersSeen,
     Mention,
     MentionableList,
+    MentionRunInfo,
     MentionState,
     MergePolicy,
+    NoteInfo,
     NoteKind,
     OwnerKind,
 )
@@ -358,7 +360,7 @@ async def test_harness_models_are_offered_accepted_and_retried_only_with_workspa
             ]
         )
 
-    monkeypatch.setitem(service.operations._ops, "orch_list_runners", replace(op, method=offered))
+    monkeypatch.setitem(service.operations._ops, "orch_list_runners", replace(op, method=offered))  # pyright: ignore[reportPrivateUsage]
     task = await TaskRecords(records).task("udl", "26.1")
     assert task is not None
     note = await NoteRecords(records).add(
@@ -402,8 +404,10 @@ async def test_harness_models_are_offered_accepted_and_retried_only_with_workspa
                         "mentions": ["sonnet"],
                     },
                 )
+                assert isinstance(made, NoteInfo)
                 assert made.mentions
                 retried = await service.call("orch_retry_mention", {"run": str(failed.id)})
+                assert isinstance(retried, MentionRunInfo)
                 assert retried.state == MentionState.WAITING
                 await records.save(failed.model_copy(update={"state": MentionState.FAILED}))
             else:
