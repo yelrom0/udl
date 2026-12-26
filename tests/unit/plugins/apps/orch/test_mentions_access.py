@@ -268,6 +268,8 @@ async def test_reads_leave_seen_at_alone_and_the_mark_operation_sets_only_own_an
 ) -> None:
     service, _ = hub_service
     records = AppRecords(service.db)
+    member = (await records.list(ProjectMember))[0]
+    await records.save(member.model_copy(update={"role": ProjectRole.VIEWER}))
     task = await TaskRecords(records).task("udl", "26.1")
     assert task is not None
     note = await NoteRecords(records).add(
@@ -281,57 +283,81 @@ async def test_reads_leave_seen_at_alone_and_the_mark_operation_sets_only_own_an
             mentions=[Mention(provider="fake", host="fake", model="opus", name="Opus")],
         )
     )
-    run = await records.save(
-        MentionRun(
-            project="udl",
-            note=note.id,
-            owner_kind=OwnerKind.TASK,
-            owner=task.id,
-            owner_key="26.1",
-            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
-            name="Opus",
-            state=MentionState.ANSWERED,
-            asked_by="user:alice",
+
+    async def add_run(asked_by: str) -> MentionRun:
+        return await records.save(
+            MentionRun(
+                project="udl",
+                note=note.id,
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                owner_key="26.1",
+                model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+                name="Opus",
+                state=MentionState.ANSWERED,
+                asked_by=asked_by,
+            )
         )
-    )
+
+    async def mark() -> AnswersSeen:
+        return AnswersSeen.model_validate(
+            (
+                await service.call(
+                    "orch_mark_answers_seen",
+                    {"project": "udl", "owner_kind": "task", "owner": "26.1"},
+                )
+            ).model_dump()
+        )
+
+    alice_run = await add_run("user:alice")
+    owner_run = await add_run("user:owner")
     token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
     try:
         await service.call("orch_get_task", {"project": "udl", "key": "26.1"})
-        before = await MentionRunRecords(records).get(run.id)
+        before = await MentionRunRecords(records).get(alice_run.id)
         assert before is not None
         assert before.seen_at is None
-        marked = AnswersSeen.model_validate(
-            (
-                await service.call(
-                    "orch_mark_answers_seen",
-                    {"project": "udl", "owner_kind": "task", "owner": "26.1"},
-                )
-            ).model_dump()
-        )
-        assert marked.marked == 1
-        after = await MentionRunRecords(records).get(run.id)
+        assert (await mark()).marked == 1
+        after = await MentionRunRecords(records).get(alice_run.id)
         assert after is not None
         assert after.seen_at is not None
-        again = AnswersSeen.model_validate(
-            (
-                await service.call(
-                    "orch_mark_answers_seen",
-                    {"project": "udl", "owner_kind": "task", "owner": "26.1"},
-                )
-            ).model_dump()
-        )
-        assert again.marked == 0
+        still = await MentionRunRecords(records).get(owner_run.id)
+        assert still is not None
+        assert still.seen_at is None
+        assert (await mark()).marked == 0
     finally:
         current_principal.reset(token)
+
     token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
     try:
-        with pytest.raises(NotAllowed, match="signed-in"):
-            await service.call(
-                "orch_mark_answers_seen",
-                {"project": "udl", "owner_kind": "task", "owner": "26.1"},
-            )
+        assert (await mark()).marked == 1
     finally:
         current_principal.reset(token)
+    after_owner = await MentionRunRecords(records).get(owner_run.id)
+    assert after_owner is not None
+    assert after_owner.seen_at is not None
+
+    await add_run("user:owner")
+    token = current_principal.set(None)
+    try:
+        assert (await mark()).marked == 1
+    finally:
+        current_principal.reset(token)
+
+    for principal in (
+        Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            scopes=frozenset({"read", "write"}),
+        ),
+        Principal(kind=PrincipalKind.AGENT, name="claude", role="reviewer"),
+    ):
+        token = current_principal.set(principal)
+        try:
+            with pytest.raises(NotAllowed, match="browser"):
+                await mark()
+        finally:
+            current_principal.reset(token)
 
 
 async def test_harness_models_are_offered_accepted_and_retried_only_with_workspace_rights(

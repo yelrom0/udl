@@ -2131,7 +2131,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "mark_answers_seen",
                 title="Mark your mention answers on an item seen",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, permission="orch.read"),
             ),
             cls.operation(
                 "list_mentionable",
@@ -4905,11 +4905,11 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def mark_answers_seen(self, request: MarkAnswersSeenRequest) -> AnswersSeen:
         """Mark the answers to your mentions on an item seen: the page calls this once the
-        answer is on screen. Only a signed-in person may call it, and only their own answers
-        are marked."""
+        answer is on screen. Only a person in the browser (or the server's owner) may call it,
+        and only their own answers are marked."""
         who = _caller()
-        if who is None or who.kind is not principals.PrincipalKind.USER:
-            raise NotAllowed("Only a signed-in person may mark their answers seen")
+        if not principals.browser_caller(who):
+            raise NotAllowed("Only a person in the browser may mark their answers seen")
         project = await self._project(request.project)
         owners = await self._owner_ids(project, request.owner_kind, request.owner)
         asked_by = _by(who).name
