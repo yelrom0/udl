@@ -9,7 +9,7 @@ export interface FallbackListProps {
 	readonly value: readonly string[];
 	readonly onChange: (next: readonly string[]) => void;
 	readonly disabled?: boolean;
-	readonly describedBy?: string;
+	readonly describedBy?: string | undefined;
 }
 
 /** The fallbacks after adding `model`: once, and never the first choice. */
