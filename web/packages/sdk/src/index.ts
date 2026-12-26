@@ -82,12 +82,14 @@ export type EventSource = {
 export type UIContext = {
 	/** The shell's typed API client (18.2), on the shell's own session. */
 	api: unknown;
-	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by. */
+	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by.
+	 * A failed call throws an error carrying udl's `status` and `info` (`code`, `message`, `hint`). */
 	call(name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
 	theme: Theme;
-	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`). */
+	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`, `person`).
+	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */
 	stores: Readonly<Record<string, Store>>;
 	navigate(to: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`
