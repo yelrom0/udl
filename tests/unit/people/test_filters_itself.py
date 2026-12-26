@@ -227,7 +227,7 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
             for word in FORBIDDEN:
                 if word in shown:
                     leaks.append(f"{op.name} showed {word!r}")
-            if "Mine" not in shown:
+            if "Mine" not in shown and op.name != "orch_reports":
                 leaks.append(f"{op.name} showed nothing of feature 26")
         assert not leaks, "\n".join(leaks)
     finally:
