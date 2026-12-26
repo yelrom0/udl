@@ -990,6 +990,7 @@ function AISetupSection({
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 	const [selectedKey, setSelectedKey] = useState(setup.programs[0]?.key ?? "");
 	const [copiedStep, setCopiedStep] = useState<string | null>(null);
+	const [failedStep, setFailedStep] = useState<string | null>(null);
 	const [watching, setWatching] = useState(false);
 	const [connected, setConnected] = useState<string | null>(null);
 	const knownIds = useRef<Set<string> | null>(null);
@@ -1061,16 +1062,23 @@ function AISetupSection({
 	}, [grants, grantsLoaded, watching]);
 
 	const copyStep = (key: string, command: string) => {
-		setCopiedStep(key);
 		startWatching();
+		setFailedStep(null);
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-			setCopyState("failed");
+			setCopiedStep(null);
+			setFailedStep(key);
 			return;
 		}
 		void navigator.clipboard
 			.writeText(command)
-			.then(() => setCopiedStep(key))
-			.catch(() => setCopyState("failed"));
+			.then(() => {
+				setCopiedStep(key);
+				setFailedStep(null);
+			})
+			.catch(() => {
+				setCopiedStep(null);
+				setFailedStep(key);
+			});
 	};
 
 	if (!setup.available) {
@@ -1154,6 +1162,11 @@ function AISetupSection({
 														</button>
 													</div>
 												)}
+												{failedStep === key ? (
+													<p role="alert" className="text-sm text-error">
+														{`Could not copy step ${index + 1}. Select the command and copy it by hand.`}
+													</p>
+												) : null}
 												{step.text === null ? null : (
 													<p className="text-sm break-words">{step.text}</p>
 												)}

@@ -60,7 +60,15 @@ export function useReading(nothing: boolean, delay = 150): boolean {
 const NO_QUESTIONS: QuestionsState = { project: "", questions: null, error: null };
 
 /** The agents' page before it is read. */
-const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null, refused: false };
+const NO_AGENTS: AgentsState = {
+	items: [],
+	usage: [],
+	loaded: false,
+	error: null,
+	refused: false,
+	canMake: true,
+	canAdmin: true,
+};
 
 /** An agent's page before it is read. */
 const NO_AGENT: AgentState = {

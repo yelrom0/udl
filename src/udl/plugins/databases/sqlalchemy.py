@@ -1040,7 +1040,11 @@ class SQLAlchemyDatabase(DatabasePlugin):
         if field is None:
             ordering = [table.c.created_at.desc(), table.c.id.desc()]
         else:
-            ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
+            ordering = [
+                sa.desc(table.c[field]).nulls_last(),
+                table.c.created_at.desc(),
+                table.c.id.desc(),
+            ]
         statement = sa.select(table).where(*conditions).order_by(*ordering)
         statement = statement.offset(query.offset).limit(query.limit)
         async with self._connection() as conn:
