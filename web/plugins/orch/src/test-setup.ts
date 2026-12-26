@@ -7,5 +7,9 @@
 
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+import { clearKept } from "./stores/kept";
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	clearKept();
+});

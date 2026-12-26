@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { asArray, asObject, asText, isRefusal, messageOf } from "../json";
 import {
 	type Estimate,
 	estimateOf,
@@ -24,6 +24,7 @@ export interface TaskState {
 	/** Every agent's name: an assignee that is one of them is a page to go to. */
 	readonly agents: readonly string[];
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /**
@@ -43,15 +44,19 @@ const WATCHED: readonly string[] = [
 ];
 
 /** A task's page (29.5), read when the store is made and again when any of the above moves. */
-export function taskStore(ctx: UIContext, key: string): Loaded<TaskState> {
-	const store = createStore<TaskState>(() => ({
-		info: null,
-		estimate: null,
-		readiness: null,
-		session: null,
-		agents: [],
-		error: null,
-	}));
+export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loaded<TaskState> {
+	const store = createStore<TaskState>(
+		() =>
+			start ?? {
+				info: null,
+				estimate: null,
+				readiness: null,
+				session: null,
+				agents: [],
+				error: null,
+				refused: false,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
@@ -76,12 +81,25 @@ export function taskStore(ctx: UIContext, key: string): Loaded<TaskState> {
 					session: sessionOfTask(agents, key),
 					agents: namesOf(agents),
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? {
+								info: null,
+								estimate: null,
+								readiness: null,
+								session: null,
+								agents: [],
+								error: messageOf(error),
+								refused: true,
+							}
+						: { ...was, error: messageOf(error) },
+				);
 			}
 		},
 	);
