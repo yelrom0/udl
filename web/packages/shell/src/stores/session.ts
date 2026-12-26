@@ -39,9 +39,11 @@ export class SignInError extends Error {
 
 /** Ask udl whether this page may read the API, and remember its answer. */
 export async function check(): Promise<SessionState> {
-	// (Any answer but a 401 is a signed-in page: a 500 is udl's, not the session's. A plain
-	// `fetch` rather than the typed client: this is a probe, not data.)
-	const response = await fetch("/sites?limit=1", { credentials: "same-origin" });
+	// (Any answer but a 401 is a signed-in page: a 500 is udl's, not the session's. The probe
+	// asks a route every signed-in person may read: a page's own data can be refused to a guest,
+	// and a probe must never be a request the page is not allowed to make. A plain `fetch`
+	// rather than the typed client: this is a probe, not data.)
+	const response = await fetch("/session/workspaces", { credentials: "same-origin" });
 	const state: SessionState = response.status === 401 ? "signed-out" : "signed-in";
 	session.setState({ state });
 	return state;
