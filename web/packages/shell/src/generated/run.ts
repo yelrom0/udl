@@ -70,7 +70,7 @@ async function runOnce(
 		return api.callAt(operation.method, operation.path, body ?? {}, params);
 	}
 	const name = typeof operation === "string" ? operation : operation.name;
-	return api.callNamed(name, body, params);
+	return api.callNamed(name, body ?? {}, params);
 }
 
 /** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */

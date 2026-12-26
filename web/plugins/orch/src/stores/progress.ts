@@ -1,6 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import { type ProgressReport, progressReportOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, on } from "./once";
@@ -13,6 +13,7 @@ export interface ProgressState {
 	readonly report: ProgressReport | null;
 	readonly loaded: boolean;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /**
@@ -47,13 +48,18 @@ export function progressStore(
 	ctx: UIContext,
 	project: string,
 	range: string,
+	start?: ProgressState,
 ): Loaded<ProgressState> {
-	const store = createStore<ProgressState>(() => ({
-		project,
-		report: null,
-		loaded: false,
-		error: null,
-	}));
+	const store = createStore<ProgressState>(
+		() =>
+			start ?? {
+				project,
+				report: null,
+				loaded: false,
+				error: null,
+				refused: false,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
@@ -74,12 +80,23 @@ export function progressStore(
 					report: report === undefined ? null : progressReportOf(report),
 					loaded: true,
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? {
+								project: was.project,
+								report: null,
+								loaded: true,
+								error: messageOf(error),
+								refused: true,
+							}
+						: { loaded: true, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);

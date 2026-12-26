@@ -4,7 +4,7 @@ import { createStore } from "zustand/vanilla";
 import { asArray, asObject, asText } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
-import { type BoardState, boardStore } from "./stores/board";
+import { type BoardState, boardStore, NO_PART_ARRIVED } from "./stores/board";
 import {
 	type ChatState,
 	type ChatStore,
@@ -14,6 +14,7 @@ import {
 } from "./stores/chat";
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
+import { openKept, peekKept, setKeptWorkspace, warmKept } from "./stores/kept";
 import { type ProgressState, progressStore } from "./stores/progress";
 import {
 	chooseProject,
@@ -29,18 +30,37 @@ import { type RunnersState, runnersStore } from "./stores/runners";
 import { type SearchState, searchStore } from "./stores/search";
 import { type SessionsState, sessionsStore } from "./stores/sessions";
 import { type TaskState, taskStore } from "./stores/task";
+import { workspaceFromLocation } from "./workspace";
 
 /** The inbox before it is read: nothing yet, and nothing failed. */
-const NO_INBOX: InboxState = { inbox: null, error: null };
+const NO_INBOX: InboxState = { inbox: null, error: null, refused: false };
 
 /** What a page that can change what it read is given: the state, and a way to read it again. */
 export type Refreshable<T> = T & { refresh(): Promise<void> };
+
+/** Whether "Reading …" should be drawn: only after `delay` ms with nothing to show. */
+export function useReading(nothing: boolean, delay = 150): boolean {
+	const [shown, setShown] = useState(false);
+	useEffect(() => {
+		if (!nothing) {
+			setShown(false);
+			return;
+		}
+		const timer = setTimeout(() => {
+			setShown(true);
+		}, delay);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [nothing, delay]);
+	return nothing && shown;
+}
 
 /** The questions before they are read. */
 const NO_QUESTIONS: QuestionsState = { project: "", questions: null, error: null };
 
 /** The agents' page before it is read. */
-const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null };
+const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null, refused: false };
 
 /** An agent's page before it is read. */
 const NO_AGENT: AgentState = {
@@ -52,6 +72,7 @@ const NO_AGENT: AgentState = {
 	progress: progressOf(undefined),
 	loaded: false,
 	error: null,
+	refused: false,
 };
 
 /** The harnesses before they are read. */
@@ -73,6 +94,9 @@ const NO_BOARD: BoardState = {
 	merge: mergeListOf(undefined),
 	progress: progressOf(undefined),
 	error: null,
+	partErrors: {},
+	arrived: NO_PART_ARRIVED,
+	refused: false,
 };
 
 /**
@@ -81,15 +105,21 @@ const NO_BOARD: BoardState = {
  */
 function useLoaded<T>(
 	ctx: UIContext,
-	make: (ctx: UIContext) => Loaded<T>,
+	make: (ctx: UIContext, start?: T) => Loaded<T>,
 	initial: T,
+	kept = "",
 ): Refreshable<T> {
-	// (The state is the store's, from the first draw: `initial` is only what is drawn before the
-	// effect runs, so it is not a dependency.)
-	const [state, setState] = useState<T>(initial);
+	// (The workspace is checked before the first draw: another workspace leaves nothing behind.)
+	setKeptWorkspace(workspaceFromLocation() ?? "default");
+	// (The state is the store's, from the first draw: a page visited before draws what it kept
+	// at once, and reads anew behind it.)
+	const [state, setState] = useState<T>(() => (kept === "" ? initial : peekKept(kept, initial)));
 	const [refresh, setRefresh] = useState<() => Promise<void>>(() => async () => {});
 	useEffect(() => {
-		const { store, stop, refresh: again } = make(ctx);
+		setKeptWorkspace(workspaceFromLocation() ?? "default");
+		const loaded =
+			kept === "" ? make(ctx) : openKept(ctx, kept, initial, (start) => make(ctx, start));
+		const { store, stop, refresh: again } = loaded;
 		setRefresh(() => again);
 		const unsubscribe = store.subscribe((next) => {
 			setState(next);
@@ -99,7 +129,7 @@ function useLoaded<T>(
 			unsubscribe();
 			stop();
 		};
-	}, [ctx, make]);
+	}, [ctx, make, initial, kept]);
 	return { ...state, refresh };
 }
 
@@ -112,6 +142,24 @@ function idleLoaded<T>(initial: T): Loaded<T> {
 	};
 }
 
+/** The kept key of the inbox, shared by the page and the hover that opens it first. */
+export function inboxKeptKey(who: "me" | "all" | undefined, project: string): string {
+	return `inbox:${who ?? ""}:${project}`;
+}
+
+/** The kept key of the board. */
+export function boardKeptKey(project: string): string {
+	return `board:${project}`;
+}
+
+/** The kept key of the progress page. */
+export function progressKeptKey(project: string, range: string): string {
+	return `progress:${project}:${range}`;
+}
+
+/** The kept key of the agents page. */
+export const AGENTS_KEPT_KEY = "agents";
+
 /** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
 export function useInbox(
 	ctx: UIContext,
@@ -120,10 +168,11 @@ export function useInbox(
 	ready = true,
 ): Refreshable<InboxState> {
 	const make = useCallback(
-		(context: UIContext) => (ready ? inboxStore(context, who, project) : idleLoaded(NO_INBOX)),
+		(context: UIContext, start?: InboxState) =>
+			ready ? inboxStore(context, who, project, start) : idleLoaded(NO_INBOX),
 		[who, project, ready],
 	);
-	return useLoaded(ctx, make, NO_INBOX);
+	return useLoaded(ctx, make, NO_INBOX, ready ? inboxKeptKey(who, project) : "");
 }
 
 /** A feature's page before it is read. */
@@ -133,6 +182,7 @@ const NO_FEATURE: FeatureState = {
 	pace: 0,
 	pulls: {},
 	error: null,
+	refused: false,
 };
 
 /** A task's page before it is read. */
@@ -143,18 +193,25 @@ const NO_TASK: TaskState = {
 	session: null,
 	agents: [],
 	error: null,
+	refused: false,
 };
 
 /** A feature, with its own row of the project's progress (29.5). */
 export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureState> {
-	const make = useCallback((inner: UIContext) => featureStore(inner, key), [key]);
-	return useLoaded(ctx, make, NO_FEATURE);
+	const make = useCallback(
+		(inner: UIContext, start?: FeatureState) => featureStore(inner, key, start),
+		[key],
+	);
+	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
 }
 
 /** A task, with what it takes, whether its pull may merge, and its session (29.5). */
 export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
-	const make = useCallback((inner: UIContext) => taskStore(inner, key), [key]);
-	return useLoaded(ctx, make, NO_TASK);
+	const make = useCallback(
+		(inner: UIContext, start?: TaskState) => taskStore(inner, key, start),
+		[key],
+	);
+	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
 }
 
 /** A search before it is answered. */
@@ -191,10 +248,11 @@ export function useQuestions(
 export function useBoard(ctx: UIContext, project = "", ready = true): Refreshable<BoardState> {
 	// (A stable maker: the store is remade when the project does, not on every draw.)
 	const make = useCallback(
-		(one: UIContext) => (ready ? boardStore(one, project) : idleLoaded(NO_BOARD)),
+		(one: UIContext, start?: BoardState) =>
+			ready ? boardStore(one, project, start) : idleLoaded(NO_BOARD),
 		[project, ready],
 	);
-	return useLoaded(ctx, make, NO_BOARD);
+	return useLoaded(ctx, make, NO_BOARD, ready ? boardKeptKey(project) : "");
 }
 
 /** The progress page before it is read. */
@@ -203,6 +261,7 @@ const NO_PROGRESS: ProgressState = {
 	report: null,
 	loaded: false,
 	error: null,
+	refused: false,
 };
 
 /** An idle progress store, before the page knows its project. */
@@ -222,10 +281,11 @@ export function useProgress(
 	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => (ready ? progressStore(one, project, range) : idleProgress(project)),
+		(one: UIContext, start?: ProgressState) =>
+			ready ? progressStore(one, project, range, start) : idleProgress(project),
 		[project, range, ready],
 	);
-	return useLoaded(ctx, make, NO_PROGRESS);
+	return useLoaded(ctx, make, NO_PROGRESS, ready ? progressKeptKey(project, range) : "");
 }
 
 /** What a page that works in a project has: the project, the visible ones, and any refusal. */
@@ -313,7 +373,8 @@ export function usePageProject(
 
 /** The harnesses an agent may be given (29.6, 25.11). */
 export function useRunners(ctx: UIContext): Refreshable<RunnersState> {
-	return useLoaded(ctx, runnersStore, NO_RUNNERS);
+	const make = useCallback((inner: UIContext) => runnersStore(inner), []);
+	return useLoaded(ctx, make, NO_RUNNERS);
 }
 
 /** The harnesses on the local host: what a chat may run on (29.12). */
@@ -328,13 +389,20 @@ export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 
 /** Every agent (29.6). */
 export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
-	return useLoaded(ctx, agentsStore, NO_AGENTS);
+	const make = useCallback(
+		(inner: UIContext, start?: AgentsState) => agentsStore(inner, start),
+		[],
+	);
+	return useLoaded(ctx, make, NO_AGENTS, AGENTS_KEPT_KEY);
 }
 
 /** One agent, its queue and its project's rates (29.6). */
 export function useAgent(ctx: UIContext, name: string): Refreshable<AgentState> {
-	const make = useCallback((inner: UIContext) => agentStore(inner, name), [name]);
-	return useLoaded(ctx, make, NO_AGENT);
+	const make = useCallback(
+		(inner: UIContext, start?: AgentState) => agentStore(inner, name, start),
+		[name],
+	);
+	return useLoaded(ctx, make, NO_AGENT, `agent:${name}`);
 }
 
 /** The keys a chat's composer completes, before they are read. */
@@ -477,4 +545,32 @@ export function useSession(ctx: UIContext, session: string): SessionView {
 	);
 	const loaded = useLoaded(ctx, make, NO_SESSION);
 	return { ...loaded, session: loaded.sessions[session] ?? null };
+}
+
+/**
+ * Open the page a menu link is about to show, so that the click finds the page's own kept store
+ * already reading. A page that works in a project is only warmed once one is chosen; the agents
+ * page needs none.
+ */
+export function warmPage(ctx: UIContext, to: string, project: string): void {
+	setKeptWorkspace(workspaceFromLocation() ?? "default");
+	const path = to.split("?")[0] ?? "";
+	if (path.endsWith("/agents")) {
+		warmKept(ctx, AGENTS_KEPT_KEY, NO_AGENTS, (start) => agentsStore(ctx, start));
+		return;
+	}
+	if (project === "") {
+		return;
+	}
+	if (path.endsWith("/board")) {
+		warmKept(ctx, boardKeptKey(project), NO_BOARD, (start) => boardStore(ctx, project, start));
+	} else if (path.endsWith("/progress")) {
+		warmKept(ctx, progressKeptKey(project, "6w"), NO_PROGRESS, (start) =>
+			progressStore(ctx, project, "6w", start),
+		);
+	} else if (path.endsWith("/inbox") || path.endsWith("/merge") || path.endsWith("/actions")) {
+		warmKept(ctx, inboxKeptKey(undefined, project), NO_INBOX, (start) =>
+			inboxStore(ctx, undefined, project, start),
+		);
+	}
 }
