@@ -35,7 +35,15 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Final, Protocol
 
 # Package Imports
-from playwright.async_api import Browser, BrowserContext, Page, Request, Response, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    Request,
+    Response,
+    async_playwright,
+)
 from playwright.async_api import Cookie as PlaywrightCookie
 from playwright.async_api import Error as PlaywrightError
 from pydantic import (
@@ -255,8 +263,14 @@ def _check_private(profile_dir: Path) -> None:
             )
 
 
-PLAYWRIGHT_STOP: Final[float] = 1.5
-"""How long Playwright gets to stop cleanly before udl ends the driver and browser it started."""
+CLOSE_TIMEOUT: Final[float] = 30.0
+"""How long a normal end gives Playwright to save cookies and close the context and browser."""
+
+CANCEL_COOKIE_TIMEOUT: Final[float] = 0.5
+"""After a cancel: how long saving the session cookies may take."""
+
+CANCEL_CLOSE_TIMEOUT: Final[float] = 1.5
+"""After a cancel: how long Playwright gets to close before udl ends its driver and browser."""
 
 KILL_GRACE: Final[float] = 0.3
 """How long those processes get to end after SIGTERM before SIGKILL."""
@@ -279,35 +293,24 @@ def _descendants(pid: int) -> list[int]:
     return found
 
 
-def _cmdline(pid: int) -> str:
-    """A process's command line, or empty when it is gone."""
-    try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
-    except OSError:
-        return ""
-
-
-def _driver_pids() -> set[int]:
-    """The Playwright driver processes running under this udl process now."""
-    return {
-        pid
-        for pid in _descendants(os.getpid())
-        if "playwright/driver" in _cmdline(pid) and "run-driver" in _cmdline(pid)
-    }
-
-
 class _PlaywrightManager(Protocol):
     """Playwright's async context manager: what starting and stopping it needs."""
+
+    def start(self) -> Awaitable[Playwright]: ...
 
     def __aexit__(self, *args: object) -> Awaitable[None]: ...
 
 
-def _driver_process(manager: _PlaywrightManager) -> asyncio.subprocess.Process | None:
-    """Playwright's driver process, when its connection has started it."""
+def playwright_private(
+    manager: _PlaywrightManager,
+) -> tuple[asyncio.subprocess.Process | None, bool]:
+    """Playwright's private attributes udl reads, in one place: the driver process its
+    connection started (when known), and whether `__aexit__` was already called."""
     connection = getattr(manager, "_connection", None)
     transport = getattr(connection, "_transport", None)
     proc = getattr(transport, "_proc", None)
-    return proc if isinstance(proc, asyncio.subprocess.Process) else None
+    driver = proc if isinstance(proc, asyncio.subprocess.Process) else None
+    return driver, bool(getattr(manager, "_exit_was_called", False))
 
 
 def _alive(pid: int) -> bool:
@@ -340,45 +343,19 @@ async def _end_processes(roots: set[int]) -> None:
                 os.kill(pid, signal.SIGKILL)
 
 
-def _new_playwright_tasks(before: set[asyncio.Task[object]]) -> list[asyncio.Task[object]]:
-    """The Playwright connection tasks started since `before`."""
-    found: list[asyncio.Task[object]] = []
-    for task in asyncio.all_tasks():
-        if task in before:
-            continue
-        coro = task.get_coro()
-        code = getattr(coro, "cr_code", None)
-        filename = getattr(code, "co_filename", "")
-        if "playwright/_impl/_connection.py" in filename:
-            found.append(task)
-    return found
-
-
-async def _stop_playwright(
-    manager: _PlaywrightManager,
-    before_drivers: set[int],
-    before_tasks: set[asyncio.Task[object]],
-) -> None:
-    """Stop Playwright within a time limit; after that end the driver and browser processes this
-    call started, and only those."""
-    proc = _driver_process(manager)
-    roots: set[int] = set()
-    if proc is not None and proc.returncode is None:
-        roots.add(proc.pid)
+async def _stop_playwright(manager: _PlaywrightManager, *, cancelled: bool) -> None:
+    """Stop this call's Playwright within a time limit; after that end only its own driver
+    process and what is under that one."""
+    proc, exited = playwright_private(manager)
+    timeout = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
     try:
-        if not getattr(manager, "_exit_was_called", False):
-            await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=PLAYWRIGHT_STOP)
+        if not exited:
+            await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=timeout)
     except Exception:
         log.debug("Playwright did not stop cleanly", exc_info=True)
     finally:
-        roots.update(_driver_pids() - before_drivers)
         if proc is not None and proc.returncode is None:
-            roots.add(proc.pid)
-        await _end_processes(roots)
-        for task in _new_playwright_tasks(before_tasks):
-            if not task.done():
-                task.cancel()
-        if proc is not None and proc.returncode is None:
+            await _end_processes({proc.pid})
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=0.5)
 
@@ -396,22 +373,24 @@ async def chromium(
     installed.
 
     Cancelling it at any point (while Playwright's driver starts, while Chromium launches, while
-    a context opens or closes) cleans up: Playwright gets a short time to stop, then the driver
-    and browser processes this call started are ended and the profile's lock is released."""
+    a context opens or closes) cleans up: Playwright gets a short time to stop, then this call's
+    own driver process and the browser under it are ended and the profile's lock is released.
+    A normal end gets 30 seconds to save cookies and close."""
     # Headless, nothing is drawn on a screen, so no GPU: its drivers would write shader caches
     # to the user's cache dir.
     args = ["--disable-gpu", "--disable-software-rasterizer"] if headless else []
 
     @asynccontextmanager
     async def opened() -> AsyncGenerator[BrowserContext]:
-        before_drivers = _driver_pids()
-        before_tasks: set[asyncio.Task[object]] = set(asyncio.all_tasks())
         manager = async_playwright()
+        start_task: asyncio.Task[Playwright] | None = None
         context: BrowserContext | None = None
         browser: Browser | None = None
+        cancelled = False
         try:
             try:
-                playwright = await manager.start()
+                start_task = asyncio.create_task(manager.start())
+                playwright = await asyncio.shield(start_task)
                 if profile_dir is None:
                     browser = await playwright.chromium.launch(headless=headless, args=args)
                     context = await browser.new_context(user_agent=user_agent)
@@ -423,17 +402,40 @@ async def chromium(
                 raise _launch_error(e) from e
             try:
                 yield context
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
             finally:
+                cookie_timeout = CANCEL_COOKIE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+                close_timeout = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
                 if profile_dir is not None:
                     with contextlib.suppress(Exception):
-                        await asyncio.wait_for(_keep_session_cookies(context), timeout=0.5)
+                        await asyncio.wait_for(
+                            keep_session_cookies(context), timeout=cookie_timeout
+                        )
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(context.close(), timeout=PLAYWRIGHT_STOP)
+                    await asyncio.wait_for(context.close(), timeout=close_timeout)
                 if browser is not None:
                     with contextlib.suppress(Exception):
-                        await asyncio.wait_for(browser.close(), timeout=PLAYWRIGHT_STOP)
+                        await asyncio.wait_for(browser.close(), timeout=close_timeout)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
-            await _stop_playwright(manager, before_drivers, before_tasks)
+            # (A cancel before the driver is known waits for the start to finish, within a
+            # limit, so the driver process this call started can be ended and only it.)
+            if start_task is not None and not start_task.done():
+                wait = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(start_task), timeout=wait)
+                if not start_task.done():
+                    start_task.cancel()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(start_task, timeout=0.5)
+            if start_task is not None and start_task.done() and not start_task.cancelled():
+                with contextlib.suppress(Exception):
+                    start_task.exception()
+            await _stop_playwright(manager, cancelled=cancelled)
 
     if profile_dir is not None:
         await asyncio.to_thread(_check_private, profile_dir)
@@ -444,7 +446,7 @@ async def chromium(
             yield context
 
 
-async def _keep_session_cookies(context: BrowserContext) -> None:
+async def keep_session_cookies(context: BrowserContext) -> None:
     """Keep the session cookies of a profile's context when it closes (Chromium would forget
     them), for SESSION_KEPT, as Chrome does when it continues where it left off: a login
     that a session cookie holds lasts."""
