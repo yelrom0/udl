@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModelActivity, ModelsInUse } from "./modelActivity";
+import { modelActivityStore } from "./stores/modelActivity";
 import { fakeCtx } from "./testing/fake";
 
 const ROW = {
@@ -78,7 +79,7 @@ describe("a model's activity page", () => {
 		expect(screen.queryByText("It has not worked on anything yet.")).toBeNull();
 	});
 
-	it("shows the rows with tokens and cost, and no comment kind in the menu", async () => {
+	it("shows the rows with tokens and cost, and offers comment answers in the menu", async () => {
 		const fake = fakeCtx((name) =>
 			name === "orch_list_projects"
 				? { projects: [{ name: "udl", title: "UDL" }] }
@@ -94,7 +95,7 @@ describe("a model's activity page", () => {
 		expect(screen.getAllByText("1,200 tokens").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("$0.12").length).toBeGreaterThan(0);
 		const kind = screen.getByLabelText("Kind") as HTMLSelectElement;
-		expect([...kind.options].map((one) => one.value)).toEqual(["", "task", "chat"]);
+		expect([...kind.options].map((one) => one.value)).toEqual(["", "task", "chat", "comment"]);
 	});
 
 	it("the second page asks for offset 50 and a filter in the address is sent", async () => {
@@ -183,6 +184,42 @@ describe("a model's activity page", () => {
 		expect(screen.getByText("other")).toBeTruthy();
 		expect(screen.getByText("chat-9")).toBeTruthy();
 		expect(screen.getByText("1 call")).toBeTruthy();
+	});
+});
+
+describe("a model page's reads", () => {
+	it("ignores runner and chat stream events and reads at most once in a few seconds", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx(() => ({ now: [], recent: [], total: 0 }));
+			const store = modelActivityStore(fake.ctx, "openrouter", "m", "", "", 0);
+			const reads = () => fake.calls.filter((one) => one.name === "orch_model_activity").length;
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+
+			fake.emit("orch.session.event", {});
+			fake.emit("orch.chat.event", {});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+
+			fake.emit("orch.session.started", {});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(2);
+
+			fake.emit("orch.session.ended", {});
+			fake.emit("orch.chat.answered", {});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(2);
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(3);
+
+			fake.emit("orch.mention.changed", {});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(4);
+			store.stop();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
