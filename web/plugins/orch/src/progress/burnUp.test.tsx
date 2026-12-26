@@ -350,7 +350,7 @@ describe("the burn-up's forecast days and its day owner (45.5)", () => {
 			<BurnUp
 				day="2026-11-14"
 				forecast={FORECAST}
-				numbers={{ total: 103, scope: 10, share: 100, left: 0, pace: null, expected: 103 }}
+				numbers={{ total: 103, scope: 10, share: 100, left: 0, pace: null }}
 				onDay={() => {}}
 				series={SERIES}
 				today={TODAY}
@@ -366,7 +366,7 @@ describe("the burn-up's forecast days and its day owner (45.5)", () => {
 			<BurnUp
 				day="2026-11-14"
 				forecast={FORECAST}
-				numbers={{ total: 3, scope: 10, share: 30, left: 7, pace: null, expected: 3 }}
+				numbers={{ total: 3, scope: 10, share: 30, left: 7, pace: null }}
 				onDay={() => {}}
 				series={SERIES}
 				today={TODAY}

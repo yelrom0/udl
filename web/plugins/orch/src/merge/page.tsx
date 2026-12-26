@@ -9,11 +9,12 @@
 
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useInbox, usePageProject, useReading } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
+import { findInRoot } from "../root";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
 
@@ -43,12 +44,13 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
 	// (A bell line to a pull lands here with its row in view: `#merge-<task>`.)
+	const root = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const hash = window.location.hash;
 		if (inbox === null || !hash.startsWith("#merge-")) {
 			return;
 		}
-		const found = document.getElementById(decodeURIComponent(hash.slice(1)));
+		const found = findInRoot(root.current, decodeURIComponent(hash.slice(1)));
 		found?.scrollIntoView({ block: "center" });
 	}, [inbox]);
 
@@ -72,7 +74,7 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 			<Said>{WHAT}</Said>
-			<div className="grid gap-4 lg:grid-cols-2">
+			<div className="grid gap-4 lg:grid-cols-2" ref={root}>
 				<Merge
 					ctx={ctx}
 					key={inbox.project}

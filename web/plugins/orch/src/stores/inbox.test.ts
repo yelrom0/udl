@@ -84,6 +84,19 @@ describe("the inbox store", () => {
 		stop();
 	});
 
+	it("reads again once when the live connection comes back after a break", async () => {
+		const fake = fakeCtx(() => INBOX);
+		const { stop } = inboxStore(fake.ctx);
+		await settle();
+
+		fake.setConnection("connecting");
+		fake.setConnection("live");
+		await settle();
+
+		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);
+		stop();
+	});
+
 	it("does not read again for every line a runner streams", async () => {
 		// (`orch_inbox` reads GitHub: a line of a session's transcript is not what waits on a
 		// person, and twenty of them are not twenty reads.)

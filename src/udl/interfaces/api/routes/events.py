@@ -17,7 +17,7 @@ chat's own.
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable
 from contextlib import aclosing, suppress
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import UUID
 
 # Package Imports
@@ -38,6 +38,9 @@ from udl.people.grants import ResourceFilter, readable
 from udl.people.principals import current_principal
 
 router = APIRouter(tags=["events"])
+
+RIGHTS_CACHE_SECONDS: Final = 5.0
+"""How long one connection keeps a person's right to hear a kind before reading it again."""
 
 
 def _uuid_path(request: Request, name: str) -> UUID:
@@ -250,7 +253,7 @@ async def _may_hear(
             target = cached
         found = await readable(who, kind.permission, service=target)
     if cache is not None:
-        cache[key] = (now + 5.0, found)
+        cache[key] = (now + RIGHTS_CACHE_SECONDS, found)
     return found.allows(notice.resource)
 
 

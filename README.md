@@ -1,3 +1,5 @@
+<img src="docs/assets/udl-logo.svg" alt="udl" width="240" />
+
 # udl (Ultra Data Layer)
 
 **The shared data layer for people and AI agents.** udl downloads, reads, watches and automates data,
