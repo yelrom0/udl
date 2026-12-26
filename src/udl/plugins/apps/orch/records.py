@@ -124,6 +124,7 @@ from udl.plugins.apps.orch.models import (
     Title,
     URLText,
     WaitKind,
+    period_ordered,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
 
@@ -423,12 +424,7 @@ class AgentReport(Record):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        if (
-            self.period_from is not None
-            and self.period_to is not None
-            and self.period_from > self.period_to
-        ):
-            raise ValueError("period_from is after period_to")
+        period_ordered(self.period_from, self.period_to)
         return self
 
     @classmethod
@@ -2604,13 +2600,16 @@ class ReportRecords:
         until: AwareDatetime | None = None,
         limit: int | None = None,
         offset: int = 0,
+        order_by: str | None = None,
     ) -> RecordQuery:
         chosen = projects
         if chosen is None and project is not None:
             chosen = frozenset({project})
         among = {"project": chosen} if chosen is not None else {}
         before = {"at": until} if until is not None else {}
-        return RecordQuery(among=among, before=before, limit=limit, offset=offset)
+        return RecordQuery(
+            among=among, before=before, limit=limit, offset=offset, order_by=order_by
+        )
 
     async def reports(
         self,
@@ -2621,10 +2620,15 @@ class ReportRecords:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[AgentReport]:
-        """Reports newest first (created_at), for `project`, `projects` or all, paged by the
-        database; `until` keeps those whose `at` is before it."""
+        """Reports newest first by `at`, then `created_at` and id, for `project`, `projects`
+        or all, paged by the database; `until` keeps those whose `at` is before it."""
         query = self._query(
-            project=project, projects=projects, until=until, limit=limit, offset=offset
+            project=project,
+            projects=projects,
+            until=until,
+            limit=limit,
+            offset=offset,
+            order_by="at",
         )
         return await self._records.list(AgentReport, query)
 

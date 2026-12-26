@@ -2806,7 +2806,7 @@ ReportText = Annotated[
 """A report's text: markdown, 1 to 16 KiB."""
 
 
-def _period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
+def period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
     """Refuse a period whose end is before its start."""
     if period_from is not None and period_to is not None and period_from > period_to:
         raise ValueError("period_from is after period_to")
@@ -2836,7 +2836,7 @@ class AgentReportInfo(_Model):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        _period_ordered(self.period_from, self.period_to)
+        period_ordered(self.period_from, self.period_to)
         return self
 
 
@@ -2856,7 +2856,7 @@ class ReportRequest(_Model):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        _period_ordered(self.period_from, self.period_to)
+        period_ordered(self.period_from, self.period_to)
         return self
 
 

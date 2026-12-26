@@ -550,6 +550,28 @@ async def test_cancelling_the_task_cancels_the_token_and_the_coroutine() -> None
     assert cleaned_up
 
 
+async def test_cancellable_waits_for_a_download_that_takes_three_seconds_to_tidy_up() -> None:
+    token = CancelToken()
+    started = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def slow_cleanup() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3)
+            cleaned.set()
+
+    task = asyncio.create_task(cancellable(slow_cleanup(), token, interval=0.01))
+    await started.wait()
+    token.cancel()
+
+    with pytest.raises(Cancelled):
+        await task
+    assert cleaned.is_set()
+
+
 async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -573,8 +595,12 @@ async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
         await task
     assert time.monotonic() - start < 1
     assert "still cleaning up" in caplog.text
+    from udl import process
+
+    assert len(process._BACKGROUND) == 1  # pyright: ignore[reportPrivateUsage]
     release.set()
     await asyncio.sleep(0.01)
+    assert len(process._BACKGROUND) == 0  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_cancellable_with_a_cancelled_token_never_starts() -> None:
