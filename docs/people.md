@@ -38,11 +38,12 @@ A workspace role says what somebody may do in that workspace:
 | Role | May do |
 |---|---|
 | `owner` | `*` — everything in the workspace, including deleting it and changing its owners |
-| `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
+| `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `orch.agents`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
 | `member` | `*.read`, `*.write`, `mcp.connect` — read and write in the workspace, and connect MCP clients |
 | `guest` | Nothing from the workspace role; only what a project role gives |
 | `agent-worker` | `orch.work`, `github.pull` — an implementer's own work |
-| `agent-supervisor` | `orch.work`, `github.pull`, `orch.supervise` — a manager's work and passing up or closing its reports' questions |
+| `agent-supervisor` | `orch.work`, `github.pull`, `orch.supervise`, `orch.agents` — a manager's work and passing up or closing its reports' questions |
+| `agent-makes-agents` | `orch.agents` — making agents below it, within its own rights and limits |
 | `agent-assigns` | `orch.assigns` — assigning work to its reports |
 | `agent-answers` | `orch.answers` — answering its reports' questions |
 | `agent-reviews` | `orch.review` — reviewing its reports' pulls |
