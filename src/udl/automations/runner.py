@@ -61,6 +61,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+
+def _is_owner_refusal(error: BaseException) -> bool:
+    """Whether `error` is, or wraps, an OwnerMayNot refusal (by type or code, never its words)."""
+    from udl.errors import ErrorCode, OwnerMayNot
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if (
+            isinstance(current, OwnerMayNot)
+            or getattr(current, "code", None) is ErrorCode.OWNER_MAY_NOT
+        ):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 FIRST_RETRY: Final = timedelta(seconds=10)
 """How long a run waits before its first retry (each later wait is twice the last)."""
 LONGEST_RETRY: Final = timedelta(minutes=10)
@@ -400,12 +418,8 @@ class ActionRunner:
                     f"It took longer than its timeout ({format_duration(action.timeout)})",
                     retryable=action.retry_timeouts,
                 ) from e
-            except NotAllowed as e:
-                if who.on_behalf_of is not None and "owner may not" in str(e):
-                    await self._ask_admins(action.name)
-                raise
-            except ActionFailed as e:
-                if who.on_behalf_of is not None and "owner may not" in e.message:
+            except (NotAllowed, ActionFailed) as e:
+                if who.on_behalf_of is not None and _is_owner_refusal(e):
                     await self._ask_admins(action.name)
                 raise
         finally:
@@ -487,37 +501,18 @@ class ActionRunner:
         )
 
     async def _ask_admins(self, action: str) -> None:
-        """One To action in the workspace's first orch project asking its admins to take over
-        an automation whose owner can no longer run it (57.4). Once per action while it stays
-        open."""
-        from udl.plugins.apps.base import AppRecords
-        from udl.plugins.apps.orch import actions as orch_actions
-        from udl.plugins.apps.orch import records as orch_records
-        from udl.plugins.apps.orch.models import ActionState, ActionWhen
-
-        records = AppRecords(self.service.db)
-        projects = await records.list(orch_records.Project, RecordQuery(limit=1))
-        if not projects:
-            return
-        title = f"Take over automation {action!r}"
-        open_actions = await records.list(
-            orch_records.HumanAction, RecordQuery(where={"state": ActionState.OPEN})
-        )
-        if any(one.title == title for one in open_actions):
-            return
-        await orch_actions.set_action(
-            orch_actions.ActionRecords(records),
-            project=projects[0].name,
-            title=title,
-            text=(
-                f"The person who saved the automation {action!r} can no longer run it. "
-                "Give it a new owner, or change what it runs as."
-            ),
-            when=ActionWhen.NOW,
-            after=None,
-            task=None,
-            assignee=None,
-        )
+        """Publish `automation.owner.missing` so orch can ask the workspace's admins to take over
+        an automation whose owner can no longer run it (57.4). A failure here is logged and
+        never hides the real error."""
+        try:
+            await self.service.bus.publish(
+                NewEvent(
+                    type="automation.owner.missing",
+                    data={"action": action, "workspace": self.service.workspace},
+                )
+            )
+        except Exception:
+            log.warning("Could not publish automation.owner.missing for %s", action, exc_info=True)
 
     def _plugin(self, name: str) -> ActionPlugin[Any]:
         """The action plugin called `name`, made for the service. Raises PluginError."""
