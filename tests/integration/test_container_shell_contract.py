@@ -96,7 +96,8 @@ if cmd == 'create':
         elif a == '--env-file':
             envfile = args[i + 1]; i += 2
         elif a in ('--user', '--memory', '--memory-swap', '--network',
-                   '--pids-limit', '--label', '--tmpfs'):
+                   '--network-alias', '--pids-limit', '--label', '--tmpfs',
+                   '--ulimit'):
             i += 2
         elif a == '-i':
             interactive = True; i += 1
