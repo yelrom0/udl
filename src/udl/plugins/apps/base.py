@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict
 from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UISpec
+from udl.db.changes import ChangeKind
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
@@ -475,6 +476,11 @@ class AppPlugin[S: AppSettings](ABC):
     def record_kinds(cls) -> Sequence[type[Record]]:
         """The kinds of record it defines (each of which registers itself as its module is
         imported): for the record contract suite to run over them."""
+        return ()
+
+    @classmethod
+    def change_kinds(cls) -> Sequence[ChangeKind]:
+        """The record kinds its pages draw, for the live change stream (45.30)."""
         return ()
 
     @classmethod

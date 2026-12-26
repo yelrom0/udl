@@ -143,6 +143,7 @@ class WorkspaceServices:
         self._services: dict[str, UDLService] = {}
         self.changes = ChangeFeed()
         """The shared change notices of every workspace this hub serves."""
+        self._hub.share_changes(self.changes, "hub")
         self._workspace_ids: dict[str, UUID] = {}
         """The Workspace record id each cached service was built for (a delete and create of
         the same name by another process makes a cached service stale)."""

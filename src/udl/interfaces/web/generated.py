@@ -176,22 +176,22 @@ def generated(
 ) -> GeneratedUI:
     """The generated UI's JSON: udl's own operations under `udl`, then each plugin's, with its
     settings form, its accounts and its event types; on a hub, the four hub pages."""
-    found = [_of_udl(ops)]
+    found = [_of_udl(ops, plugins)]
     for info, cls in plugins.entries():
-        found.append(_of_plugin(info, cls, ops))
+        found.append(_of_plugin(info, cls, ops, plugins))
     if hub_ops is not None:
         found.extend(_hub_pages(hub_ops))
     return GeneratedUI(plugins=found)
 
 
-def _of_udl(ops: OperationRegistry) -> GeneratedPlugin:
+def _of_udl(ops: OperationRegistry, plugins: PluginRegistry) -> GeneratedPlugin:
     """udl's own operations, under the pseudo-plugin `udl`."""
     return GeneratedPlugin(
         name=UDL,
         title="udl",
         summary="udl's own operations: the ones no plugin adds.",
         operations=[GeneratedOperation.of(op) for op in ops.in_namespace(None)],
-        kinds=drawn_kinds_for("udl"),
+        kinds=drawn_kinds_for("udl", plugins),
     )
 
 
@@ -268,6 +268,34 @@ _HUB_PAGES: Final[
 their operation groups with the operations in order."""
 
 
+_HUB_KINDS: Final[dict[str, list[str]]] = {
+    "hub-members": [
+        "membership",
+        "invite",
+        "user",
+        "person_session",
+        "group",
+        "group_member",
+        "custom_role",
+        "role_binding",
+        "access_rule",
+        "workspace",
+        "person_preference",
+    ],
+    "hub-invitations": ["invite", "membership", "user", "workspace"],
+    "hub-tokens": ["access_token", "person_session", "oauth_grant", "user"],
+    "hub-admin": [
+        "user",
+        "oauth_client",
+        "person_session",
+        "person_preference",
+        "membership",
+        "access_token",
+        "workspace",
+    ],
+}
+
+
 def page_for_operation(name: str) -> str | None:
     """The generated hub page that holds operation `name`, or None."""
     for page, _title, _summary, _area, _needs, groups in _HUB_PAGES:
@@ -296,12 +324,15 @@ def _hub_pages(hub_ops: Mapping[str, Operation]) -> list[GeneratedPlugin]:
                 area=area,
                 needs=needs,
                 section="settings",
+                kinds=_HUB_KINDS.get(name, []),
             )
         )
     return pages
 
 
-def _of_plugin(info: PluginInfo, cls: type[object], ops: OperationRegistry) -> GeneratedPlugin:
+def _of_plugin(
+    info: PluginInfo, cls: type[object], ops: OperationRegistry, plugins: PluginRegistry
+) -> GeneratedPlugin:
     """`info`'s plugin, with what it adds and what it has to show."""
     model = settings_model_of(cls)
     integration = info.kind == INTEGRATIONS.group
@@ -318,7 +349,7 @@ def _of_plugin(info: PluginInfo, cls: type[object], ops: OperationRegistry) -> G
         event_types=_event_types(cls),
         problems=_guidance_problems(cls, [op.name for op in found]),
         area=info.name,
-        kinds=drawn_kinds_for(info.name),
+        kinds=drawn_kinds_for(info.name, plugins),
     )
 
 

@@ -16,7 +16,7 @@ chat's own.
 # System Imports
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from typing import Annotated
 from uuid import UUID
 
@@ -30,11 +30,11 @@ from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
 from udl.core.contracts import PermissionService
 from udl.core.operations import Touches
-from udl.db.changes import DRAWN, ChangeNotice
+from udl.db.changes import ChangeNotice, drawn_kinds
 from udl.errors import DoesNotExist
 from udl.interfaces.api.deps import ServiceDep
 from udl.interfaces.streams import guarded_stream, stream_permission
-from udl.people.grants import readable
+from udl.people.grants import ResourceFilter, readable
 from udl.people.principals import current_principal
 
 router = APIRouter(tags=["events"])
@@ -121,10 +121,12 @@ async def events_stream(
             async for notice in found:
                 yield _sent(notice)
 
+    cache: dict[tuple[str, str], tuple[float, ResourceFilter]] = {}
+
     async def changes() -> AsyncGenerator[ServerSentEvent]:
         async with aclosing(service.db.changes.notices()) as found:
             async for notice in found:
-                if await _may_hear(request, service, notice):
+                if await _may_hear(request, service, notice, cache):
                     yield ServerSentEvent(event="udl.changed", data=notice)
 
     async def notices() -> AsyncGenerator[ServerSentEvent]:
@@ -197,37 +199,79 @@ async def orch_chat_stream(
         yield sent
 
 
-async def _may_hear(request: Request, service: ServiceDep, notice: ChangeNotice) -> bool:
+async def _may_hear(
+    request: Request,
+    service: ServiceDep,
+    notice: ChangeNotice,
+    cache: dict[tuple[str, str], tuple[float, ResourceFilter]] | None = None,
+) -> bool:
     """Whether the stream's caller may read the resource a change notice names."""
-    kind = DRAWN.get(notice.kind)
+    kind = drawn_kinds(service.registry).get(notice.kind)
     if kind is None:
         return False
     who = current_principal.get()
-    target = service
+    if who is None:
+        return False
+    if kind.own:
+        if who.is_hub_admin:
+            return True
+        if who.user_id is None:
+            return False
+        return notice.resource == f"user:{who.user_id}"
+    now = asyncio.get_running_loop().time()
+    key = (notice.workspace, kind.permission)
+    if cache is not None:
+        hit = cache.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1].allows(notice.resource)
     current = service.workspace or "default"
-    if notice.workspace != current:
-        workspaces = getattr(request.app.state, "workspace_services", None)
-        if workspaces is None:
+    if notice.workspace == "hub":
+        hub = service.hub_db
+        if hub is None:
             return False
-        cached = workspaces.cached(notice.workspace)
-        if cached is None:
-            return False
-        target = cached
-    found = await readable(who, kind.permission, service=target)
+        found = await readable(
+            who,
+            kind.permission,
+            workspace="hub",
+            hub=hub,
+            db=hub,
+            registry=service.registry,
+        )
+    else:
+        target = service
+        if notice.workspace != current:
+            workspaces = getattr(request.app.state, "workspace_services", None)
+            if workspaces is None:
+                return False
+            cached = workspaces.cached(notice.workspace)
+            if cached is None:
+                return False
+            target = cached
+        found = await readable(who, kind.permission, service=target)
+    if cache is not None:
+        cache[key] = (now + 5.0, found)
     return found.allows(notice.resource)
 
 
 async def _merged(*sources: AsyncGenerator[ServerSentEvent]) -> AsyncGenerator[ServerSentEvent]:
     """The items of several streams, in the order they arrive; stops when all have ended."""
-    queue: asyncio.Queue[ServerSentEvent | None] = asyncio.Queue()
+    queue: asyncio.Queue[ServerSentEvent | None] = asyncio.Queue(maxsize=1)
 
     async def pump(source: AsyncGenerator[ServerSentEvent]) -> None:
+        cancelled = False
         try:
             async with aclosing(source) as found:
                 async for item in found:
                     await queue.put(item)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
-            await queue.put(None)
+            if cancelled:
+                with suppress(asyncio.QueueFull):
+                    queue.put_nowait(None)
+            else:
+                await queue.put(None)
 
     tasks = [asyncio.create_task(pump(source)) for source in sources]
     # (Let the sources start and register their subscriptions before the response's headers go

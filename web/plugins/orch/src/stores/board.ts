@@ -50,19 +50,10 @@ const KINDS: readonly string[] = [
 	"orch_feature",
 	"orch_task",
 	"orch_link",
-	"orch_action",
-	"orch_question",
-	"orch_message",
-	"orch_note",
 	"orch_agent",
-	"orch_agent_session",
 	"orch_state_change",
 	"orch_wait",
 	"orch_review",
-	"orch_gate_job",
-	"orch_host_issue",
-	"orch_model_outage",
-	"orch_usage_alert",
 ];
 
 /** The board's four lists (29.4), read when the store is made and again when any of them moves. */

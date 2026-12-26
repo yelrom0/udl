@@ -56,8 +56,9 @@ export function OperationsTab({
 	api,
 	groupOrder = [],
 	registry = shellRegistry,
-	kinds = [],
+	kinds,
 }: OperationsTabProps) {
+	const liveKinds = kinds ?? plugin.kinds ?? [];
 	const groups = groupsOf(plugin, groupOrder);
 	return (
 		<div className="flex flex-col gap-6">
@@ -71,7 +72,7 @@ export function OperationsTab({
 								operation={operation}
 								api={api}
 								registry={registry}
-								kinds={kinds}
+								kinds={liveKinds}
 							/>
 						))}
 					</div>

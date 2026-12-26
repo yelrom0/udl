@@ -166,7 +166,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 		setFailed(null);
 		setSaid(null);
 		setDone((was) => new Set([...was, key]));
-		hideWaiting("action", key);
+		hideWaiting("action", key, project);
 		try {
 			await ctx.call("orch_finish_action", { project, key, result });
 			refreshWaitingNow();
@@ -177,7 +177,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 				next.delete(key);
 				return next;
 			});
-			showWaiting("action", key);
+			showWaiting("action", key, project);
 			setFailed(key);
 			setSaid(failure instanceof Error ? failure.message : String(failure));
 		} finally {

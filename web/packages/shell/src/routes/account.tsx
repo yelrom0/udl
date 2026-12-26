@@ -38,6 +38,7 @@ import { usePeople } from "../people/store";
 import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates";
 import { totpAddress } from "../people/totp";
 import { createPasskey, passkeysSupported } from "../people/webauthn";
+import { useChanges } from "../plugins/changes";
 import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
@@ -137,6 +138,13 @@ function AccountPage() {
 			});
 		await Promise.all([loadAccount, loadGrants()]);
 	}, [loadGrants]);
+
+	useChanges(
+		["person_preference", "person_session", "oauth_grant", "access_token", "user", "membership"],
+		() => {
+			void reload();
+		},
+	);
 
 	useEffect(() => {
 		if (viewer !== "person") {

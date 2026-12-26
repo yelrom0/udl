@@ -14,6 +14,7 @@
 import type { UdlApi } from "@udl/api";
 import type { JsonObject } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useChanges } from "../plugins/changes";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -71,6 +72,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	// back as the mask udl gave it.)
 	const seed = useRef<JsonObject>({});
 	const [busy, setBusy] = useState(false);
+	const [reloadTick, setReloadTick] = useState(0);
 	const live = useRef(true);
 	// (Every render, before any return: a hook after one would change the count.)
 	const widgets = useFieldWidgets(registry);
@@ -82,7 +84,12 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 		};
 	}, []);
 
+	useChanges(["plugin_settings"], () => {
+		setReloadTick((was) => was + 1);
+	});
+
 	useEffect(() => {
+		void reloadTick;
 		void (async () => {
 			try {
 				const said = await api.call("get_plugin_settings", undefined, {
@@ -106,7 +113,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 				}
 			}
 		})();
-	}, [api, plugin.name]);
+	}, [api, plugin.name, reloadTick]);
 
 	const save = useCallback(async () => {
 		setBusy(true);

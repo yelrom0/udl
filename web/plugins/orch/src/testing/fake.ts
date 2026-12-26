@@ -1,4 +1,5 @@
 import type { ChangeNotice, JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
+import { flushReadDelay } from "../stores/once";
 
 /** What a fake call answers: the operation's name and request, and what udl would say. */
 export type Answer = (name: string, request: JsonObject) => JsonValue | Promise<JsonValue>;
@@ -179,5 +180,10 @@ export function fakeCtx(answer: Answer): Fake {
 
 /** Wait for the promises a store started to settle (its load is not awaited by its maker). */
 export async function settle(): Promise<void> {
+	const timer = setTimeout as unknown as { clock?: unknown };
+	await new Promise((done) => setTimeout(done, 0));
+	if (timer.clock === undefined) {
+		flushReadDelay();
+	}
 	await new Promise((done) => setTimeout(done, 0));
 }

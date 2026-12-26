@@ -23,16 +23,20 @@ from support.interfaces import Harness
 from support.tasks import held
 from udl.config import APISettings, AutomationsSettings
 from udl.interfaces.api.app import create_app
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Counter, Project, Task
+from udl.plugins.registry import APPS
 
 
 @pytest.fixture
 def harness(tmp_path: Path) -> Harness:
-    return Harness(
+    made = Harness(
         tmp_path,
         api=APISettings(allowed_output_roots=[tmp_path / "out"]),
         automations=AutomationsSettings(enabled=False, scripts_dir=tmp_path / "scripts"),
     )
+    made.registry.register(APPS, Orch)
+    return made
 
 
 @pytest.fixture

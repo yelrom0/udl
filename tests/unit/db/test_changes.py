@@ -16,16 +16,23 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from udl.config import DBConnectionConfig, DBSettings, WritePolicy
-from udl.db.changes import DRAWN, UNDRAWN, ChangeFeed, ChangeNotice, change_resource
+from udl.db.changes import UNDRAWN, ChangeFeed, ChangeNotice, change_resource, drawn_kinds
 from udl.db.manager import DBManager
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Feature, Project, Task
 from udl.plugins.databases.memory import MemoryDatabase
-from udl.plugins.registry import DATABASES, PluginRegistry
+from udl.plugins.registry import APPS, DATABASES, PluginRegistry
+
+
+def make_registry() -> PluginRegistry:
+    registry = PluginRegistry()
+    registry.register(DATABASES, MemoryDatabase)
+    registry.register(APPS, Orch)
+    return registry
 
 
 def make_manager() -> DBManager:
-    registry = PluginRegistry()
-    registry.register(DATABASES, MemoryDatabase)
+    registry = make_registry()
     settings = DBSettings(
         connections=[DBConnectionConfig(name="memory", plugin="memory", url="memory://")],
         write_policy=WritePolicy.PRIMARY,
@@ -71,16 +78,17 @@ async def test_closing_wakes_a_waiting_listener() -> None:
 
 async def test_every_kind_is_either_drawn_or_undrawn_with_a_reason() -> None:
     known = set(_all_kinds())
+    drawn = drawn_kinds(make_registry())
 
-    assert not (set(DRAWN) & set(UNDRAWN))
-    assert known - set(DRAWN) - set(UNDRAWN) == set()
+    assert not (set(drawn) & set(UNDRAWN))
+    assert known - set(drawn) - set(UNDRAWN) == set()
     assert all(reason.strip() for reason in UNDRAWN.values())
 
 
 def _all_kinds() -> list[str]:
     from udl.db.records import RECORD_KINDS
 
-    return sorted(RECORD_KINDS)
+    return sorted(name for name, kind in RECORD_KINDS.items() if kind.__module__.startswith("udl."))
 
 
 async def test_a_saved_record_announces_its_resource_and_no_content() -> None:
@@ -165,6 +173,6 @@ async def test_change_resource_for_a_task_is_its_feature() -> None:
     await manager.close()
 
 
-@pytest.mark.parametrize("kind", sorted(DRAWN))
+@pytest.mark.parametrize("kind", sorted(drawn_kinds(make_registry())))
 def test_every_drawn_kind_has_a_resource_mapper(kind: str) -> None:
-    assert DRAWN[kind].resource is not None
+    assert drawn_kinds(make_registry())[kind].resource is not None

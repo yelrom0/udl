@@ -548,7 +548,9 @@ describe("a chat's item and attaching it (66.4)", () => {
 				item: "task:udl:26.1",
 			});
 		});
-		expect(fake.toasts.some((one) => one.message.includes("task 26.1"))).toBe(true);
+		await waitFor(() => {
+			expect(fake.toasts.some((one) => one.message.includes("task 26.1"))).toBe(true);
+		});
 	});
 });
 

@@ -6,6 +6,7 @@
 
 import type { ChangeNotice, ChangesSource } from "@udl/ui-sdk";
 import { isJsonObject } from "@udl/ui-sdk";
+import { useEffect, useRef } from "react";
 
 /** A listener: the kinds it asked for, and what to call. */
 interface Listener {
@@ -65,4 +66,21 @@ export function changesOf(): ChangesSource {
 /** Forget every listener (a page that signs out, and a test's own page). */
 export function forgetChangeListeners(): void {
 	listeners.clear();
+}
+
+/** Follow record changes for `kinds` in a shell component (the page's live connection). */
+export function useChanges(kinds: readonly string[], heard: (change: ChangeNotice) => void): void {
+	const latest = useRef(heard);
+	latest.current = heard;
+	const key = kinds.join("\u0000");
+	useEffect(() => {
+		if (key.length === 0) {
+			return undefined;
+		}
+		// (The kinds are what matters; a fresh array with the same names is the same list.)
+		const names = key.split("\u0000");
+		return changesOf()(names, (change) => {
+			latest.current(change);
+		});
+	}, [key]);
 }

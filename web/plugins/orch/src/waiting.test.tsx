@@ -1,11 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
+import { flushReadDelay } from "./stores/once";
 import { chooseProjectIn } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
 import {
 	hideWaiting,
 	openWorkspace,
+	refreshWaitingNow,
 	showWaiting,
 	sortWaiting,
 	useWaiting,
@@ -481,12 +483,77 @@ describe("a page's own action in the waiting read", () => {
 			expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
 		});
 		await act(async () => {
-			hideWaiting("action", "A-1", "alpha");
+			hideWaiting("action", "A-1", "p", "alpha");
 		});
 		expect(screen.getByTestId("lines").textContent).toBe("");
 		await act(async () => {
-			showWaiting("action", "A-1", "alpha");
+			showWaiting("action", "A-1", "p", "alpha");
 		});
 		expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
+	});
+});
+
+describe("hidden waiting lines per project and after a read", () => {
+	it("keeps A-2 of another project visible and forgets a line gone from the read", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		let lines = [
+			{ kind: "action", key: "A-2", title: "One", project: "p1" },
+			{ kind: "action", key: "A-2", title: "Two", project: "p2" },
+		];
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return { lines };
+		});
+		function Lines({ ctx }: { readonly ctx: ReturnType<typeof fakeCtx>["ctx"] }) {
+			const waiting = useWaiting(ctx);
+			return (
+				<div data-testid="lines">
+					{waiting.lines.map((one) => `${one.project}:${one.key}`).join(",")}
+				</div>
+			);
+		}
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("p1:A-2,p2:A-2");
+		});
+		await act(async () => {
+			hideWaiting("action", "A-2", "p1", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("p2:A-2");
+		// (A read that still has the hidden line keeps it hidden.)
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("p2:A-2");
+		// (The line comes back in a read that no longer has it: hidden is forgotten.)
+		lines = [];
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("");
+		});
+		lines = [{ kind: "action", key: "A-2", title: "One", project: "p1" }];
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("p1:A-2");
+		});
+	});
+
+	it("ignores a hide when no page is listening", () => {
+		hideWaiting("action", "A-1", "p", "alpha");
+		showWaiting("action", "A-1", "p", "alpha");
+		expect(true).toBe(true);
 	});
 });

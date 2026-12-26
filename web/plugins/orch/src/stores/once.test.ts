@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { fakeCtx, settle } from "../testing/fake";
 import { coalesced, onChanges } from "./once";
@@ -43,7 +43,7 @@ describe("one read at a time", () => {
 
 	it("asks once more for asks made while a read is in flight, however many", async () => {
 		const one = slow();
-		const { ask, stop } = coalesced(one.run);
+		const { ask, stop } = coalesced(one.run, undefined, false, 0);
 
 		ask();
 		await settle();
@@ -89,6 +89,8 @@ describe("one read at a time", () => {
 			(error) => {
 				said.push(error instanceof Error ? error.message : String(error));
 			},
+			false,
+			0,
 		);
 
 		ask();
@@ -99,6 +101,45 @@ describe("one read at a time", () => {
 		expect(tries).toBe(2);
 		expect(said).toEqual(["udl is not answering"]);
 		stop();
+	});
+
+	it("starts a further read no sooner than two seconds after the last began", async () => {
+		vi.useFakeTimers();
+		try {
+			let started = 0;
+			const { ask, stop } = coalesced(async () => {
+				started += 1;
+			});
+			ask();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(started).toBe(1);
+			ask();
+			await vi.advanceTimersByTimeAsync(1999);
+			expect(started).toBe(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(started).toBe(2);
+			stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("stops while waiting for its next read, and starts nothing", async () => {
+		vi.useFakeTimers();
+		try {
+			let started = 0;
+			const { ask, stop } = coalesced(async () => {
+				started += 1;
+			});
+			ask();
+			await vi.advanceTimersByTimeAsync(0);
+			ask();
+			stop();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(started).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("asks nothing after it is stopped", async () => {

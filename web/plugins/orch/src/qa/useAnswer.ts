@@ -41,12 +41,12 @@ export function useAnswer(
 		const asked = project;
 		setAnswering((was) => new Set(was).add(question.key));
 		setRefused(null);
-		hideWaiting("question", question.key);
+		hideWaiting("question", question.key, project);
 		void (async () => {
 			try {
 				await ctx.call("orch_answer", { project, key: question.key, answer: choice });
 			} catch (failure) {
-				showWaiting("question", question.key);
+				showWaiting("question", question.key, project);
 				// (A refusal is udl's, and it says why: the question stays, and the reason does too.)
 				if (liveProject.current === asked) {
 					setRefused(messageOf(failure));

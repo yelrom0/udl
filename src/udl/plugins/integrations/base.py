@@ -49,6 +49,7 @@ from udl.core.operations import (
     ui_field,
     valid_name,
 )
+from udl.db.changes import ChangeKind
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Record
 from udl.errors import ConfigError, ErrorInfo, PluginError
@@ -445,6 +446,11 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
     def event_types(cls) -> Sequence[EventType[Any]]:
         """The event types it publishes, each named <its name>.<what> (e.g.
         gmail.message.received)."""
+        return ()
+
+    @classmethod
+    def change_kinds(cls) -> Sequence[ChangeKind]:
+        """The record kinds its pages draw, for the live change stream (45.30)."""
         return ()
 
     @classmethod

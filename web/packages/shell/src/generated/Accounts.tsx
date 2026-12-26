@@ -14,6 +14,7 @@
 import type { UdlApi } from "@udl/api";
 import { fieldsOf, type JsonObject } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
+import { useChanges } from "../plugins/changes";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -82,6 +83,10 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 	useEffect(() => {
 		void read();
 	}, [read]);
+
+	useChanges(["account"], () => {
+		void read();
+	});
 
 	const check = async (account: Account) => {
 		try {

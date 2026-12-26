@@ -109,7 +109,7 @@ describe("the board store", () => {
 
 		fake.emitChange("orch_task");
 		await settle();
-		fake.emitChange("orch_agent_session");
+		fake.emitChange("orch_agent");
 		await settle();
 
 		expect(fake.calls).toHaveLength(18);
@@ -123,7 +123,7 @@ describe("the board store", () => {
 
 		// (A runner streams a line at a time: the board is not asked to read for each one.)
 		for (let line = 0; line < 20; line += 1) {
-			fake.emitChange("orch_agent_session");
+			fake.emitChange("orch_task");
 		}
 		await settle();
 

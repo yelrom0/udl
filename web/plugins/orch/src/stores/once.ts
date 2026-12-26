@@ -1,6 +1,15 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { openWorkspace } from "../workspace";
 
+const delays = new Set<() => void>();
+
+/** End any waiting between reads now (a test's own; production waits the interval). */
+export function flushReadDelay(): void {
+	for (const stop of [...delays]) {
+		stop();
+	}
+}
+
 /** A store's reads, one at a time: ask for one as often as you like, and get one. */
 export interface Reads {
 	/** Ask for a read. A read already in flight is finished first, and everything asked for
@@ -29,12 +38,40 @@ export function coalesced(
 	run: () => Promise<void>,
 	failed?: (error: unknown) => void,
 	waitForVisible = false,
+	intervalMs = 2000,
 ): Reads {
 	let stopped = false;
 	let busy = false;
 	let asked = 0;
 	let covered = 0;
 	let stopWaiting: (() => void) | null = null;
+	let stopDelay: (() => void) | null = null;
+	let lastStart: number | null = null;
+	const waitBetween = (): Promise<void> =>
+		new Promise((resolve) => {
+			if (lastStart === null || intervalMs <= 0) {
+				resolve();
+				return;
+			}
+			const left = intervalMs - (Date.now() - lastStart);
+			if (left <= 0 || stopped) {
+				resolve();
+				return;
+			}
+			const timer = setTimeout(() => {
+				stopDelay = null;
+				delays.delete(stop);
+				resolve();
+			}, left);
+			const stop = (): void => {
+				clearTimeout(timer);
+				stopDelay = null;
+				delays.delete(stop);
+				resolve();
+			};
+			stopDelay = stop;
+			delays.add(stop);
+		});
 	const waiting: Waiter[] = [];
 	const waitUntilVisible = (): Promise<void> =>
 		new Promise((resolve) => {
@@ -64,8 +101,13 @@ export function coalesced(
 						break;
 					}
 				}
+				await waitBetween();
+				if (stopped) {
+					break;
+				}
 				// (Everything asked for before this read starts is what it answers.)
 				const upto = asked;
+				lastStart = Date.now();
 				try {
 					await run();
 				} catch (error) {
@@ -106,6 +148,7 @@ export function coalesced(
 		stop: () => {
 			stopped = true;
 			stopWaiting?.();
+			stopDelay?.();
 		},
 	};
 }

@@ -682,7 +682,7 @@ describe("checking for a newer image", () => {
 	it("asks only on the button and says when a newer one is out", async () => {
 		const containerGuard = guard({
 			run_in: "container",
-			image: "python@sha256:" + "a".repeat(64),
+			image: `python@sha256:${"a".repeat(64)}`,
 		});
 		const fake = await drawn({
 			orch_list_guards: (request: JsonObject) =>
@@ -705,7 +705,7 @@ describe("checking for a newer image", () => {
 	it("says up to date, or the problem when the registry cannot be asked", async () => {
 		const containerGuard = guard({
 			run_in: "container",
-			image: "python@sha256:" + "a".repeat(64),
+			image: `python@sha256:${"a".repeat(64)}`,
 		});
 		await drawn({
 			orch_list_guards: (request: JsonObject) =>
@@ -726,7 +726,7 @@ describe("checking for a newer image", () => {
 	it("shows the problem the server gives", async () => {
 		const containerGuard = guard({
 			run_in: "container",
-			image: "python@sha256:" + "a".repeat(64),
+			image: `python@sha256:${"a".repeat(64)}`,
 		});
 		await drawn({
 			orch_list_guards: (request: JsonObject) =>

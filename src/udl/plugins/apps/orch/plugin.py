@@ -47,6 +47,7 @@ from udl.core.operations import (
     Touches,
     UISpec,
 )
+from udl.db.changes import ChangeKind
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -1916,6 +1917,13 @@ class Orch(AppPlugin[OrchSettings]):
         found = await self._require_agent(request.agent)
         await self._may_control_agent(found)
         return IssueTokenResponse(agent=found.name, token=await issue(service, found.name))
+
+    @classmethod
+    def change_kinds(cls) -> Sequence[ChangeKind]:
+        """The orch record kinds its pages draw, for the live change stream (45.30)."""
+        from udl.plugins.apps.orch.changes import change_kinds
+
+        return change_kinds()
 
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:

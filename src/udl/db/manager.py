@@ -22,7 +22,7 @@ from udl.clock import Clock, SystemClock
 
 # Local Imports
 from udl.config import DBConnectionConfig, DBSettings, ReadPolicy, WritePolicy
-from udl.db.changes import DRAWN, ChangeFeed, ChangeNotice, change_resource
+from udl.db.changes import ANNOUNCED, ChangeFeed, ChangeKind, drawn_kinds
 from udl.db.models import (
     DownloadQuery,
     DownloadRecord,
@@ -95,6 +95,7 @@ class DBManager:
     ) -> None:
         self._clock: Clock = clock or SystemClock()
         self._role = role
+        self._registry = registry
         self._read_policy = settings.read_policy
         self._connections = sorted(settings.connections, key=lambda c: c.priority)
         self._databases = {c.name: registry.get(DATABASES, c.plugin)(c) for c in self._connections}
@@ -112,7 +113,7 @@ class DBManager:
         # The primary first, then in priority order.
         self._writers = sorted(writers, key=lambda name: (name != self._primary, names.index(name)))
         self._live: set[str] = set()
-        self.workspace: str = "default"
+        self.workspace: str = "hub" if role is DBRole.HUB else "default"
         """The workspace whose pages hear of this manager's changes."""
         self.changes = ChangeFeed()
         """The change notices of this manager's writes, for live pages."""
@@ -377,27 +378,39 @@ class DBManager:
 
     async def upsert_site(self, site: Site) -> Site:
         self._check_workspace_data("Sites")
-        return await self._write(lambda db: db.upsert_site(site))
+        saved = await self._write(lambda db: db.upsert_site(site))
+        self._announce("site")
+        return saved
 
     async def delete_site(self, key: str) -> bool:
         self._check_workspace_data("Sites")
-        return await self._write(lambda db: db.delete_site(key))
+        deleted = await self._write(lambda db: db.delete_site(key))
+        if deleted:
+            self._announce("site")
+        return deleted
 
     async def upsert_strategy(self, strategy: Strategy) -> Strategy:
         self._check_workspace_data("Strategies")
-        return await self._write(lambda db: db.upsert_strategy(strategy))
+        saved = await self._write(lambda db: db.upsert_strategy(strategy))
+        self._announce("strategy")
+        return saved
 
     async def record_outcome(self, strategy_id: UUID, outcome: Outcome) -> Strategy | None:
         self._check_workspace_data("Strategies")
-        return await self._write(lambda db: db.record_outcome(strategy_id, outcome))
+        found = await self._write(lambda db: db.record_outcome(strategy_id, outcome))
+        if found is not None:
+            self._announce("strategy")
+        return found
 
     async def add_download(self, record: DownloadRecord) -> None:
         self._check_workspace_data("Downloads")
         await self._write(lambda db: db.add_download(record))
+        self._announce("download")
 
     async def update_download(self, record: DownloadRecord) -> None:
         self._check_workspace_data("Downloads")
         await self._write(lambda db: db.update_download(record))
+        self._announce("download")
 
     async def _check_append_only_new(self, records: Sequence[Record]) -> None:
         """Refuse an append-only write that would overwrite an existing record or reuse one of
@@ -556,10 +569,16 @@ class DBManager:
                 "Audit entries are append-only and cannot be deleted",
                 hint="Entries expire only when their keep_until time has passed.",
             )
-        old = await self.get_record(kind, record_id) if kind.kind in DRAWN else None
+        change = self.change_kind(kind.kind)
+        old = None
+        if change is not None and not change.workspace_only:
+            old = await self.get_record(kind, record_id)
         deleted = await self._record_write(kind, lambda db: db.delete_record(kind, record_id))
-        if deleted and old is not None:
-            await self._changed(old)
+        if deleted and change is not None:
+            if change.workspace_only:
+                self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
+            elif old is not None:
+                self.changes.remember_deleted(self._notice_workspace(old), old, self)
         return deleted
 
     async def prune_records(self, kind: type[Record], before: datetime) -> int:
@@ -568,22 +587,42 @@ class DBManager:
                 "Audit entries are append-only and cannot be pruned by record age",
                 hint="Entries expire only when their keep_until time has passed.",
             )
-        old = await self.list_records(kind, RecordQuery(until=before)) if kind.kind in DRAWN else []
+        change = self.change_kind(kind.kind)
+        old: list[Record] = []
+        if change is not None and not change.workspace_only:
+            old = await self.list_records(kind, RecordQuery(until=before))
         deleted = await self._record_write(kind, lambda db: db.prune_records(kind, before))
-        if deleted:
-            for record in old:
-                await self._changed(record)
+        if deleted and change is not None:
+            if change.workspace_only:
+                self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
+            else:
+                for record in old:
+                    self.changes.remember_deleted(self._notice_workspace(record), record, self)
         return deleted
 
+    def change_kind(self, kind: str) -> ChangeKind | None:
+        """The drawn kind of record called `kind`, or None when no page draws it."""
+        return drawn_kinds(self._registry).get(kind)
+
+    def _record_workspace(self, scope: RecordScope, _record: Record | None) -> str:
+        """The workspace whose pages hear of a change: the hub's own for hub records."""
+        if scope is RecordScope.HUB:
+            return "hub"
+        return self.workspace
+
+    def _notice_workspace(self, record: Record) -> str:
+        return self._record_workspace(type(record).scope, record)
+
+    def _announce(self, kind: str) -> None:
+        """Announce a change to a thing DBManager keeps itself (a site, strategy or download)."""
+        if kind in ANNOUNCED:
+            self.changes.remember_workspace(self.workspace, kind)
+
     async def _changed(self, record: Record) -> None:
-        """Tell live pages a committed write happened, with no content."""
-        if record.kind not in DRAWN:
+        """Remember a committed write; its resource is worked out later, off the caller's path."""
+        if self.change_kind(record.kind) is None:
             return
-        resource = await change_resource(self, record)
-        if resource is not None:
-            self.changes.publish(
-                ChangeNotice(workspace=self.workspace, kind=record.kind, resource=resource)
-            )
+        self.changes.remember(self._notice_workspace(record), record, self)
 
     async def _record_write[T](
         self, kind: type[Record], write: Callable[[DatabasePlugin], Awaitable[T]]

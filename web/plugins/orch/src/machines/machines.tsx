@@ -376,10 +376,10 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 					return;
 				}
 				ctx.toast(`${name === "orch_runner_install" ? "Installed" : "Set up"} ${key}`, "success");
-				await (reads.current === null ? read() : reads.current.ask());
+				void (reads.current === null ? read() : reads.current.ask());
 			} catch (error) {
 				ctx.toast(error instanceof Error ? error.message : String(error), "error");
-				await (reads.current === null ? read() : reads.current.ask());
+				void (reads.current === null ? read() : reads.current.ask());
 			} finally {
 				setBusy(null);
 			}

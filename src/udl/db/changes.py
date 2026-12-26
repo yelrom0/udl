@@ -5,14 +5,17 @@
 
 What a page follows: when a record is saved or deleted, DBManager announces a small
 `udl.changed` notice of the record's kind and the resource it belongs to — never its content.
-The kinds no page draws are named here, with the reason, and send nothing.
+The kinds no page draws are named here, with the reason, and send nothing. Plugins declare
+their own kinds in `change_kinds()` beside `event_types()`.
 """
 
 # System Imports
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import contextlib
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 # Package Imports
@@ -23,8 +26,12 @@ from udl.db.records import Record
 
 if TYPE_CHECKING:
     from udl.db.manager import DBManager
+    from udl.plugins.registry import PluginRegistry
+
+log = logging.getLogger(__name__)
 
 __all__ = [
+    "ANNOUNCED",
     "COALESCE_SECONDS",
     "DRAWN",
     "UNDRAWN",
@@ -32,12 +39,16 @@ __all__ = [
     "ChangeKind",
     "ChangeNotice",
     "change_resource",
+    "drawn_kinds",
     "drawn_kinds_for",
     "permission_for",
 ]
 
 COALESCE_SECONDS: Final = 0.15
 """Notices of the same kind and resource within this many seconds become one."""
+
+LISTENER_LIMIT: Final = 1024
+"""How many notices one live listener may have waiting before it is told to read again."""
 
 
 class ChangeNotice(BaseModel):
@@ -55,11 +66,19 @@ type ResourceOf = Callable[[DBManager, Record], Awaitable[str | None]]
 
 @dataclass(frozen=True)
 class ChangeKind:
-    """One record kind a page draws: its plugin, the permission to hear of it, and its resource."""
+    """One record kind a page draws: its kind, the permission to hear of it, and its resource.
 
-    plugin: str
+    `plugin` is the plugin whose generated pages follow it (udl's own for core records).
+    `own` marks a person's own record: only they (and a hub admin) hear of it.
+    `workspace_only` marks a kind whose resource is always `workspace` (no record read needed
+    to work it out)."""
+
+    kind: str
     permission: str
     resource: ResourceOf
+    plugin: str = "udl"
+    own: bool = False
+    workspace_only: bool = False
 
 
 def _workspace(_db: DBManager, _record: Record) -> Awaitable[str | None]:
@@ -70,32 +89,26 @@ async def _ready(value: str | None) -> str | None:
     return value
 
 
-def _project(record: Record) -> str:
-    name = getattr(record, "name", None)
-    if isinstance(name, str) and name:
-        return f"project:{name}"
-    project = getattr(record, "project", "")
-    return f"project:{project}"
+def _hub(_db: DBManager, _record: Record) -> Awaitable[str | None]:
+    return _ready("hub")
 
 
-async def _project_of(_db: DBManager, record: Record) -> str:
-    return _project(record)
+def _hub_workspace(_db: DBManager, _record: Record) -> Awaitable[str | None]:
+    return _ready("workspace")
 
 
-async def _feature(record: Record) -> str:
-    return f"feature:{getattr(record, 'project', '')}/{getattr(record, 'key', '')}"
+def _own_resource(record: Record) -> str:
+    user_id = getattr(record, "user_id", None)
+    if isinstance(user_id, UUID):
+        return f"user:{user_id}"
+    user = getattr(record, "user", None)
+    if isinstance(user, str) and user:
+        return f"user:{user}"
+    return "user:unknown"
 
 
-async def _feature_of(_db: DBManager, record: Record) -> str:
-    return await _feature(record)
-
-
-async def _task_feature(_db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    feature = str(getattr(record, "feature", ""))
-    if feature:
-        return f"feature:{project}/{feature}"
-    return f"project:{project}"
+def _own(_db: DBManager, record: Record) -> Awaitable[str | None]:
+    return _ready(_own_resource(record))
 
 
 async def _account(_db: DBManager, record: Record) -> str:
@@ -110,183 +123,48 @@ async def _ai_provider(_db: DBManager, record: Record) -> str:
     return f"ai:{getattr(record, 'name', '')}"
 
 
-async def _agent(_db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'name', '')}"
-
-
-async def _project_named(_db: DBManager, record: Record) -> str:
-    return f"project:{getattr(record, 'project', '')}"
-
-
-async def _task_lookup(db: DBManager, project: str, key: str) -> str:
-    """The feature a task `key` of `project` belongs to, else the project."""
-    from udl.db.records import RecordQuery
-    from udl.plugins.apps.orch.records import Task
-
-    if key:
-        found = await db.list_records(
-            Task, RecordQuery(where={"project": project, "key": key}, limit=1)
-        )
-        if found and found[0].feature:
-            return f"feature:{project}/{found[0].feature}"
-    return f"project:{project}"
-
-
-async def _task_by_id(db: DBManager, task_id: object) -> str | None:
-    from udl.plugins.apps.orch.records import Task
-
-    if isinstance(task_id, UUID):
-        found = await db.get_record(Task, task_id)
-        if found is not None:
-            return await _task_feature(db, found)
-    return None
-
-
-async def _link(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    owner_kind = str(getattr(record, "owner_kind", ""))
-    owner = str(getattr(record, "owner", ""))
-    if owner_kind == "feature" and owner:
-        return f"feature:{project}/{owner}"
-    if owner_kind == "task" and owner:
-        return await _task_lookup(db, project, owner)
-    return f"project:{project}"
-
-
-async def _action(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    task = getattr(record, "task", None)
-    if isinstance(task, str) and task:
-        return await _task_lookup(db, project, task)
-    return f"project:{project}"
-
-
-async def _question(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    task = getattr(record, "task", None)
-    if isinstance(task, str) and task:
-        return await _task_lookup(db, project, task)
-    return f"project:{project}"
-
-
-async def _message(db: DBManager, record: Record) -> str | None:
-    from udl.plugins.apps.orch.records import Question
-
-    question_id = getattr(record, "question", None)
-    if not isinstance(question_id, UUID):
-        return None
-    found = await db.get_record(Question, question_id)
-    if found is None:
-        return None
-    return await _question(db, found)
-
-
-async def _note(db: DBManager, record: Record) -> str | None:
-    from udl.plugins.apps.orch.records import Feature, HumanAction, Question
-
-    owner_kind = str(getattr(record, "owner_kind", ""))
-    owner_id = getattr(record, "owner", None)
-    if not isinstance(owner_id, UUID):
-        return None
-    if owner_kind == "task":
-        return await _task_by_id(db, owner_id)
-    if owner_kind == "feature":
-        found = await db.get_record(Feature, owner_id)
-        if found is not None:
-            return await _feature(found)
-        return None
-    if owner_kind == "question":
-        found = await db.get_record(Question, owner_id)
-        return None if found is None else await _question(db, found)
-    if owner_kind == "action":
-        found = await db.get_record(HumanAction, owner_id)
-        return None if found is None else await _action(db, found)
-    return None
-
-
-async def _state_change(db: DBManager, record: Record) -> str | None:
-    return await _task_by_id(db, getattr(record, "task", None))
-
-
-async def _wait(db: DBManager, record: Record) -> str | None:
-    return await _task_by_id(db, getattr(record, "task", None))
-
-
-async def _review(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    task = getattr(record, "task", None)
-    if isinstance(task, str) and task:
-        return await _task_lookup(db, project, task)
-    return f"project:{project}"
-
-
-async def _gate_job(db: DBManager, record: Record) -> str:
-    return await _review(db, record)
-
-
-async def _session(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    task = getattr(record, "task", None)
-    if project and isinstance(task, str) and task:
-        return await _task_lookup(db, project, task)
-    if project:
-        return f"project:{project}"
-    return f"agent:{getattr(record, 'agent', '')}"
-
-
-async def _host_issue(db: DBManager, record: Record) -> str:
-    project = str(getattr(record, "project", ""))
-    if project:
-        return f"project:{project}"
-    return f"host:{getattr(record, 'host', '')}"
-
-
-async def _model_outage(db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'agent', '')}"
-
-
-async def _usage_alert(db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'agent', '')}"
-
-
 DRAWN: Final[dict[str, ChangeKind]] = {
-    "account": ChangeKind("udl", "accounts.read", _account),
-    "host": ChangeKind("udl", "hosts.read", _host),
-    "ai_provider": ChangeKind("udl", "ai.read", _ai_provider),
-    "action": ChangeKind("udl", "automations.read", _workspace),
-    "subscription": ChangeKind("udl", "automations.read", _workspace),
-    "schedule": ChangeKind("udl", "automations.read", _workspace),
-    "plugin_settings": ChangeKind("udl", "settings.read", _workspace),
-    "fetch_batch": ChangeKind("udl", "downloads.read", _workspace),
-    "fetch_item": ChangeKind("udl", "downloads.read", _workspace),
-    "fetch_site": ChangeKind("udl", "downloads.read", _workspace),
-    "orch_project": ChangeKind("orch", "orch.read", _project_of),
-    "orch_project_member": ChangeKind("orch", "orch.read", _project_named),
-    "orch_repo": ChangeKind("orch", "orch.read", _project_named),
-    "orch_feature": ChangeKind("orch", "orch.read", _feature_of),
-    "orch_task": ChangeKind("orch", "orch.read", _task_feature),
-    "orch_link": ChangeKind("orch", "orch.read", _link),
-    "orch_action": ChangeKind("orch", "orch.read", _action),
-    "orch_question": ChangeKind("orch", "orch.read", _question),
-    "orch_message": ChangeKind("orch", "orch.read", _message),
-    "orch_note": ChangeKind("orch", "orch.read", _note),
-    "orch_state_change": ChangeKind("orch", "orch.read", _state_change),
-    "orch_wait": ChangeKind("orch", "orch.read", _wait),
-    "orch_review": ChangeKind("orch", "orch.read", _review),
-    "orch_gate_job": ChangeKind("orch", "orch.read", _gate_job),
-    "orch_agent": ChangeKind("orch", "orch.read", _agent),
-    "orch_agent_session": ChangeKind("orch", "orch.read", _session),
-    "orch_host_issue": ChangeKind("orch", "orch.read", _host_issue),
-    "orch_model_outage": ChangeKind("orch", "orch.read", _model_outage),
-    "orch_usage_alert": ChangeKind("orch", "orch.read", _usage_alert),
+    "account": ChangeKind("account", "accounts.read", _account),
+    "host": ChangeKind("host", "hosts.read", _host),
+    "ai_provider": ChangeKind("ai_provider", "ai.read", _ai_provider),
+    "action": ChangeKind("action", "automations.read", _workspace, workspace_only=True),
+    "subscription": ChangeKind("subscription", "automations.read", _workspace, workspace_only=True),
+    "schedule": ChangeKind("schedule", "automations.read", _workspace, workspace_only=True),
+    "plugin_settings": ChangeKind(
+        "plugin_settings", "settings.read", _workspace, workspace_only=True
+    ),
+    "fetch_batch": ChangeKind("fetch_batch", "downloads.read", _workspace, workspace_only=True),
+    "fetch_item": ChangeKind("fetch_item", "downloads.read", _workspace, workspace_only=True),
+    "fetch_site": ChangeKind("fetch_site", "downloads.read", _workspace, workspace_only=True),
+    "user": ChangeKind("user", "hub.admin", _hub),
+    "workspace": ChangeKind("workspace", "hub.admin", _hub),
+    "oauth_client": ChangeKind("oauth_client", "hub.admin", _hub),
+    "membership": ChangeKind("membership", "people.read", _hub_workspace),
+    "invite": ChangeKind("invite", "people.read", _hub_workspace),
+    "group": ChangeKind("group", "people.read", _hub_workspace),
+    "group_member": ChangeKind("group_member", "people.read", _hub_workspace),
+    "custom_role": ChangeKind("custom_role", "people.read", _hub_workspace),
+    "role_binding": ChangeKind("role_binding", "people.read", _hub_workspace),
+    "access_rule": ChangeKind("access_rule", "people.read", _hub_workspace),
+    "person_session": ChangeKind("person_session", "people.read", _own, own=True),
+    "passkey_credential": ChangeKind("passkey_credential", "people.read", _own, own=True),
+    "oauth_grant": ChangeKind("oauth_grant", "people.read", _own, own=True),
+    "person_preference": ChangeKind("person_preference", "people.read", _own, own=True),
+    "access_token": ChangeKind("access_token", "people.read", _own, own=True),
 }
-"""The record kinds a page draws, and what a notice about one says."""
+"""The record kinds udl's own pages draw, and what a notice about one says."""
+
+
+ANNOUNCED: Final[dict[str, ChangeKind]] = {
+    "site": ChangeKind("site", "downloads.read", _workspace, workspace_only=True),
+    "strategy": ChangeKind("strategy", "downloads.read", _workspace, workspace_only=True),
+    "download": ChangeKind("download", "downloads.read", _workspace, workspace_only=True),
+}
+"""Things DBManager announces in its own methods: sites, strategies and downloads (not records)."""
 
 
 UNDRAWN: Final[dict[str, str]] = {
     "access_notice": "a person's own access notices; no page follows them live",
-    "access_rule": "hub access rules; the access stream closes open pages that lose access",
-    "access_token": "a secret token record; never announced",
     "audit_accepted_key": "hub audit keys; no page follows them live",
     "audit_checkpoint": "hub audit internals; no page follows them live",
     "audit_content": "hub audit content; no page follows it live",
@@ -295,15 +173,8 @@ UNDRAWN: Final[dict[str, str]] = {
     "audit_log_keys": "hub audit keys; no page follows them live",
     "audit_signing_keys": "hub audit keys; no page follows them live",
     "audit_switch": "hub audit settings; no page follows them live",
-    "custom_role": "hub people records; the people pages read them when opened",
     "event": "the event stream already sends every event",
-    "group": "hub people records; the people pages read them when opened",
-    "group_member": "hub people records; the people pages read them when opened",
-    "invite": "hub people records; the people pages read them when opened",
     "lease": "a runtime's own lease; no page draws it",
-    "membership": "hub people records; the access stream closes open pages that lose access",
-    "oauth_client": "hub OAuth programs; no page follows them live",
-    "oauth_grant": "a person's OAuth grants; no page follows them live",
     "orch_agent_token": "an agent's secret token; never announced",
     "orch_chat": "a person's own chat; its transcript is on the chat's own event stream",
     "orch_chat_permission": "a chat's permission prompt; it is on the chat's own event stream",
@@ -314,89 +185,226 @@ UNDRAWN: Final[dict[str, str]] = {
     "orch_mention_token": "a mention's secret token; never announced",
     "orch_name_rewrite": "an internal name rewrite; no page draws it",
     "orch_session_event": "a transcript line; it is on the session's own event stream",
-    "passkey_credential": "a person's sign-in credential; never announced",
     "password_credential": "a person's sign-in credential; never announced",
-    "person_preference": "a person's browser preference; no other page draws it",
-    "person_session": "a person's sign-in session; never announced",
     "plugin_state": "a watcher's internal state; no page draws it",
     "remote_hub": "a remote hub link; no page follows it live",
-    "role_binding": "hub people records; the access stream closes open pages that lose access",
     "run": "the run stream already sends every run change",
     "sign_in_reset": "a sign-in reset secret; never announced",
     "totp_credential": "a person's sign-in credential; never announced",
     "ui_preference": "a browser preference; no other page draws it",
-    "user": "hub people records; the people pages read them when opened",
     "web_pairing": "a web pairing secret; never announced",
     "web_session": "a web session secret; never announced",
-    "workspace": "a hub workspace record; no workspace page follows it live",
 }
 """The kinds no page draws, each with why: they send no notice."""
 
 
+def _declared(registry: PluginRegistry | None) -> dict[str, ChangeKind]:
+    """Every kind declared by a registered plugin (its `change_kinds()`)."""
+    found: dict[str, ChangeKind] = {}
+    if registry is None:
+        return found
+    for info, cls in registry.entries():
+        method: Any = getattr(cls, "change_kinds", None)
+        if method is None:
+            continue
+        declared: Sequence[ChangeKind] = method()
+        for value in declared:
+            plugin = value.plugin if value.plugin != "udl" else info.name
+            found[value.kind] = ChangeKind(
+                value.kind,
+                value.permission,
+                value.resource,
+                plugin=plugin,
+                own=value.own,
+                workspace_only=value.workspace_only,
+            )
+    return found
+
+
+def drawn_kinds(registry: PluginRegistry | None = None) -> dict[str, ChangeKind]:
+    """Every record kind a page draws: udl's own and every registered plugin's."""
+    return {**DRAWN, **_declared(registry)}
+
+
 async def change_resource(db: DBManager, record: Record) -> str | None:
     """The resource a change to `record` belongs to, or None when no page draws its kind."""
-    kind = DRAWN.get(record.kind)
+    kind = db.change_kind(record.kind)
     if kind is None:
         return None
     return await kind.resource(db, record)
 
 
-def permission_for(kind: str) -> str | None:
+def permission_for(kind: str, registry: PluginRegistry | None = None) -> str | None:
     """The permission needed to hear of a change to `kind` (None: no page draws it)."""
-    found = DRAWN.get(kind)
+    found = drawn_kinds(registry).get(kind) or ANNOUNCED.get(kind)
     return None if found is None else found.permission
 
 
-def drawn_kinds_for(plugin: str) -> list[str]:
+def drawn_kinds_for(plugin: str, registry: PluginRegistry | None = None) -> list[str]:
     """The record kinds a generated page for `plugin` follows, sorted."""
-    return sorted(kind for kind, found in DRAWN.items() if found.plugin == plugin)
+    return sorted(kind for kind, found in drawn_kinds(registry).items() if found.plugin == plugin)
+
+
+@dataclass(eq=False)
+class _Listener:
+    """One live reader's bounded queue and the notices already waiting in it."""
+
+    queue: asyncio.Queue[tuple[float, ChangeNotice] | None]
+    waiting: set[ChangeNotice]
+    lagged: bool = False
+
+
+@dataclass
+class _Pending:
+    """One committed write waiting for its resource to be worked out (no DB read on save)."""
+
+    workspace: str
+    kind: str
+    record: Record | None
+    db: DBManager | None
+    resource: str | None
+    at: float
 
 
 class ChangeFeed:
-    """A manager's change notices: coalesced for 150 ms, delivered to live listeners only."""
+    """A manager's change notices: remembered on save, resolved and coalesced 150 ms later,
+    delivered to live listeners only."""
 
     def __init__(self, coalesce: float = COALESCE_SECONDS) -> None:
         self._coalesce = coalesce
-        self._pending: dict[tuple[str, str, str], float] = {}
-        self._timers: dict[tuple[str, str, str], asyncio.TimerHandle] = {}
-        self._queues: set[asyncio.Queue[tuple[float, ChangeNotice] | None]] = set()
+        self._pending: dict[tuple[str, str, object], _Pending] = {}
+        self._timer: asyncio.TimerHandle | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._queues: set[_Listener] = set()
         self._closed = False
 
+    def remember(
+        self, workspace: str, record: Record, db: DBManager, *, at: float | None = None
+    ) -> None:
+        """Remember a saved record's kind; its resource is worked out after the delay."""
+        if self._closed:
+            return
+        key = (workspace, record.kind, record.id)
+        if key in self._pending:
+            return
+        loop = asyncio.get_running_loop()
+        self._pending[key] = _Pending(
+            workspace, record.kind, record, db, None, loop.time() if at is None else at
+        )
+        self._schedule()
+
+    def remember_deleted(
+        self, workspace: str, record: Record, db: DBManager, *, at: float | None = None
+    ) -> None:
+        """Remember a deleted record (the copy read before the delete) like a saved one."""
+        self.remember(workspace, record, db, at=at)
+
+    def remember_workspace(self, workspace: str, kind: str, *, at: float | None = None) -> None:
+        """Remember a change whose resource is always `workspace` (no record to read)."""
+        if self._closed:
+            return
+        key = (workspace, kind, "workspace")
+        if key in self._pending:
+            return
+        loop = asyncio.get_running_loop()
+        self._pending[key] = _Pending(
+            workspace, kind, None, None, "workspace", loop.time() if at is None else at
+        )
+        self._schedule()
+
     def publish(self, notice: ChangeNotice, *, at: float | None = None) -> None:
-        """Announce `notice`, unless the same kind and resource is already waiting."""
+        """Announce a known notice, unless the same kind and resource is already waiting."""
         if self._closed:
             return
         key = (notice.workspace, notice.kind, notice.resource)
         if key in self._pending:
             return
         loop = asyncio.get_running_loop()
-        self._pending[key] = loop.time() if at is None else at
-        self._timers[key] = loop.call_later(self._coalesce, self._flush, key)
+        self._pending[key] = _Pending(
+            notice.workspace,
+            notice.kind,
+            None,
+            None,
+            notice.resource,
+            loop.time() if at is None else at,
+        )
+        self._schedule()
 
-    def _flush(self, key: tuple[str, str, str]) -> None:
-        at = self._pending.pop(key, None)
-        self._timers.pop(key, None)
-        if at is None:
+    def _schedule(self) -> None:
+        if self._timer is None:
+            self._timer = asyncio.get_running_loop().call_later(self._coalesce, self._flush)
+
+    def _flush(self) -> None:
+        self._timer = None
+        if not self._pending or self._closed:
             return
-        notice = ChangeNotice(workspace=key[0], kind=key[1], resource=key[2])
-        for queue in list(self._queues):
-            queue.put_nowait((at, notice))
+        batch = list(self._pending.values())
+        self._pending.clear()
+        task = asyncio.create_task(self._deliver_batch(batch))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _resolve(self, item: _Pending) -> ChangeNotice | None:
+        if item.resource is not None:
+            return ChangeNotice(workspace=item.workspace, kind=item.kind, resource=item.resource)
+        if item.record is None or item.db is None:
+            return None
+        try:
+            resource = await change_resource(item.db, item.record)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("Could not work out the resource of a %s change", item.kind, exc_info=True)
+            return None
+        if resource is None:
+            return None
+        return ChangeNotice(workspace=item.workspace, kind=item.kind, resource=resource)
+
+    async def _deliver_batch(self, batch: list[_Pending]) -> None:
+        resolved = await asyncio.gather(*(self._resolve(item) for item in batch))
+        seen: dict[tuple[str, str, str], float] = {}
+        for item, notice in zip(batch, resolved, strict=True):
+            if notice is None:
+                continue
+            key = (notice.workspace, notice.kind, notice.resource)
+            if key not in seen or item.at < seen[key]:
+                seen[key] = item.at
+        for (workspace, kind, resource), at in seen.items():
+            self._enqueue(at, ChangeNotice(workspace=workspace, kind=kind, resource=resource))
+
+    def _enqueue(self, at: float, notice: ChangeNotice) -> None:
+        for listener in list(self._queues):
+            if notice in listener.waiting:
+                continue
+            if listener.queue.full():
+                listener.lagged = True
+                continue
+            listener.waiting.add(notice)
+            listener.queue.put_nowait((at, notice))
 
     async def notices(self) -> AsyncGenerator[ChangeNotice]:
         """Every notice published after this listener started."""
         started = asyncio.get_running_loop().time()
-        queue: asyncio.Queue[tuple[float, ChangeNotice] | None] = asyncio.Queue()
-        self._queues.add(queue)
+        listener = _Listener(
+            asyncio.Queue(maxsize=LISTENER_LIMIT),
+            set(),
+        )
+        self._queues.add(listener)
         try:
             while True:
-                item = await queue.get()
+                if listener.queue.empty() and listener.lagged:
+                    listener.lagged = False
+                    yield ChangeNotice(workspace="*", kind="*", resource="*")
+                    continue
+                item = await listener.queue.get()
                 if item is None:
                     break
                 at, notice = item
+                listener.waiting.discard(notice)
                 if at >= started:
                     yield notice
         finally:
-            self._queues.discard(queue)
+            self._queues.discard(listener)
 
     @property
     def is_closed(self) -> bool:
@@ -404,11 +412,18 @@ class ChangeFeed:
         return self._closed
 
     def close(self) -> None:
-        """Stop timers and wake every listener (the manager is closing)."""
+        """Stop timers and tasks and wake every listener (the manager is closing)."""
         self._closed = True
-        for handle in self._timers.values():
-            handle.cancel()
-        self._timers.clear()
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
         self._pending.clear()
-        for queue in list(self._queues):
-            queue.put_nowait(None)
+        for listener in list(self._queues):
+            listener.waiting.clear()
+            if listener.queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    listener.queue.get_nowait()
+            listener.queue.put_nowait(None)

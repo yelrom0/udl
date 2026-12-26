@@ -51,17 +51,9 @@ const KINDS: readonly string[] = [
 	"orch_link",
 	"orch_action",
 	"orch_question",
-	"orch_message",
-	"orch_note",
 	"orch_agent",
-	"orch_agent_session",
 	"orch_state_change",
 	"orch_wait",
-	"orch_review",
-	"orch_gate_job",
-	"orch_host_issue",
-	"orch_model_outage",
-	"orch_usage_alert",
 ];
 
 const localListeners = new Set<() => void>();
@@ -70,8 +62,8 @@ const localStateListeners = new Set<() => void>();
 /** Lines a page's own successful action took away, before the next read confirms it. */
 const hidden = new Set<string>();
 
-function hiddenKey(workspace: string, kind: string, key: string): string {
-	return `${workspace}\u0000${kind}\u0000${key}`;
+function hiddenKey(workspace: string, kind: string, project: string, key: string): string {
+	return `${workspace}\u0000${kind}\u0000${project}\u0000${key}`;
 }
 
 function notifyHidden(): void {
@@ -82,17 +74,27 @@ function notifyHidden(): void {
 
 /** Take a line away at once (a question just answered, a to-do just finished); a refusal calls
  * `showWaiting` to put it back with its reason. */
-export function hideWaiting(kind: string, key: string, workspace = openWorkspace()): void {
+export function hideWaiting(
+	kind: string,
+	key: string,
+	project: string,
+	workspace = openWorkspace(),
+): void {
 	if (localStateListeners.size === 0) {
 		return;
 	}
-	hidden.add(hiddenKey(workspace, kind, key));
+	hidden.add(hiddenKey(workspace, kind, project, key));
 	notifyHidden();
 }
 
 /** Put back a line hidden optimistically: the operation was refused. */
-export function showWaiting(kind: string, key: string, workspace = openWorkspace()): void {
-	hidden.delete(hiddenKey(workspace, kind, key));
+export function showWaiting(
+	kind: string,
+	key: string,
+	project: string,
+	workspace = openWorkspace(),
+): void {
+	hidden.delete(hiddenKey(workspace, kind, project, key));
 	notifyHidden();
 }
 
@@ -277,6 +279,18 @@ export function useWaiting(ctx: UIContext): WaitingState {
 				}
 			}
 			const lines = sortWaiting([...kept.values()].flat());
+			const readNow = new Set(
+				results.filter((one) => one.lines !== null).map((one) => one.workspace),
+			);
+			const present = new Set(
+				lines.map((one) => hiddenKey(one.workspace, one.kind, one.project, one.key)),
+			);
+			for (const one of [...hidden]) {
+				const workspace = one.split("\u0000")[0] ?? "";
+				if (readNow.has(workspace) && !present.has(one)) {
+					hidden.delete(one);
+				}
+			}
 			setState({
 				lines,
 				failed: [...failed],
@@ -384,7 +398,7 @@ export function useWaiting(ctx: UIContext): WaitingState {
 	}, [ctx]);
 	void hiddenTick;
 	const lines = state.lines.filter(
-		(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.key)),
+		(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.project, one.key)),
 	);
 	return lines.length === state.lines.length ? state : { ...state, lines };
 }

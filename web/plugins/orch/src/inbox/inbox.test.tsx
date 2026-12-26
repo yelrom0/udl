@@ -404,9 +404,11 @@ describe("the inbox (29.3)", () => {
 				"Q-8 is closed: it was answered at 12:00",
 			);
 		});
-		expect((screen.getByRole("button", { name: "Keep it" }) as HTMLButtonElement).disabled).toBe(
-			false,
-		);
+		await waitFor(() => {
+			expect((screen.getByRole("button", { name: "Keep it" }) as HTMLButtonElement).disabled).toBe(
+				false,
+			);
+		});
 	});
 
 	it("opens the thread of a question that offers no options", async () => {
