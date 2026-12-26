@@ -1907,8 +1907,8 @@ describe("the account page", () => {
 		const remove = await screen.findByRole("button", { name: "Remove passkey Laptop" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
-		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
-		expect(screen.queryByText(/Add a password/)).toBeNull();
+		expect(screen.getByText(/Add another passkey or a password first/)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Add a password" })).toBeTruthy();
 		expect(screen.queryByText("Second factor")).toBeNull();
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
@@ -2432,6 +2432,188 @@ describe("the account page", () => {
 		expect(calls.find((call) => call.path === "/auth/account/totp/confirm")?.body).toEqual({
 			code: "123456",
 		});
+	});
+
+	it("adds a password to a passkey-only account after confirming it's you, showing recovery codes only after the code is right", async () => {
+		fakePasskeys();
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: false,
+			totp: { configured: false, confirmed: false },
+			recovery_codes_left: 0,
+		});
+		let confirmed = false;
+		let attempts = 0;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/password/setup") {
+				if (!confirmed) {
+					return answer(403, {
+						code: "confirmation_required",
+						message: "Confirm it's you before changing how you sign in",
+					});
+				}
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, {
+					password: false,
+					totp: false,
+					passkeys: [passkey],
+					passkey: { challenge: "c" },
+				});
+			}
+			if (call.path === "/auth/account/confirm") {
+				confirmed = true;
+				return answer(200, { confirmed: true });
+			}
+			if (call.path === "/auth/account/password/confirm") {
+				attempts += 1;
+				if (attempts === 1) {
+					return answer(401, { message: "That second-factor code is not valid" });
+				}
+				current = account({
+					passkeys: [passkey],
+					has_password: true,
+					totp: { configured: true, confirmed: true },
+					recovery_codes_left: 2,
+				});
+				return answer(200, { added: true, recovery_codes: ["CODE-1", "CODE-2"] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Add a password" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Use a passkey" }));
+		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect(screen.queryByText("CODE-1")).toBeNull();
+		expect(calls.find((call) => call.path === "/auth/account/password/setup")?.body).toEqual({});
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("Use at least 8 characters for the password.")).toBeTruthy();
+		expect(attempts).toBe(0);
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a good password" } });
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText(/That second-factor code is not valid/)).toBeTruthy();
+		expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect(screen.queryByText("CODE-1")).toBeNull();
+
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "654321" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("CODE-1")).toBeTruthy();
+		expect(screen.getByText("CODE-2")).toBeTruthy();
+		expect(await screen.findByText("Password added.")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Change password" })).toBeTruthy();
+		expect(screen.getByText("Authenticator app is set up.")).toBeTruthy();
+		expect(screen.getByText("Laptop")).toBeTruthy();
+		const confirms = calls.filter((call) => call.path === "/auth/account/password/confirm");
+		expect(confirms[0]?.body).toEqual({ password: "a good password", code: "123456" });
+		expect(confirms[1]?.body).toEqual({ password: "a good password", code: "654321" });
+	});
+
+	it("cancels adding a password, and says when the account already has one", async () => {
+		fakePasskeys();
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		const current = account({
+			passkeys: [passkey],
+			has_password: false,
+			totp: { configured: false, confirmed: false },
+			recovery_codes_left: 0,
+		});
+		let confirmed = false;
+		let refuse = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/password/setup") {
+				if (refuse) {
+					return answer(403, {
+						message: "This account already has a password",
+						hint: "Change it on the Account page instead.",
+					});
+				}
+				if (!confirmed) {
+					return answer(403, {
+						code: "confirmation_required",
+						message: "Confirm it's you before changing how you sign in",
+					});
+				}
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, {
+					password: false,
+					totp: false,
+					passkeys: [passkey],
+					passkey: { challenge: "c" },
+				});
+			}
+			if (call.path === "/auth/account/confirm") {
+				confirmed = true;
+				return answer(200, { confirmed: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Add a password" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(/Confirm it's you before/)).toBeNull();
+		expect(screen.queryByText(/Use at least 8 characters/)).toBeNull();
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Add a password" }));
+		const again = await screen.findByRole("dialog");
+		fireEvent.click(within(again).getByRole("button", { name: "Use a passkey" }));
+		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
+		expect(screen.getByRole("button", { name: "Add a password" })).toBeTruthy();
+
+		refuse = true;
+		fireEvent.click(screen.getByRole("button", { name: "Add a password" }));
+		expect(await screen.findByText(/This account already has a password/)).toBeTruthy();
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
 	});
 
 	it("replaces a confirmed second factor after confirmation", async () => {

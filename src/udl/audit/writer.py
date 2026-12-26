@@ -732,6 +732,65 @@ async def audit_mcp_connected(
             state.pending.append(entry)
 
 
+async def audit_password_added(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    who: Principal | None,
+    choices: AuditChoices | None = None,
+) -> None:
+    """Record that a signed-in person added a password to their account (a change): who did
+    it and when, and nothing of the password, the code, the secret or the recovery codes."""
+    if choices is None:
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled:
+            return
+    if not choices.changes:
+        return
+    via = _audit_via(who, current_caller.get())
+    at = clock.now()
+    retention = audit.retention
+    text = _text_reader([], True)
+    entry = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=clean_text(_principal_label(who)),
+        on_behalf_of=[clean_text(one) for one in _on_behalf_of(who)],
+        via=via,
+        credential=(
+            text(who.credential)
+            if who is not None and who.credential and choices.credential
+            else None
+        ),
+        origin=_origin(who, text, choices=choices),
+        action="account.password_added",
+        request={},
+        target=AuditTarget(kind="user", key=who.name) if who is not None else None,
+        outcome=AuditOutcome.OK,
+        by=decided_by(who, via),
+        left_out=choices.left_out_details(),
+        keep_until=None if retention is None else at + retention,
+    )
+    for attempt in range(2):
+        try:
+            await _append_shielded(db, log_name, entry)
+            return
+        except Exception as audit_error:  # noqa: BLE001 - the password is already added
+            if attempt == 0:
+                continue
+            log.error(
+                "Could not write the audit entry for account.password_added by %s at %s: %s",
+                entry.actor,
+                entry.at.isoformat(),
+                audit_error,
+            )
+            state.blocked = str(audit_error)
+            state.pending.append(entry)
+
+
 def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:
     at = clock.now()
     retention = audit.retention

@@ -20,12 +20,13 @@ from uuid import UUID, uuid4
 
 # Package Imports
 from fastapi import FastAPI
-from pydantic import AwareDatetime, BaseModel, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 # Local Imports
+from udl.audit.writer import audit_password_added
 from udl.auth.passkeys import Passkeys
 from udl.auth.passwords import PasswordCheck, hash_password, verify_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
@@ -117,6 +118,10 @@ lasts."""
 TOTP_REPLACEMENT_LIFETIME: Final = timedelta(minutes=15)
 """How long a pending replacement second factor lasts before it is discarded."""
 
+PASSWORD_ADDITION_LIFETIME: Final = timedelta(minutes=15)
+"""How long a pending password addition to a passkey-only account lasts; nothing is stored
+until its first TOTP code is right."""
+
 
 @dataclass
 class _PasswordInvitePending:
@@ -166,6 +171,18 @@ class _TotpReplacement:
     """A new second factor waiting for its first good code; the old one keeps working."""
 
     ref: SecretRef
+    recovery_hashes: list[str]
+    expires_at: datetime
+
+
+@dataclass
+class _PasswordAdditionPending:
+    """A password and authenticator app being added to an account that has only a passkey,
+    waiting for the first TOTP code. Held in memory only: nothing is stored until then."""
+
+    secret: str = field(repr=False)
+    ref: SecretRef
+    recovery_codes: list[str] = field(repr=False)
     recovery_hashes: list[str]
     expires_at: datetime
 
@@ -225,6 +242,13 @@ class PasswordChangeBody(BaseModel):
     """Changing a signed-in person's password."""
 
     new_password: str = Field(min_length=8, max_length=1024)
+
+
+class AddPasswordBody(BaseModel):
+    """Adding a password and an authenticator app to a passkey-only account."""
+
+    password: str = Field(min_length=8, max_length=1024)
+    code: str = Field(min_length=1, max_length=64)
 
 
 class PasskeyNameBody(BaseModel):
@@ -334,6 +358,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
     password_resets: dict[UUID, _PasswordResetPending] = {}
     passkey_resets: dict[UUID, _PasskeyResetPending] = {}
     totp_replacements: dict[UUID, _TotpReplacement] = {}
+    password_additions: dict[UUID, _PasswordAdditionPending] = {}
     argon2_slots = asyncio.Semaphore(4)
 
     async def hash_password_off_loop(password: str) -> str:
@@ -482,6 +507,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if pending.expires_at <= now:
                 del totp_replacements[user_id]
                 await delete_secret(pending.ref)
+
+    def prune_password_additions() -> None:
+        now = clock.now()
+        for user_id, pending in list(password_additions.items()):
+            if pending.expires_at <= now:
+                del password_additions[user_id]
 
     async def check_invite_available(invite: Invite, handle: str) -> None:
         if handle.casefold() == "owner":
@@ -1219,6 +1250,112 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         ended = await person_sessions().sign_out_others(user.id, keep=session.id)
         return answer(request, {"changed": True, "ended_sessions": ended})
 
+    async def password_setup(request: Request) -> Response:
+        """Start adding a password and authenticator app to an account that has only a
+        passkey: a fresh TOTP secret, held in memory until the first code is right."""
+        user, _session = await confirmed_person(request)
+        if await password_credential(user) is not None:
+            raise NotAllowed(
+                "This account already has a password",
+                hint="Change it on the Account page instead.",
+            )
+        prune_password_additions()
+        secret, ref = make_totp_secret(user.id)
+        codes = generate_recovery_codes()
+        recovery_hashes = [hash_recovery_code(code) for code in codes]
+        password_additions[user.id] = _PasswordAdditionPending(
+            secret=secret,
+            ref=ref,
+            recovery_codes=codes,
+            recovery_hashes=recovery_hashes,
+            expires_at=clock.now() + PASSWORD_ADDITION_LIFETIME,
+        )
+        return answer(request, {"secret": secret})
+
+    async def password_confirm(request: Request) -> Response:
+        """Add the password and confirmed authenticator app once the first code is right.
+        Nothing is stored before then; the passkeys and sessions already there stay."""
+        user, _session = await confirmed_person(request)
+        try:
+            body = AddPasswordBody.model_validate_json(await request.body())
+        except ValidationError as error:
+            short = any(
+                one["loc"] == ("password",) and one["type"] == "string_too_short"
+                for one in error.errors()
+            )
+            if short:
+                return _bad_body("A password needs at least 8 characters")
+            return _bad_body('Adding a password is {"password", "code"}')
+        except ValueError:
+            return _bad_body('Adding a password is {"password", "code"}')
+        if await password_credential(user) is not None:
+            raise NotAllowed(
+                "This account already has a password",
+                hint="Change it on the Account page instead.",
+            )
+        client = client_of(request)
+        async with lockout.attempt(user.handle, client) as attempt:
+            prune_password_additions()
+            pending = password_additions.get(user.id)
+            if pending is None:
+                raise DoesNotExist(
+                    "Adding a password has expired",
+                    hint="Start again from the Account page.",
+                )
+            step = verify_totp(pending.secret, body.code, at=clock.now())
+            if step is None:
+                attempt.failed()
+                raise Unauthorized(
+                    "That second-factor code is not valid",
+                    hint="Check the code and your device's clock, then try again.",
+                )
+            password = PasswordCredential(
+                user=user.handle,
+                user_id=user.id,
+                hash=await hash_password_off_loop(body.password),
+            )
+            existing_totp = await totp_credential(user)
+            totp = TotpCredential(
+                user=user.handle,
+                user_id=user.id,
+                secret=pending.ref,
+                confirmed=True,
+                last_step=step,
+                recovery_hashes=pending.recovery_hashes,
+            )
+            if existing_totp is not None:
+                totp = existing_totp.model_copy(
+                    update={
+                        "secret": pending.ref,
+                        "confirmed": True,
+                        "last_step": step,
+                        "recovery_hashes": pending.recovery_hashes,
+                    }
+                )
+            await app.state.service.secrets.set(pending.ref, SecretStr(pending.secret))
+            try:
+                await hub.upsert_records([password, totp])
+            except Exception:
+                current = None
+                with contextlib.suppress(Exception):
+                    current = await password_credential(user)
+                if current is None:
+                    await delete_secret(pending.ref)
+                raise
+            password_additions.pop(user.id, None)
+            attempt.succeeded()
+            if existing_totp is not None and existing_totp.secret != pending.ref:
+                await delete_secret(existing_totp.secret)
+            await audit_password_added(
+                state=services.audit_state,
+                db=hub,
+                log_name="hub",
+                audit=settings.audit,
+                clock=clock,
+                who=current_principal.get(),
+            )
+            return answer(request, {"added": True, "recovery_codes": pending.recovery_codes})
+
     async def totp_setup(request: Request) -> Response:
         user, _session = await confirmed_person(request)
         if await password_credential(user) is None:
@@ -1466,6 +1603,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         Route("/auth/account/confirm/options", no_tokens(confirm_options), methods=["POST"]),
         Route("/auth/account/confirm", no_tokens(confirm), methods=["POST"]),
         Route("/auth/account/password", no_tokens(change_password), methods=["POST"]),
+        Route("/auth/account/password/setup", no_tokens(password_setup), methods=["POST"]),
+        Route("/auth/account/password/confirm", no_tokens(password_confirm), methods=["POST"]),
         Route("/auth/account/totp/setup", no_tokens(totp_setup), methods=["POST"]),
         Route("/auth/account/totp/confirm", no_tokens(totp_confirm), methods=["POST"]),
         Route("/auth/account/sessions", no_tokens(list_sessions), methods=["GET"]),

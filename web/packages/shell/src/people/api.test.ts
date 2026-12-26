@@ -326,6 +326,14 @@ describe("reading what udl answers", () => {
 		serve(200, { secret: "s", recovery_codes: [1] });
 		await expect(api.startTotpSetup()).rejects.toThrow("unexpected answer (recovery codes)");
 
+		serve(200, { secret: 1 });
+		await expect(api.startAddPassword()).rejects.toThrow("unexpected answer (secret)");
+
+		serve(200, { recovery_codes: [1] });
+		await expect(api.confirmAddPassword("longenough", "123456")).rejects.toThrow(
+			"unexpected answer (recovery codes)",
+		);
+
 		serve(200, { ended_sessions: 2 });
 		expect(await api.endOtherSessions()).toBe(2);
 

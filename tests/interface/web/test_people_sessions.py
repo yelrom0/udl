@@ -61,6 +61,7 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.people.sessions import hash_session_token
+from udl.people.tokens import AccessTokens
 from udl.plugins.secrets.base import SecretRef
 
 KEY = "s3cret"
@@ -2085,6 +2086,8 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
     async with hub_client(tmp_path) as (_client, _hub, _harness, _clock, app):
         guarded = {
             "/auth/account/password",
+            "/auth/account/password/setup",
+            "/auth/account/password/confirm",
             "/auth/account/totp/setup",
             "/auth/account/totp/confirm",
             "/auth/account/tokens",
@@ -2282,6 +2285,8 @@ async def test_a_confirmation_that_cannot_be_stored_is_refused(
 async def test_every_guarded_route_checks_confirmation_before_the_body(tmp_path: Path) -> None:
     guarded = [
         ("POST", "/auth/account/password"),
+        ("POST", "/auth/account/password/setup"),
+        ("POST", "/auth/account/password/confirm"),
         ("POST", "/auth/account/totp/setup"),
         ("POST", "/auth/account/totp/confirm"),
         ("POST", "/auth/account/tokens"),
@@ -2592,3 +2597,348 @@ async def test_a_personal_token_cannot_set_up_a_security_key(tmp_path: Path) -> 
             headers={"Authorization": f"Bearer {token}"},
         )
         assert refused.status_code in {401, 403}, refused.text
+
+
+async def passkey_person(
+    client: httpx.AsyncClient,
+    hub: DBManager,
+    auth: SoftAuthenticator,
+    *,
+    handle: str = "bob",
+) -> tuple[User, str]:
+    """A person with only a passkey, signed in: their record and session cookie."""
+    user = await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+            hub_admin=False,
+        )
+    )
+    await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.MEMBER))
+    options = await client.post(
+        "/auth/passkeys/register/options", json={"user": handle}, headers=HEADERS
+    )
+    assert options.status_code == 200, options.text
+    verified = await client.post(
+        "/auth/passkeys/register/verify",
+        json={"user": handle, "credential": auth.register(options.json()), "name": "Laptop"},
+        headers=HEADERS,
+    )
+    assert verified.status_code == 200, verified.text
+    signed_in = await passkey_sign_in(client, auth, handle)
+    cookie = session_cookie(signed_in)
+    client.cookies.clear()
+    return user, cookie
+
+
+async def passkey_sign_in(
+    client: httpx.AsyncClient, auth: SoftAuthenticator, handle: str
+) -> httpx.Response:
+    options = await client.post("/auth/passkeys/sign-in/options", json={"user": handle})
+    assert options.status_code == 200, options.text
+    return await client.post(
+        "/auth/passkeys/sign-in/verify",
+        json={"credential": auth.authenticate(options.json())},
+    )
+
+
+async def test_a_passkey_only_person_adds_a_password_and_authenticator_in_one_go(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        second = await passkey_sign_in(client, auth, "bob")
+        assert second.status_code == 200, second.text
+        second_cookie = session_cookie(second)
+        client.cookies.clear()
+        before = await client.get("/auth/account", headers=write_headers(cookie))
+        assert before.status_code == 200, before.text
+        assert before.json()["has_password"] is False
+        assert before.json()["totp"] == {"configured": False, "confirmed": False}
+        assert len(before.json()["passkeys"]) == 1
+        assert len(before.json()["sessions"]) == 2
+
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        assert secret != ""
+        assert "recovery_codes" not in started.json()
+        # Nothing is stored before the first code is right.
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+        new_password = "a brand new password"  # noqa: S105
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": new_password, "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        body = confirmed.json()
+        assert body["added"] is True
+        codes = body["recovery_codes"]
+        assert len(codes) == 10
+        after = await client.get("/auth/account", headers=write_headers(cookie))
+        assert after.status_code == 200, after.text
+        account = after.json()
+        assert account["has_password"] is True
+        assert account["totp"] == {"configured": True, "confirmed": True}
+        assert account["recovery_codes_left"] == 10
+        assert len(account["passkeys"]) == 1
+        assert len(account["sessions"]) == 2
+        # The other session that was there stays signed in.
+        still = await client.get("/auth/account", headers=write_headers(second_cookie))
+        assert still.status_code == 200, still.text
+        [credential] = await hub.list_records(
+            PasswordCredential, RecordQuery(where={"user_id": bob.id})
+        )
+        assert credential.hash != new_password
+        assert credential.hash.startswith("$argon2")
+
+        # Sign in with the new password and a code from the authenticator app.
+        await clock.advance(timedelta(seconds=30))
+        signed_in = await client.post(
+            "/auth/sign-in",
+            json={"user": "bob", "password": new_password, "code": totp(secret, at=clock.now())},
+        )
+        assert signed_in.status_code == 200, signed_in.text
+        # And with one of the recovery codes.
+        await clock.advance(timedelta(seconds=30))
+        recovered = await client.post(
+            "/auth/sign-in",
+            json={"user": "bob", "password": new_password, "code": codes[0]},
+        )
+        assert recovered.status_code == 200, recovered.text
+
+
+async def test_adding_a_password_stores_nothing_until_the_code_is_right(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        wrong = "000000" if code != "000000" else "111111"
+        refused = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": wrong},
+            headers=write_headers(cookie),
+        )
+        assert refused.status_code == 401, refused.text
+        assert "not valid" in refused.text
+        weak = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "short", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert weak.status_code == 400, weak.text
+        assert "at least 8 characters" in weak.text
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+        account = await client.get("/auth/account", headers=write_headers(cookie))
+        assert account.status_code == 200, account.text
+        assert account.json()["has_password"] is False
+        assert account.json()["totp"] == {"configured": False, "confirmed": False}
+        # A wrong code does not use up the right one: the same code still confirms.
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+
+
+async def test_an_expired_password_setup_stores_nothing_and_a_new_one_replaces_it(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        first = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert first.status_code == 200, first.text
+        await clock.advance(timedelta(seconds=30))
+        first_code = totp(first.json()["secret"], at=clock.now())
+        second = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert second.status_code == 200, second.text
+        second_secret = second.json()["secret"]
+        assert second_secret != first.json()["secret"]
+        # The earlier setup's secret no longer works.
+        stale = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": first_code},
+            headers=write_headers(cookie),
+        )
+        assert stale.status_code == 401, stale.text
+        # A setup left longer than its lifetime expires and stores nothing (confirming it's
+        # you again with the passkey, since a confirmation also lasts only ten minutes).
+        await clock.advance(timedelta(minutes=16))
+        confirm_options = await client.post(
+            "/auth/account/confirm/options", json={}, headers=write_headers(cookie)
+        )
+        assert confirm_options.status_code == 200, confirm_options.text
+        confirmed_again = await client.post(
+            "/auth/account/confirm",
+            json={"credential": auth.authenticate(confirm_options.json()["passkey"])},
+            headers=write_headers(cookie),
+        )
+        assert confirmed_again.status_code == 200, confirmed_again.text
+        expired = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(second_secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert expired.status_code == 404, expired.text
+        assert "expired" in expired.text.lower()
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_adding_a_password_is_refused_when_the_account_has_one(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        cookie = session_cookie(await sign_in(client, clock))
+        client.cookies.clear()
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 403, started.text
+        assert "already has a password" in started.text
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "another password", "code": "123456"},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 403, confirmed.text
+        assert "already has a password" in confirmed.text
+        # The old password still works.
+        await clock.advance(timedelta(seconds=30))
+        old = await sign_in(client, clock)
+        assert old.status_code == 200, old.text
+
+
+async def test_adding_a_password_is_refused_for_tokens_agents_and_the_api_key(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        personal = (
+            await AccessTokens(hub, clock=clock).issue(
+                "bob", "laptop", scopes=["admin"], workspaces=None
+            )
+        ).token
+        agent = "udl_agent_not-a-real-token"
+        for path in ("/auth/account/password/setup", "/auth/account/password/confirm"):
+            body: dict[str, object] = (
+                {}
+                if path.endswith("/setup")
+                else {"password": "a brand new password", "code": "123456"}
+            )
+            for token in (personal, agent):
+                with_cookie = await client.post(
+                    path,
+                    json=body,
+                    headers={**write_headers(cookie), "Authorization": f"Bearer {token}"},
+                )
+                assert with_cookie.status_code == 403, (path, token, with_cookie.text)
+                assert "token" in with_cookie.text.lower()
+                bare = await client.post(
+                    path,
+                    json=body,
+                    headers={"Authorization": f"Bearer {token}", "Origin": ORIGIN},
+                )
+                assert bare.status_code == 403, (path, token, bare.text)
+            by_key = await client.post(path, json=body, headers={**HEADERS, "Origin": ORIGIN})
+            assert by_key.status_code == 401, (path, by_key.text)
+            anonymous = await client.post(path, json=body, headers={"Origin": ORIGIN})
+            assert anonymous.status_code == 401, (path, anonymous.text)
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_the_audit_log_says_a_password_was_added_and_nothing_of_it(tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        password = "the password to keep out of the audit log"  # noqa: S105
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": password, "code": code},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        codes = confirmed.json()["recovery_codes"]
+        entries = await AuditLog(hub, "hub").entries()
+    added = [one for one in entries if one.action == "account.password_added"]
+    assert len(added) == 1
+    entry = added[0]
+    assert entry.actor == "user:bob"
+    assert entry.target is not None
+    assert entry.target.kind == "user"
+    assert entry.target.key == "bob"
+    assert entry.request == {}
+    text = entry.model_dump_json()
+    for value in (password, secret, code, *codes):
+        assert value not in text
+
+
+async def test_the_audit_log_leaves_out_adding_a_password_when_changes_are_off(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        choices = await client.post("/hub/audit/choices", json={"changes": False}, headers=HEADERS)
+        assert choices.status_code == 200, choices.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        entries = await AuditLog(hub, "hub").entries()
+    assert not [one for one in entries if one.action == "account.password_added"]

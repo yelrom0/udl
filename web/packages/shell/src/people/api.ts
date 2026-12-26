@@ -665,6 +665,31 @@ export async function confirmTotp(code: string): Promise<void> {
 	await request("/auth/account/totp/confirm", { method: "POST", body: { code } });
 }
 
+export async function startAddPassword(): Promise<{ secret: string }> {
+	const body = object(
+		await request("/auth/account/password/setup", {
+			method: "POST",
+			body: {},
+		}),
+		"password setup",
+	);
+	return { secret: text(body.secret, "secret") };
+}
+
+export async function confirmAddPassword(
+	password: string,
+	code: string,
+): Promise<readonly string[]> {
+	const body = object(
+		await request("/auth/account/password/confirm", {
+			method: "POST",
+			body: { password, code },
+		}),
+		"password confirmation",
+	);
+	return strings(body.recovery_codes, "recovery codes");
+}
+
 export async function endOtherSessions(): Promise<number> {
 	const body = object(
 		await request("/auth/account/sessions/sign-out-others", { method: "POST", body: {} }),

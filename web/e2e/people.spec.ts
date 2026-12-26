@@ -57,6 +57,43 @@ async function readRecoveryCodes(page: Page): Promise<string[]> {
 	return codes;
 }
 
+/** Make a passkey-only account through an invitation, landing signed in on Account. */
+async function acceptPasskeyInvite(
+	page: Page,
+	handle: string,
+	name = "Passkey User",
+	options: { freshAuthenticator?: boolean } = {},
+): Promise<void> {
+	const { url } = hub();
+	const { token } = await makeInvite(`${handle}@example.com`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	// (Chrome allows one internal virtual authenticator per browser; it keeps every passkey.)
+	if (options.freshAuthenticator !== false) {
+		await addVirtualAuthenticator(page);
+	}
+	await page.getByLabel("Handle").fill(handle);
+	await page.getByLabel("Name").fill(name);
+	await page.getByRole("button", { name: "Use a passkey (recommended)" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByText(`@${handle}`)).toBeVisible();
+}
+
+/** Click "Add a password" and confirm it's you with the passkey, returning the new secret. */
+async function startAddingPassword(page: Page): Promise<string> {
+	// (An old sign-in is asked to confirm it's you; a fresh one is already confirmed.)
+	await unconfirmSessions();
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByRole("button", { name: "Add a password" }).click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("Confirm it's you");
+	await dialog.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(passwordCard.getByRole("img", { name: /QR code for/ })).toBeVisible();
+	const secret = ((await passwordCard.locator("code").first().textContent()) ?? "").trim();
+	expect(secret).not.toBe("");
+	return secret;
+}
+
 function dayAfter(days: number): string {
 	const date = new Date();
 	date.setDate(date.getDate() + days);
@@ -407,7 +444,7 @@ test("a passkey account protects its only way in, adds another passkey and remov
 
 	const passkeys = section(page, "Passkeys");
 	await expect(passkeys.getByText(/only way in/)).toBeVisible();
-	await expect(passkeys.getByText(/Add another passkey first/)).toBeVisible();
+	await expect(passkeys.getByText(/Add another passkey or a password first/)).toBeVisible();
 	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toBeDisabled();
 	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
 	await expect(section(page, "Second factor")).toHaveCount(0);
@@ -851,6 +888,151 @@ test("the hub's API key has no account page", async ({ page }) => {
 	await gotoWorkspace(page, `${url}/ui/account`);
 	await expect(page.getByText(/signed in with this hub's API key/)).toBeVisible();
 	await expect(page.getByRole("link", { name: "Account", exact: true })).toHaveCount(0);
+});
+
+test("a passkey-only person adds a password at 1280 and 360 and signs in with it", async ({
+	page,
+}) => {
+	const leave = async () => {
+		if (!(await page.getByRole("button", { name: "Sign out" }).isVisible())) {
+			await page.getByRole("button", { name: "Menu" }).click();
+		}
+		await signOut(page);
+	};
+	for (const width of [1280, 360]) {
+		await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+		const handle = unique(`add${width}`);
+		await acceptPasskeyInvite(page, handle, `Add ${width}`, {
+			freshAuthenticator: width === 1280,
+		});
+		const password = "correct horse battery";
+		const passwordCard = section(page, "Password");
+		await expect(passwordCard.getByText("This account has no password.")).toBeVisible();
+		await expect(passwordCard.getByRole("button", { name: "Add a password" })).toBeVisible();
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+		).toBe(true);
+
+		const secret = await startAddingPassword(page);
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+		).toBe(true);
+		await passwordCard.getByLabel("Password", { exact: true }).fill(password);
+		await passwordCard.getByLabel("Code from your authenticator app").fill(totp(secret));
+		await passwordCard.getByRole("button", { name: "Add password" }).click();
+
+		const list = page.getByRole("list", { name: "Recovery codes" });
+		await expect(list).toBeVisible();
+		const codes = await list.getByRole("listitem").allTextContents();
+		expect(codes.length).toBeGreaterThan(0);
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+		).toBe(true);
+		await expect(page.getByText("Password added.")).toBeVisible();
+		await page.getByRole("button", { name: "I've saved my recovery codes" }).click();
+		await expect(
+			section(page, "Password").getByRole("button", { name: "Change password" }),
+		).toBeVisible();
+		await expect(
+			section(page, "Second factor").getByText("Authenticator app is set up."),
+		).toBeVisible();
+		await expect(section(page, "Passkeys").getByText("Passkey", { exact: true })).toBeVisible();
+
+		// Sign out and back in with the password that was just added.
+		await leave();
+		await page.getByLabel("Handle or email").fill(handle);
+		await page.getByLabel("Password").fill(password);
+		await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
+		await page.getByRole("button", { name: "Sign in", exact: true }).click();
+		await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+		const { url } = hub();
+		await gotoWorkspace(page, `${url}/ui/account`);
+		await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+		await expect(section(page, "Passkeys").getByText("Passkey", { exact: true })).toBeVisible();
+		await expect(
+			section(page, "Second factor").getByText("Authenticator app is set up."),
+		).toBeVisible();
+		await leave();
+	}
+});
+
+test("adding a password: a wrong code is refused and stores nothing", async ({ page }) => {
+	const handle = unique("wrongcode");
+	await acceptPasskeyInvite(page, handle, "Wrong Code");
+	const secret = await startAddingPassword(page);
+	const code = totp(secret);
+	const wrong = code === "000000" ? "111111" : "000000";
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByLabel("Password", { exact: true }).fill("correct horse battery");
+	await passwordCard.getByLabel("Code from your authenticator app").fill(wrong);
+	await passwordCard.getByRole("button", { name: "Add password" }).click();
+	await expect(page.getByRole("alert").filter({ hasText: /not valid/ })).toBeVisible();
+	await expect(page.getByRole("list", { name: "Recovery codes" })).toHaveCount(0);
+
+	await page.reload();
+	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
+	await expect(
+		section(page, "Password").getByRole("button", { name: "Add a password" }),
+	).toBeVisible();
+	await expect(section(page, "Second factor")).toHaveCount(0);
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(handle);
+	await page.getByLabel("Password").fill("correct horse battery");
+	await page.getByLabel("Code or recovery code").fill(totp(secret));
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("alert")).toContainText("not right");
+});
+
+test("adding a password: a weak password is refused before anything is stored", async ({
+	page,
+}) => {
+	const handle = unique("weakpw");
+	await acceptPasskeyInvite(page, handle, "Weak Password");
+	const secret = await startAddingPassword(page);
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByLabel("Password", { exact: true }).fill("short");
+	await passwordCard.getByLabel("Code from your authenticator app").fill(totp(secret));
+	await passwordCard.getByRole("button", { name: "Add password" }).click();
+	await expect(page.getByText("Use at least 8 characters for the password.")).toBeVisible();
+	await expect(page.getByRole("list", { name: "Recovery codes" })).toHaveCount(0);
+
+	await page.reload();
+	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
+	await expect(section(page, "Second factor")).toHaveCount(0);
+});
+
+test("adding a password: stopping halfway stores nothing and the passkey still works", async ({
+	page,
+}) => {
+	const handle = unique("halfway");
+	await acceptPasskeyInvite(page, handle, "Halfway");
+	const secret = await startAddingPassword(page);
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByLabel("Password", { exact: true }).fill("correct horse battery");
+	await passwordCard.getByLabel("Code from your authenticator app").fill(totp(secret));
+	await passwordCard.getByRole("button", { name: "Cancel" }).click();
+	await expect(passwordCard.getByRole("button", { name: "Add a password" })).toBeVisible();
+	await expect(passwordCard.getByRole("img", { name: /QR code for/ })).toHaveCount(0);
+
+	await page.reload();
+	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
+	await expect(section(page, "Second factor")).toHaveCount(0);
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(handle);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+});
+
+test("an account that already has a password is not offered Add a password", async ({ page }) => {
+	const handle = unique("haspw");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Has Password" });
+	const passwordCard = section(page, "Password");
+	await expect(passwordCard.getByRole("button", { name: "Change password" })).toBeVisible();
+	await expect(passwordCard.getByRole("button", { name: "Add a password" })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Add a password" })).toHaveCount(0);
+	await expect(
+		section(page, "Second factor").getByText("Authenticator app is set up."),
+	).toBeVisible();
 });
 
 test("the login and account pages fit a phone", async ({ page }) => {

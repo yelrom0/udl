@@ -406,6 +406,8 @@ async def test_every_plain_route_without_a_token_declaration_is_named(tmp_path: 
             "POST /auth/account/confirm",
             "POST /auth/account/confirm/options",
             "POST /auth/account/password",
+            "POST /auth/account/password/confirm",
+            "POST /auth/account/password/setup",
             "POST /auth/account/sessions/sign-out-others",
             "POST /auth/account/tokens",
             "POST /auth/account/totp/confirm",
