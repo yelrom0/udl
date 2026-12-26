@@ -1446,6 +1446,22 @@ class LinkRecords:
         )
         return sorted(found, key=lambda link: link.url)
 
+    async def pull_of(self, project: str, key: str) -> Link | None:
+        """The pull of task `key` that counts: an open one before a merged one before a closed
+        one, and of those the newest by `created_at`, then by id; None when it has no pull."""
+        found = [
+            one
+            for one in await self.for_owner(project, OwnerKind.TASK, key)
+            if one.link_kind == "pull"
+        ]
+        if not found:
+            return None
+        rank = {"open": 0, "merged": 1, "closed": 2}
+        return max(
+            found,
+            key=lambda one: (-rank.get(one.state.state, 3), one.created_at, str(one.id)),
+        )
+
     async def save(self, link: Link) -> Link:
         """Store `link` as it is (what a refresh does)."""
         return await self._records.save(link)
@@ -1777,7 +1793,9 @@ class TaskRecords:
         return result
 
     async def block_stacked_above(self, below: Task, reason: str) -> list[Task]:
-        """Move the tasks stacked on `below` to `blocked` with `reason`; answer them."""
+        """Move the tasks stacked on `below`, and every task stacked on those, to `blocked`
+        with `reason`; answer them. (No batch path cancels a task — they only set ready, done,
+        in progress, blocked, queued or open — and a push checks the chain again.)"""
         blocked: list[Task] = []
         for one in await self.tasks(below.project):
             if one.stacked_on != below.key or one.state in (
@@ -1789,16 +1807,16 @@ class TaskRecords:
             ):
                 continue
             try:
-                blocked.append(
-                    await self.move(
-                        one,
-                        BLOCKED,
-                        by=Principal(kind="system", name="udl"),
-                        note=reason,
-                    )
+                moved = await self.move(
+                    one,
+                    BLOCKED,
+                    by=Principal(kind="system", name="udl"),
+                    note=reason,
                 )
             except NotAllowed:
                 continue
+            blocked.append(moved)
+            blocked.extend(await self.block_stacked_above(moved, reason))
         return blocked
 
     async def save_moved(self, task: Task, moved: Task, *, by: Principal) -> list[Task]:
