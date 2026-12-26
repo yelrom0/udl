@@ -184,8 +184,6 @@ async def test_a_mention_s_token_is_refused_when_the_person_loses_the_project(
     async with hub_service(tmp_path) as (service, hub):
         membership = await seed_person_and_tasks(hub, service)
         records = AppRecords(service.db)
-        owner = await reading.principal_for(service, records, "user:alice")
-        assert owner is not None
         run = await MentionRunRecords(records).add(
             MentionRun(
                 project="udl",
@@ -196,7 +194,6 @@ async def test_a_mention_s_token_is_refused_when_the_person_loses_the_project(
                 model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
                 name="Opus",
                 asked_by="user:alice",
-                asker=owner,
                 state=MentionState.ANSWERING,
                 workspace="default",
             )
@@ -218,8 +215,6 @@ async def test_a_mention_s_tools_hide_a_task_the_person_may_not_read(tmp_path: P
         app = await service.apps.get("orch")
         assert isinstance(app, Orch)
         records = AppRecords(service.db)
-        owner = await reading.principal_for(service, records, "user:alice")
-        assert owner is not None
         run = MentionRun(
             project="udl",
             note=uuid4(),
@@ -229,7 +224,6 @@ async def test_a_mention_s_tools_hide_a_task_the_person_may_not_read(tmp_path: P
             model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
             name="Opus",
             asked_by="user:alice",
-            asker=owner,
             state=MentionState.ANSWERING,
             workspace="default",
         )
