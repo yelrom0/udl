@@ -1,9 +1,9 @@
 import type { JsonValue } from "@udl/ui-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { fakeCtx, settle } from "../testing/fake";
 import type { Loaded } from "./inbox";
-import { clearKept, keptCount, keptKeys, openKept, setKeptWorkspace } from "./kept";
+import { clearKept, keptCount, keptKeys, openKept, setKeptWorkspace, warmKept } from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
 function counter(
@@ -162,6 +162,70 @@ describe("stores kept while the tab is open", () => {
 		await settle();
 		inA.stop();
 		setKeptWorkspace("b");
+		expect(keptCount()).toBe(0);
+	});
+
+	it("warms a page once, and the page takes over the very store the hover opened", async () => {
+		const fake = fakeCtx(() => 1);
+		const stops: (() => void)[] = [];
+		const make = vi.fn((start?: { n: number }) => {
+			const inner = counter(fake, 0, start);
+			stops.push(inner.stop);
+			return inner;
+		});
+		warmKept(fake.ctx, "board", { n: 0 }, make, 10_000);
+		warmKept(fake.ctx, "board", { n: 0 }, make, 10_000);
+		expect(make).toHaveBeenCalledTimes(1);
+		await settle();
+		const opened = openKept(fake.ctx, "board", { n: 0 }, make);
+		expect(make).toHaveBeenCalledTimes(1);
+		expect(opened.store.getState().n).toBe(1);
+		opened.stop();
+		expect(stops).toHaveLength(1);
+	});
+
+	it("stops a warm store after its hold and keeps what it had for the next open", async () => {
+		const fake = fakeCtx(() => 1);
+		let stopped = false;
+		const make = vi.fn((start?: { n: number }) => {
+			const inner = counter(fake, 0, start);
+			return {
+				...inner,
+				stop: () => {
+					stopped = true;
+					inner.stop();
+				},
+			};
+		});
+		warmKept(fake.ctx, "board", { n: 0 }, make, 20);
+		await settle();
+		expect(stopped).toBe(false);
+		await new Promise((done) => setTimeout(done, 40));
+		expect(stopped).toBe(true);
+		expect(keptCount()).toBe(1);
+		const opened = openKept(fake.ctx, "board", { n: 0 }, make);
+		expect(make).toHaveBeenCalledTimes(2);
+		expect(opened.store.getState().n).toBe(1);
+		opened.stop();
+	});
+
+	it("clearing while warm stops it and leaves nothing kept", async () => {
+		const fake = fakeCtx(() => 1);
+		let stopped = false;
+		const make = vi.fn((start?: { n: number }) => {
+			const inner = counter(fake, 0, start);
+			return {
+				...inner,
+				stop: () => {
+					stopped = true;
+					inner.stop();
+				},
+			};
+		});
+		warmKept(fake.ctx, "board", { n: 0 }, make, 10_000);
+		await settle();
+		clearKept();
+		expect(stopped).toBe(true);
 		expect(keptCount()).toBe(0);
 	});
 });

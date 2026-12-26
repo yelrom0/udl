@@ -14,7 +14,7 @@ import {
 } from "./stores/chat";
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
-import { openKept, peekKept, setKeptWorkspace } from "./stores/kept";
+import { openKept, peekKept, setKeptWorkspace, warmKept } from "./stores/kept";
 import { type ProgressState, progressStore } from "./stores/progress";
 import {
 	chooseProject,
@@ -142,6 +142,24 @@ function idleLoaded<T>(initial: T): Loaded<T> {
 	};
 }
 
+/** The kept key of the inbox, shared by the page and the hover that opens it first. */
+export function inboxKeptKey(who: "me" | "all" | undefined, project: string): string {
+	return `inbox:${who ?? ""}:${project}`;
+}
+
+/** The kept key of the board. */
+export function boardKeptKey(project: string): string {
+	return `board:${project}`;
+}
+
+/** The kept key of the progress page. */
+export function progressKeptKey(project: string, since: string): string {
+	return `progress:${project}:${since}`;
+}
+
+/** The kept key of the agents page. */
+export const AGENTS_KEPT_KEY = "agents";
+
 /** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
 export function useInbox(
 	ctx: UIContext,
@@ -154,7 +172,7 @@ export function useInbox(
 			ready ? inboxStore(context, who, project, start) : idleLoaded(NO_INBOX),
 		[who, project, ready],
 	);
-	return useLoaded(ctx, make, NO_INBOX, ready ? `inbox:${who ?? ""}:${project}` : "");
+	return useLoaded(ctx, make, NO_INBOX, ready ? inboxKeptKey(who, project) : "");
 }
 
 /** A feature's page before it is read. */
@@ -234,7 +252,7 @@ export function useBoard(ctx: UIContext, project = "", ready = true): Refreshabl
 			ready ? boardStore(one, project, start) : idleLoaded(NO_BOARD),
 		[project, ready],
 	);
-	return useLoaded(ctx, make, NO_BOARD, ready ? `board:${project}` : "");
+	return useLoaded(ctx, make, NO_BOARD, ready ? boardKeptKey(project) : "");
 }
 
 /** The progress page before it is read. */
@@ -267,7 +285,7 @@ export function useProgress(
 			ready ? progressStore(one, project, since, start) : idleProgress(project),
 		[project, since, ready],
 	);
-	return useLoaded(ctx, make, NO_PROGRESS, ready ? `progress:${project}:${since}` : "");
+	return useLoaded(ctx, make, NO_PROGRESS, ready ? progressKeptKey(project, since) : "");
 }
 
 /** What a page that works in a project has: the project, the visible ones, and any refusal. */
@@ -375,7 +393,7 @@ export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
 		(inner: UIContext, start?: AgentsState) => agentsStore(inner, start),
 		[],
 	);
-	return useLoaded(ctx, make, NO_AGENTS, "agents");
+	return useLoaded(ctx, make, NO_AGENTS, AGENTS_KEPT_KEY);
 }
 
 /** One agent, its queue and its project's rates (29.6). */
@@ -527,4 +545,32 @@ export function useSession(ctx: UIContext, session: string): SessionView {
 	);
 	const loaded = useLoaded(ctx, make, NO_SESSION);
 	return { ...loaded, session: loaded.sessions[session] ?? null };
+}
+
+/**
+ * Open the page a menu link is about to show, so that the click finds the page's own kept store
+ * already reading. A page that works in a project is only warmed once one is chosen; the agents
+ * page needs none.
+ */
+export function warmPage(ctx: UIContext, to: string, project: string): void {
+	setKeptWorkspace(workspaceFromLocation() ?? "default");
+	const path = to.split("?")[0] ?? "";
+	if (path.endsWith("/agents")) {
+		warmKept(ctx, AGENTS_KEPT_KEY, NO_AGENTS, (start) => agentsStore(ctx, start));
+		return;
+	}
+	if (project === "") {
+		return;
+	}
+	if (path.endsWith("/board")) {
+		warmKept(ctx, boardKeptKey(project), NO_BOARD, (start) => boardStore(ctx, project, start));
+	} else if (path.endsWith("/progress")) {
+		warmKept(ctx, progressKeptKey(project, ""), NO_PROGRESS, (start) =>
+			progressStore(ctx, project, "", start),
+		);
+	} else if (path.endsWith("/inbox") || path.endsWith("/merge") || path.endsWith("/actions")) {
+		warmKept(ctx, inboxKeptKey(undefined, project), NO_INBOX, (start) =>
+			inboxStore(ctx, undefined, project, start),
+		);
+	}
 }
