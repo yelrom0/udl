@@ -804,9 +804,9 @@ def test_main_stops_itself_when_nothing_else_stops_it(
 
 
 def _ci_e2e_text() -> str:
-    """The e2e job of `.github/workflows/ci.yml`, as its own lines of YAML."""
+    """The browser job of `.github/workflows/ci.yml`, as its own lines of YAML."""
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    _, found = text.split("  e2e:\n", 1)
+    _, found = text.split("  browser:\n", 1)
     block: list[str] = []
     for line in found.splitlines():
         if line.startswith("  ") and not line.startswith("    ") and line.strip():
@@ -829,11 +829,11 @@ def test_ci_keeps_the_e2e_server_log_when_a_browser_test_fails() -> None:
     """(UDL_E2E_LOG is how the harness writes udl's own log; on a failed job it is uploaded
     beside the Playwright results, so a failure explains itself.)"""
     block = _ci_e2e_text()
-    assert "UDL_E2E_LOG: e2e-server.log" in block
+    assert "UDL_E2E_LOG: e2e-server-${{ matrix.part }}.log" in block
     assert "if: failure()" in block
     assert "uses: actions/upload-artifact@" in block  # (which one: test_pins.py)
     assert "web/test-results" in block
-    assert "e2e-server.log" in block
+    assert "e2e-server-${{ matrix.part }}.log" in block
 
 
 def test_a_request_that_is_not_json_is_refused() -> None:
