@@ -6,16 +6,15 @@
 
 import type { JsonObject, JsonValue, Store, Theme, UIContext } from "@udl/ui-sdk";
 import { api } from "../api";
-import { usePeople } from "../people/store";
 import { ask } from "../stores/confirms";
 import { live } from "../stores/live";
 import { closePanel, openPanel } from "../stores/panels";
 import { person } from "../stores/person";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
-import { session } from "../stores/session";
 import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
+import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { callOperation } from "./call";
 import { eventsOf } from "./events";
 
@@ -102,6 +101,8 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 		api,
 		call: (name: string, request?: JsonObject): Promise<JsonValue> =>
 			callOperation(name, request ?? {}),
+		callIn: (workspace: string, name: string, request?: JsonObject): Promise<JsonValue> =>
+			callOperation(name, request ?? {}, undefined, workspace),
 		events: eventsOf(),
 		get theme() {
 			return themeOf();
@@ -111,11 +112,15 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			plugins: storeOf(plugins),
 			toasts: storeOf(toasts),
 			theme: storeOf(theme),
-			session: storeOf(session),
-			people: storeOf(usePeople),
 			person: storeOf(person),
 		},
-		navigate,
+		navigate: (to) => {
+			recordNavigation(to);
+			navigate(to);
+		},
+		lastAddress,
+		cameFrom,
+		remember: rememberTitle,
 		setNavCount: (route, count) => {
 			setNavCount(info.name, route, count);
 		},

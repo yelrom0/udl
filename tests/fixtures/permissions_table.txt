@@ -248,6 +248,7 @@ owner	orch_suggest	orch.read	project:other	True
 owner	orch_unassign	decide.assign	project:demo	True
 owner	orch_unassign	decide.assign	project:other	True
 owner	orch_usage	orch.write	workspace	True
+owner	orch_waiting	orch.read	workspace	True
 owner	pair_browser	hub.admin	hub	False
 owner	preview_schedule	automations.read	workspace	True
 owner	probe_url	downloads.read	workspace	True
@@ -544,6 +545,7 @@ admin	orch_suggest	orch.read	project:other	True
 admin	orch_unassign	decide.assign	project:demo	True
 admin	orch_unassign	decide.assign	project:other	True
 admin	orch_usage	orch.write	workspace	True
+admin	orch_waiting	orch.read	workspace	True
 admin	pair_browser	hub.admin	hub	False
 admin	preview_schedule	automations.read	workspace	True
 admin	probe_url	downloads.read	workspace	True
@@ -840,6 +842,7 @@ member	orch_suggest	orch.read	project:other	True
 member	orch_unassign	decide.assign	project:demo	False
 member	orch_unassign	decide.assign	project:other	False
 member	orch_usage	orch.write	workspace	True
+member	orch_waiting	orch.read	workspace	True
 member	pair_browser	hub.admin	hub	False
 member	preview_schedule	automations.read	workspace	True
 member	probe_url	downloads.read	workspace	True
@@ -1136,6 +1139,7 @@ guest	orch_suggest	orch.read	project:other	False
 guest	orch_unassign	decide.assign	project:demo	False
 guest	orch_unassign	decide.assign	project:other	False
 guest	orch_usage	orch.write	workspace	False
+guest	orch_waiting	orch.read	workspace	False
 guest	pair_browser	hub.admin	hub	False
 guest	preview_schedule	automations.read	workspace	False
 guest	probe_url	downloads.read	workspace	False
@@ -1432,6 +1436,7 @@ guest (project demo)	orch_suggest	orch.read	project:other	False
 guest (project demo)	orch_unassign	decide.assign	project:demo	False
 guest (project demo)	orch_unassign	decide.assign	project:other	False
 guest (project demo)	orch_usage	orch.write	workspace	False
+guest (project demo)	orch_waiting	orch.read	workspace	False
 guest (project demo)	pair_browser	hub.admin	hub	False
 guest (project demo)	preview_schedule	automations.read	workspace	False
 guest (project demo)	probe_url	downloads.read	workspace	False
@@ -1728,6 +1733,7 @@ maintainer (project demo)	orch_suggest	orch.read	project:other	False
 maintainer (project demo)	orch_unassign	decide.assign	project:demo	True
 maintainer (project demo)	orch_unassign	decide.assign	project:other	False
 maintainer (project demo)	orch_usage	orch.write	workspace	False
+maintainer (project demo)	orch_waiting	orch.read	workspace	False
 maintainer (project demo)	pair_browser	hub.admin	hub	False
 maintainer (project demo)	preview_schedule	automations.read	workspace	False
 maintainer (project demo)	probe_url	downloads.read	workspace	False
@@ -2024,6 +2030,7 @@ contributor (project demo)	orch_suggest	orch.read	project:other	False
 contributor (project demo)	orch_unassign	decide.assign	project:demo	False
 contributor (project demo)	orch_unassign	decide.assign	project:other	False
 contributor (project demo)	orch_usage	orch.write	workspace	False
+contributor (project demo)	orch_waiting	orch.read	workspace	False
 contributor (project demo)	pair_browser	hub.admin	hub	False
 contributor (project demo)	preview_schedule	automations.read	workspace	False
 contributor (project demo)	probe_url	downloads.read	workspace	False
@@ -2320,6 +2327,7 @@ viewer (project demo)	orch_suggest	orch.read	project:other	False
 viewer (project demo)	orch_unassign	decide.assign	project:demo	False
 viewer (project demo)	orch_unassign	decide.assign	project:other	False
 viewer (project demo)	orch_usage	orch.write	workspace	False
+viewer (project demo)	orch_waiting	orch.read	workspace	False
 viewer (project demo)	pair_browser	hub.admin	hub	False
 viewer (project demo)	preview_schedule	automations.read	workspace	False
 viewer (project demo)	probe_url	downloads.read	workspace	False

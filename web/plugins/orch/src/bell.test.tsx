@@ -1,151 +1,322 @@
 /**
- * The notification bell (29.16): how many things wait on a person — open questions (the blocking
- * ones first), To action items that are due, and pulls Ready to merge — with no badge at zero,
- * and a dropdown grouped by kind whose items link to their pages.
+ * The notification bell (29.16, 45.17): how many things wait on a person across every workspace
+ * they may open — blocking questions first, then newest — each a link to its page in its
+ * workspace with its project chosen, with no badge at zero.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
-import { fakeCtx, settle } from "./testing/fake";
+import { type Fake, fakeCtx, settle } from "./testing/fake";
 
-const INBOX = {
-	project: "udl",
-	merge: {
-		project: "udl",
-		auto_merge: false,
-		merger: null,
-		ready: [
-			{
-				task: "29.2",
-				title: "A pull",
-				number: 7,
-				repo: "yelrom0/udl",
-				url: "https://github.com/yelrom0/udl/pull/7",
-			},
-		],
-		coming: [],
-		held: [],
-		done: [],
-	},
-	questions: [
-		{ key: "Q-2", project: "udl", title: "Which one?", state: "open", blocking: false },
-		{ key: "Q-1", project: "udl", title: "The blocker", state: "open", blocking: true },
-	],
-	actions: [{ key: "A-1", title: "A due one", when: "now", task: "29.1" }],
-	agents: [],
-	updated_at: "2026-11-30T00:00:00Z",
-};
+interface Line {
+	readonly kind: string;
+	readonly key: string;
+	readonly title: string;
+	readonly project: string;
+	readonly blocking?: boolean;
+	readonly since?: string;
+	readonly task?: string;
+	readonly owner_kind?: string;
+}
 
-describe("the bell", () => {
-	it("wears the count of what waits on a person", async () => {
-		const fake = fakeCtx(() => INBOX);
+/** A fake whose workspaces list is `workspaces`, and whose calls answer `byWorkspace`. */
+function withWorkspaces(
+	workspaces: string[],
+	byWorkspace: (workspace: string) => Line[] | Promise<Line[]>,
+): Fake {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(
+			async () =>
+				new Response(JSON.stringify({ workspaces }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+		),
+	);
+	const fake = fakeCtx(async () => ({ lines: [] }));
+	const original = fake.ctx.callIn;
+	fake.ctx.callIn = async (workspace, name, request) => {
+		if (name !== "orch_waiting") {
+			return original(workspace, name, request);
+		}
+		const lines = await byWorkspace(workspace);
+		fake.calls.push({ name, request: request ?? {}, workspace });
+		return {
+			lines: lines.map((one) => ({
+				kind: one.kind,
+				key: one.key,
+				title: one.title,
+				project: one.project,
+				blocking: one.blocking ?? false,
+				since: one.since ?? null,
+				task: one.task ?? null,
+				owner_kind: one.owner_kind ?? null,
+			})),
+			updated_at: "2026-12-26T00:00:00Z",
+		};
+	};
+	return fake;
+}
 
+afterEach(() => {
+	vi.unstubAllGlobals();
+	localStorage.clear();
+});
+
+describe("the bell across workspaces", () => {
+	it("counts and lists lines from two workspaces with two projects each, blocking first then newest", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], (workspace) =>
+			workspace === "alpha"
+				? [
+						{
+							kind: "question",
+							key: "Q-1",
+							title: "Alpha small",
+							project: "p1",
+							since: "2026-12-26T10:00:00Z",
+						},
+						{
+							kind: "action",
+							key: "A-1",
+							title: "Alpha due",
+							project: "p2",
+							since: "2026-12-26T11:00:00Z",
+						},
+					]
+				: [
+						{
+							kind: "question",
+							key: "Q-2",
+							title: "Beta blocker",
+							project: "p3",
+							blocking: true,
+							since: "2026-12-25T09:00:00Z",
+						},
+						{
+							kind: "merge",
+							key: "1.1",
+							title: "Beta pull",
+							project: "p4",
+							task: "1.1",
+							since: "2026-12-26T09:00:00Z",
+						},
+					],
+		);
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
 			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
 		});
-		expect(screen.getByText("4").textContent).toBe("4");
+		fireEvent.click(screen.getByLabelText("4 things wait on you"));
+
+		const links = screen.getAllByRole("link");
+		expect(links[0]?.textContent).toContain("Beta blocker");
+		expect(links[0]?.textContent).toContain("beta › p3");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2");
+		expect(links[1]?.textContent).toContain("Alpha due");
+		expect(links[1]?.textContent).toContain("alpha › p2");
+		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions");
+		const merge = links.find((one) => one.textContent?.includes("Beta pull"));
+		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge#merge-1.1");
+
+		fireEvent.click(links[0] as HTMLAnchorElement);
+		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p3");
 	});
 
-	it("wears no badge at zero", async () => {
-		const empty = {
-			...INBOX,
-			merge: { ...INBOX.merge, ready: [] },
-			questions: [],
-			actions: [],
-		};
-		const fake = fakeCtx(() => empty);
+	it("shows a guest only the lines of the project they are in", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "action", key: "A-1", title: "In my project", project: "mine" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+		});
+	});
 
-		const { container } = render(<Bell ctx={fake.ctx} />);
-		await settle();
+	it("drops a workspace's lines when the person is taken out of it at the next read", async () => {
+		let allowed = true;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ workspaces: ["alpha", "beta"] }), { status: 200 }),
+			),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		fake.ctx.callIn = async (workspace, name, request) => {
+			if (name !== "orch_waiting") {
+				return { lines: [] };
+			}
+			fake.calls.push({ name, request: request ?? {}, workspace });
+			if (workspace === "beta" && !allowed) {
+				const refusal = Object.assign(new Error("Not allowed"), { status: 403 });
+				throw refusal;
+			}
+			return {
+				lines: [
+					{
+						kind: "question",
+						key: "Q-1",
+						title: workspace === "alpha" ? "Alpha asks" : "Beta asks",
+						project: "p",
+					},
+				],
+			};
+		};
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
+		});
+		allowed = false;
+		await act(async () => {
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+		});
+		await waitFor(() => {
+			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+		});
+	});
+
+	it("leaves out a workspace without the orchestrator and says which one failed", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ workspaces: ["alpha", "plain", "broken"] }), {
+						status: 200,
+					}),
+			),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		fake.ctx.callIn = async (workspace, name, request) => {
+			if (name !== "orch_waiting") {
+				return { lines: [] };
+			}
+			fake.calls.push({ name, request: request ?? {}, workspace });
+			if (workspace === "plain") {
+				throw Object.assign(new Error("Not found"), { status: 404 });
+			}
+			if (workspace === "broken") {
+				throw new Error("connection refused");
+			}
+			return {
+				lines: [{ kind: "question", key: "Q-1", title: "Alpha asks", project: "p" }],
+			};
+		};
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		expect(screen.getByText("broken couldn't be read")).toBeTruthy();
+		expect(screen.queryByText(/plain/)).toBeNull();
+	});
+
+	it("says nothing waits at zero", async () => {
+		const fake = withWorkspaces(["alpha"], () => []);
+		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
 			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
 		});
-		expect(container.querySelector(".badge")).toBeNull();
+		fireEvent.click(screen.getByLabelText("Nothing waits on you"));
+		expect(screen.getByText("Nothing waits on you", { selector: "li" })).toBeTruthy();
 	});
 
-	it("groups the list by kind, and links each item to its page", async () => {
-		const fake = fakeCtx(() => INBOX);
+	it("draws a title with markup as text", async () => {
+		const title = "<b>bold</b> & <script>alert(1)</script>";
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "question", key: "Q-1", title, project: "p" },
+		]);
+		const { container } = render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		expect(screen.getByText(title)).toBeTruthy();
+		expect(container.querySelector("script")).toBeNull();
+	});
+
+	it("reads the open workspace again on its events, so a new question shows without a reload", async () => {
+		let asked = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["default"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		fake.ctx.callIn = async (workspace, name, request) => {
+			if (name !== "orch_waiting") {
+				return { lines: [] };
+			}
+			fake.calls.push({ name, request: request ?? {}, workspace });
+			asked += 1;
+			return {
+				lines:
+					asked === 1
+						? []
+						: [{ kind: "question", key: "Q-1", title: "New question", project: "p" }],
+			};
+		};
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
 		});
-		fireEvent.click(screen.getByLabelText("4 things wait on you"));
-
-		expect(screen.getByRole("heading", { name: "Questions" })).toBeTruthy();
-		expect(screen.getByRole("heading", { name: "To action" })).toBeTruthy();
-		expect(screen.getByRole("heading", { name: "Ready to merge" })).toBeTruthy();
-		const link = screen.getByRole("link", { name: /Q-1/ }) as HTMLAnchorElement;
-		expect(link.getAttribute("href")).toBe("/ui/p/orch/questions/Q-1");
-		expect(screen.getByRole("link", { name: "The inbox" })).toBeTruthy();
+		await act(async () => {
+			fake.emit("orch.question.asked");
+			await settle();
+		});
+		await waitFor(() => {
+			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+		});
 	});
 
-	it("counts the same open questions the nav's Q&A badge does (29.7)", async () => {
-		const fake = fakeCtx(() => ({
-			...INBOX,
-			questions: [
-				...INBOX.questions,
-				{ key: "Q-3", project: "udl", title: "Answered", state: "answered", blocking: false },
-			],
+	it("shows at most 30 lines and says how many more", async () => {
+		const lines = Array.from({ length: 42 }, (_, index) => ({
+			kind: "action",
+			key: `A-${index + 1}`,
+			title: `Action ${index + 1}`,
+			project: "p",
+			since: `2026-12-26T00:${String(index).padStart(2, "0")}:00Z`,
 		}));
-
+		const fake = withWorkspaces(["alpha"], () => lines);
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+			expect(screen.getByLabelText("42 things wait on you")).toBeTruthy();
 		});
-
-		// (The inbox store sets the nav's count from the open questions; the bell counts the
-		// same ones — the answered one is not counted by either.)
-		expect(fake.navCounts).toContainEqual({ route: "questions", count: 2 });
+		fireEvent.click(screen.getByLabelText("42 things wait on you"));
+		expect(screen.getByRole("link", { name: "and 12 more" })).toBeTruthy();
+		expect(
+			screen.getAllByRole("link").filter((one) => one.textContent?.includes("Action ")),
+		).toHaveLength(30);
 	});
 
 	it("counts mention answers and links a task's answer to the task", async () => {
-		const fake = fakeCtx(() => ({
-			...INBOX,
-			answers: [
-				{
-					run: "r1",
-					note: "n1",
-					answer_note: "n2",
-					project: "udl",
-					owner_kind: "task",
-					owner_key: "29.1",
-					name: "Opus",
-					at: "2026-11-30T00:00:00Z",
-				},
-				{
-					run: "r2",
-					note: "n3",
-					answer_note: "n4",
-					project: "udl",
-					owner_kind: "question",
-					owner_key: "Q-1",
-					name: "Sonnet",
-					at: "2026-11-30T00:00:00Z",
-				},
-			],
-		}));
-		render(<Bell ctx={fake.ctx} />);
-		await settle();
-		expect(screen.getByLabelText("6 things wait on you")).toBeTruthy();
-		fireEvent.click(screen.getByLabelText("6 things wait on you"));
-		expect(screen.getByRole("heading", { name: "Answers" })).toBeTruthy();
-		const links = screen.getAllByRole("link", { name: /29\.1/ });
-		expect(links.some((one) => one.getAttribute("href") === "/ui/p/orch/tasks/29.1")).toBe(true);
-		expect(screen.getByText("Sonnet answered on Q-1")).toBeTruthy();
-	});
-
-	it("links a to-action item to its task, and a pull to its page", async () => {
-		const fake = fakeCtx(() => INBOX);
+		const fake = withWorkspaces(["alpha"], () => [
+			{
+				kind: "answer",
+				key: "29.1",
+				title: "Opus answered",
+				project: "udl",
+				owner_kind: "task",
+				since: "2026-11-30T00:00:00Z",
+			},
+			{
+				kind: "answer",
+				key: "Q-1",
+				title: "Sonnet answered on Q-1",
+				project: "udl",
+				owner_kind: "question",
+				since: "2026-11-30T00:00:00Z",
+			},
+		]);
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
 		});
-		fireEvent.click(screen.getByLabelText("4 things wait on you"));
-
-		expect(screen.getByRole("link", { name: /29.1/ })).toBeTruthy();
-		const pull = screen.getByRole("link", { name: "A pull" }) as HTMLAnchorElement;
-		expect(pull.getAttribute("href")).toBe("https://github.com/yelrom0/udl/pull/7");
+		fireEvent.click(screen.getByLabelText("2 things wait on you"));
+		const taskLink = screen.getByRole("link", { name: /29\.1/ });
+		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
+		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
+		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
 	});
 });

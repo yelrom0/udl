@@ -179,7 +179,7 @@ export function AgentsPane({
 			{!(arrived?.agents ?? true) ? (
 				<output
 					aria-label="Reading the agents"
-					className="block min-h-24 rounded-xl bg-base-200/50"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
 				/>
 			) : agents.length === 0 ? (
 				<p className="text-xs opacity-60">No agents yet.</p>

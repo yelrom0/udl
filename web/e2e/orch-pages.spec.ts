@@ -169,12 +169,13 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 		)
 		.toBe(`Feature ${feature}`);
 
-	// (And the project, another step up: the board is where a project lives.)
-	await page
-		.locator(".udl-plugin-slot nav[aria-label='Breadcrumb'] li")
-		.nth(1)
-		.locator("a")
-		.click();
+	// (And the project, another step up: the board is where a project lives. The feature's own
+	// read fills its title and project crumb, so wait for the project crumb before clicking it.)
+	const projectCrumb = page
+		.locator(".udl-plugin-slot nav[aria-label='Breadcrumb']")
+		.getByRole("link", { name: "udl", exact: true });
+	await expect(projectCrumb).toBeVisible();
+	await projectCrumb.click();
 	await expect
 		.poll(
 			async () =>

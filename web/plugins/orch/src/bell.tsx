@@ -1,61 +1,51 @@
 /**
- * The notification bell (29.16): how many things wait on a person — open questions (the blocking
- * ones first), To action items that are due, and pulls Ready to merge — with no badge at zero.
- * Clicking it opens a dropdown grouped by kind, each item a link to its page, and a link to the
- * inbox for the rest. The count is the inbox's own, so it moves on the events the inbox reads.
+ * The notification bell (29.16, 45.17): how many things wait on a person across every
+ * workspace they may open — open questions asked of people, To action items due, and pulls
+ * Ready to merge — with no badge at zero. Clicking it opens a list, blocking questions first
+ * then newest, each line a link to its page in its workspace with its project chosen.
  */
 
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useState } from "react";
-import { useInbox, usePageProject } from "./hooks";
-import { KeyLink } from "./keyLink";
-import type { Inbox } from "./model";
-import { workspaceHref } from "./workspace";
+import { useEffect, useState } from "react";
+import { setQuestionCounts } from "./navCount";
+import { chooseProjectIn } from "./stores/project";
+import { openWorkspace, useWaiting, type WaitingLine, waitingHref } from "./waiting";
+import { workspaceHrefIn } from "./workspace";
 
-/** What waits on a person, as the bell counts and lists it. */
-interface Waiting {
-	readonly questions: Inbox["questions"];
-	readonly actions: Inbox["actions"];
-	readonly ready: Inbox["merge"]["ready"];
-	readonly answers: Inbox["answers"];
-}
+/** How many lines the list shows before "and N more". */
+const MOST = 30;
 
-/** The lists, blocking questions first (as the inbox pins them). */
-function waiting(inbox: Inbox): Waiting {
-	const questions = inbox.questions
-		.filter((one) => one.state === "open")
-		.sort((one, two) => Number(two.blocking) - Number(one.blocking));
-	return {
-		questions: [...questions],
-		actions: inbox.actions.filter((one) => one.when === "now"),
-		ready: inbox.merge.ready,
-		answers: inbox.answers,
-	};
-}
-
-/** How many things wait: the lists added. */
-function count(things: Waiting): number {
-	return (
-		things.questions.length + things.actions.length + things.ready.length + things.answers.length
-	);
+/** Under a line: `workspace › project`, or only the project when there is one workspace. */
+function where(line: WaitingLine, workspaces: readonly string[]): string {
+	if (workspaces.length <= 1) {
+		return line.project;
+	}
+	return line.project === "" ? line.workspace : `${line.workspace} › ${line.project}`;
 }
 
 export const Bell: Component<HeaderProps> = ({ ctx }) => {
-	const page = usePageProject(ctx, "bell", {}, false);
-	const { inbox } = useInbox(
-		ctx,
-		undefined,
-		page.project,
-		page.loaded && page.error === null && !page.none,
-	);
+	const waiting = useWaiting(ctx);
 	const [open, setOpen] = useState(false);
-	const things = inbox === null ? null : waiting(inbox);
-	const total = things === null ? 0 : count(things);
+	const total = waiting.lines.length;
 	const label =
 		total === 0
 			? "Nothing waits on you"
 			: `${total} ${total === 1 ? "thing waits" : "things wait"} on you`;
+	const here = openWorkspace();
+	useEffect(() => {
+		const next = new Map<string, number>();
+		for (const one of waiting.lines) {
+			if (one.kind === "question" && one.workspace === here) {
+				next.set(one.project, (next.get(one.project) ?? 0) + 1);
+			}
+		}
+		setQuestionCounts(ctx, next);
+	}, [ctx, waiting.lines, here]);
+	const shown = waiting.lines.slice(0, MOST);
+	const more = waiting.lines.length - shown.length;
+	const inboxWorkspace = shown[0]?.workspace ?? here;
+	const inboxProject = shown[0]?.project ?? "";
 	return (
 		<div className="dropdown dropdown-end">
 			<button
@@ -68,68 +58,46 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 			>
 				🔔{total > 0 && <span className="badge badge-sm badge-error">{total}</span>}
 			</button>
-			{open && things !== null && (
-				<ul className="menu dropdown-content bg-base-200 rounded-box z-10 mt-2 w-72 p-2 shadow">
-					{things.questions.length > 0 && (
-						<li>
-							<h3 className="menu-title">Questions</h3>
-							<ul>
-								{things.questions.map((one) => (
-									<li key={one.key}>
-										<KeyLink kind="question" label={one.key} title={one.title} />
-									</li>
-								))}
-							</ul>
-						</li>
+			{open && (
+				<ul className="menu dropdown-content bg-base-200 rounded-box z-30 mt-2 max-h-[70vh] w-80 overflow-y-auto p-2 shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto">
+					{waiting.loaded && total === 0 && (
+						<li className="px-2 py-1 text-sm opacity-70">Nothing waits on you</li>
 					)}
-					{things.actions.length > 0 && (
-						<li>
-							<h3 className="menu-title">To action</h3>
-							<ul>
-								{things.actions.map((one) => (
-									<li key={one.key}>
-										{one.task === null ? (
-											one.title
-										) : (
-											<KeyLink kind="task" label={one.task} title={one.title} />
-										)}
-									</li>
-								))}
-							</ul>
+					{shown.map((one) => (
+						<li key={`${one.workspace}:${one.kind}:${one.project}:${one.key}`}>
+							<a
+								href={waitingHref(one)}
+								onClick={() => {
+									chooseProjectIn(one.workspace, one.project);
+								}}
+							>
+								<span className="flex min-w-0 flex-col">
+									<span className="truncate">
+										<span className="font-mono">{one.key}</span> {one.title}
+									</span>
+									<span className="text-xs opacity-60">{where(one, waiting.workspaces)}</span>
+								</span>
+							</a>
 						</li>
-					)}
-					{things.ready.length > 0 && (
-						<li>
-							<h3 className="menu-title">Ready to merge</h3>
-							<ul>
-								{things.ready.map((one) => (
-									<li key={`${one.repo}#${one.number}`}>
-										<a href={one.url}>{one.title}</a>
-									</li>
-								))}
-							</ul>
+					))}
+					{waiting.failed.map((name) => (
+						<li className="px-2 py-1 text-xs text-error" key={`failed:${name}`}>
+							{name} couldn't be read
 						</li>
-					)}
-					{things.answers.length > 0 && (
+					))}
+					{more > 0 && (
 						<li>
-							<h3 className="menu-title">Answers</h3>
-							<ul>
-								{things.answers.map((one) => (
-									<li key={one.run}>
-										{one.owner_kind === "task" || one.owner_kind === "feature" ? (
-											<KeyLink kind={one.owner_kind} label={one.owner_key} />
-										) : (
-											<span>
-												{one.name} answered on {one.owner_key}
-											</span>
-										)}
-									</li>
-								))}
-							</ul>
+							<a
+								href={`${workspaceHrefIn(inboxWorkspace, "/p/orch/inbox")}${
+									inboxProject === "" ? "" : `?project=${encodeURIComponent(inboxProject)}`
+								}`}
+							>
+								and {more} more
+							</a>
 						</li>
 					)}
 					<li>
-						<a href={workspaceHref("/ui/p/orch/inbox")}>The inbox</a>
+						<a href={workspaceHrefIn(here, "/p/orch/inbox")}>The inbox</a>
 					</li>
 				</ul>
 			)}
