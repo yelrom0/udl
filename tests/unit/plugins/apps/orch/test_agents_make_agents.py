@@ -30,7 +30,7 @@ from udl.people.principals import OWNER, Principal, PrincipalKind, current_princ
 from udl.people.records import AccessRule, Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import AgentRole
+from udl.plugins.apps.orch.agents import AgentInfo, AgentRole
 from udl.plugins.apps.orch.records import Agent, AgentRecords
 from udl.plugins.apps.orch.settings import OrchSettings
 
@@ -1171,6 +1171,28 @@ async def test_count_covers_every_maker_above_and_passes_on_deletion(
         assert one.made_by == "user:alice"
 
 
+async def test_automation_saved_with_server_key_still_controls_agents_for_old_operations(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, _hub = hub_service
+    await _agent(service, "someone", owner=None)
+    from uuid import uuid4
+
+    from udl.automations.events import CurrentRun, current_run
+
+    who = Principal(
+        kind=PrincipalKind.OWNER,
+        name="owner",
+        roles=("automation-basic", "agent-makes-agents"),
+    )
+    token = current_run.set(CurrentRun(id=uuid4(), depth=0, action="digest"))
+    try:
+        answered = await _call_as(service, who, "orch_clear_outage", {"name": "someone"})
+        assert isinstance(answered, AgentInfo)
+    finally:
+        current_run.reset(token)
+
+
 async def test_an_automation_saved_with_the_server_key_is_bound_and_keyed_by_name(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
@@ -1259,6 +1281,20 @@ async def test_new_like_copies_brief_and_projects_and_projects_are_narrowed(
     assert isinstance(made, AgentShape)
     assert made.brief == "Example brief"
     assert made.projects == ["two"]
+    # (Named projects are refused when one is not allowed; they are not quietly dropped.)
+    with pytest.raises(NotAllowed, match="project"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {
+                "name": "h2",
+                "title": "H2",
+                "like": "example",
+                "projects": ["two", "three"],
+                "access": [],
+            },
+        )
     made2 = await _call_as(
         service,
         who,
@@ -1267,20 +1303,20 @@ async def test_new_like_copies_brief_and_projects_and_projects_are_narrowed(
             "name": "h2",
             "title": "H2",
             "like": "example",
-            "projects": ["two", "three"],
+            "projects": ["one"],
             "access": [],
         },
     )
     assert isinstance(made2, AgentShape)
-    assert made2.projects == ["two"]
-    made3 = await _call_as(
-        service,
-        who,
-        "orch_set_agent",
-        {"name": "h3", "title": "H3", "like": "example", "projects": [], "access": []},
-    )
-    assert isinstance(made3, AgentShape)
-    assert made3.projects == ["one", "two"]
+    assert made2.projects == ["one"]
+    # (Asking for every project is refused too while the maker works on only some.)
+    with pytest.raises(NotAllowed, match="every project"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {"name": "h3", "title": "H3", "like": "example", "projects": [], "access": []},
+        )
 
 
 async def test_control_over_what_one_made_ends_when_owner_changes(
@@ -1339,7 +1375,7 @@ TABLE_CASES: list[tuple[str, bool, bool, bool, bool]] = [
     ("worker_no_right", False, False, False, False),
     ("chat_with_right", True, True, False, True),
     ("chat_no_right", False, False, False, False),
-    ("automation_with_right", True, True, False, True),
+    ("automation_with_right", True, True, True, True),
     ("automation_no_right", False, False, False, False),
     ("token_admin", True, True, True, True),
     ("token_no_admin", True, True, True, True),
