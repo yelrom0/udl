@@ -68,7 +68,7 @@ export function taskStore(ctx: UIContext, key: string): Loaded<TaskState> {
 				orNone(ctx.call("orch_list_agents", {})),
 				// (The project's tasks, not its feature's: what a task unblocks may be in another
 				// feature, and `needs` names a key of the project.)
-				orNone(ctx.call("orch_list_tasks", { project })),
+				orNone(ctx.call("orch_list_tasks", { project, brief: true })),
 			]);
 			if (!stopped) {
 				store.setState({

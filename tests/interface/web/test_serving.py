@@ -12,6 +12,7 @@ browser to it. Without a build, /ui/ says to run `make web`.
 import shutil
 import subprocess
 import zipfile
+from compression import zstd as zstd_lib
 from pathlib import Path
 
 # Package Imports
@@ -162,6 +163,34 @@ async def test_an_asset_is_cached_forever(served: Harness) -> None:
     # (Vite puts a hash of the content in the name, so the file never changes.)
     assert answer.headers["Cache-Control"] == "max-age=31536000, immutable"
     assert_ui_headers(answer)
+
+
+async def test_a_large_file_is_compressed_for_each_encoding_with_its_own_etag(
+    tmp_path: Path, served: Harness
+) -> None:
+    body = "console.log('udl');\n" * 200
+    (tmp_path / "dist" / "big.js").write_text(body)
+
+    async with client_for(served) as client:
+        plain = await client.get("/ui/big.js", headers={"Accept-Encoding": ""})
+        for encoding in ("gzip", "zstd"):
+            first = await client.get("/ui/big.js", headers={"Accept-Encoding": encoding})
+            again = await client.get(
+                "/ui/big.js",
+                headers={"Accept-Encoding": encoding, "If-None-Match": first.headers["etag"]},
+            )
+            assert first.status_code == 200
+            assert first.headers["content-encoding"] == encoding
+            assert "Accept-Encoding" in first.headers["vary"]
+            assert first.headers["etag"].endswith(f'-{encoding}"')
+            if encoding == "zstd":
+                assert zstd_lib.decompress(first.content).decode() == body
+            else:
+                assert first.text == body
+            assert again.status_code == 304
+            assert again.headers["etag"] == first.headers["etag"]
+    assert not plain.headers["etag"].endswith(('-gzip"', '-zstd"'))
+    assert "content-encoding" not in plain.headers
 
 
 async def test_a_missing_asset_is_not_the_shell(served: Harness) -> None:

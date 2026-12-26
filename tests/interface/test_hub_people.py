@@ -2771,3 +2771,46 @@ async def test_workspaces_you_cannot_see_answer_alike_by_header_path_and_users(
         assert answers[0] == answers[1] == answers[2], answers
         if group is not by_token_path:
             assert "No workspace called 'NAME'" in str(answers[0][2])
+
+
+async def test_a_personal_tokens_shown_prefix_is_recorded_in_its_audit_credential(
+    hub: Hub,
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.people.tokens import PREFIX_LENGTH
+
+    found = await hub.services()
+    try:
+        second = (
+            await AccessTokens(found.hub, clock=hub.clock).issue(
+                "alice", "second", scopes=["admin"], workspaces=["a"]
+            )
+        ).token
+    finally:
+        await found.close_all()
+        await found.hub.close()
+    async with hub.client() as client:
+        turned_on = await client.post("/hub/audit", json={"enabled": True})
+        assert turned_on.status_code == 200, turned_on.text
+        client.headers.pop("X-API-Key", None)
+        for token in (hub.alice_token, second):
+            answer = await client.put(
+                "/hub/members/bob",
+                headers={"Authorization": f"Bearer {token}", "X-UDL-Workspace": "a"},
+                json={"workspace": "a", "role": "member"},
+            )
+            assert answer.status_code == 200, answer.text
+    found = await hub.services()
+    try:
+        entries = list(await AuditLog(found.hub, "hub").entries())
+    finally:
+        await found.close_all()
+        await found.hub.close()
+    with_credential = [one for one in entries if one.credential is not None]
+    assert len(with_credential) >= 2
+    first_two = [one.credential for one in with_credential[-2:]]
+    assert first_two == [
+        hub.alice_token[:PREFIX_LENGTH],
+        second[:PREFIX_LENGTH],
+    ]
+    assert first_two[0] != first_two[1]
