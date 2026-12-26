@@ -189,6 +189,21 @@ describe("the agents' store (29.6)", () => {
 		expect(loaded.store.getState().loaded).toBe(true);
 	});
 
+	it("clears the agents when the list is refused", async () => {
+		const fake = fakeCtx(() => {
+			throw Object.assign(new Error("not allowed"), { status: 403 });
+		});
+		const loaded = agentsStore(fake.ctx);
+		await settle();
+
+		const state = loaded.store.getState();
+		expect(state.items).toEqual([]);
+		expect(state.usage).toEqual([]);
+		expect(state.refused).toBe(true);
+		expect(state.error).toBe("not allowed");
+		expect(state.loaded).toBe(true);
+	});
+
 	it("reads again when an agent or a session moves, and stops when the page does", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		const loaded = agentsStore(fake.ctx);
