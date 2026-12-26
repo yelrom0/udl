@@ -1240,6 +1240,17 @@
             "title": "Host",
             "type": "string"
           },
+          "made_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent or person that made it (None: made before 62.14, or by udl itself)."
+          },
           "manager": {
             "anyOf": [
               {
@@ -1340,6 +1351,18 @@
           "agent": {
             "$ref": "#/components/schemas/Agent",
             "description": "The agent."
+          },
+          "can_control": {
+            "default": false,
+            "description": "Whether the caller may pause, edit, delete or issue a token for this agent.",
+            "title": "Can Control",
+            "type": "boolean"
+          },
+          "can_like": {
+            "default": false,
+            "description": "Whether the caller may use this agent as `like` (62.14).",
+            "title": "Can Like",
+            "type": "boolean"
           },
           "current_model": {
             "default": "",
@@ -1522,6 +1545,99 @@
           "state"
         ],
         "title": "AgentLine",
+        "type": "object"
+      },
+      "AgentReportInfo": {
+        "additionalProperties": false,
+        "description": "A supervisor's report as an operation answers it (45.33).",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that wrote it, when an agent did."
+          },
+          "at": {
+            "description": "When it was written.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "default": "",
+            "description": "Who wrote it: an agent's name, or `user:<handle>`.",
+            "title": "Author",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "period_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the period it covers.",
+            "title": "Period From"
+          },
+          "period_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The end of the period it covers.",
+            "title": "Period To"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it is about."
+          },
+          "session": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session the agent wrote it in, when it has one.",
+            "title": "Session"
+          },
+          "text": {
+            "description": "What it says, as markdown.",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "text",
+          "at"
+        ],
+        "title": "AgentReportInfo",
         "type": "object"
       },
       "AgentRole": {
@@ -1790,6 +1906,18 @@
         "additionalProperties": false,
         "description": "Every agent, each as `AgentInfo` answers one.",
         "properties": {
+          "can_admin": {
+            "default": false,
+            "description": "Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).",
+            "title": "Can Admin",
+            "type": "boolean"
+          },
+          "can_make": {
+            "default": false,
+            "description": "Whether the caller may make or change agents (`orch.agents` on the workspace).",
+            "title": "Can Make",
+            "type": "boolean"
+          },
           "items": {
             "description": "The agents, by name.",
             "items": {
@@ -5008,6 +5136,23 @@
           "name"
         ],
         "title": "DeleteRepoRequest",
+        "type": "object"
+      },
+      "DeleteReportRequest": {
+        "additionalProperties": false,
+        "description": "Deleting a supervisor's report (45.33).",
+        "properties": {
+          "id": {
+            "description": "The report's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DeleteReportRequest",
         "type": "object"
       },
       "Deleted": {
@@ -11576,6 +11721,11 @@
         "additionalProperties": false,
         "description": "What a manager may do for its reports (O-D10): each power is off until it is given, and\neach switches on operations in its role's list, always within its own subtree (27.8).",
         "properties": {
+          "agents": {
+            "default": false,
+            "title": "Agents",
+            "type": "boolean"
+          },
           "answer": {
             "default": false,
             "title": "Answer",
@@ -11625,6 +11775,18 @@
             "description": "The caller's handle, or owner.",
             "title": "Name",
             "type": "string"
+          },
+          "public_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hub's public address, when it has one.",
+            "title": "Public Url"
           },
           "role": {
             "anyOf": [
@@ -14314,17 +14476,6 @@
         "additionalProperties": false,
         "description": "A project's progress (27.10): its burn-up, its pace, its forecast, its features, its\nmodels and the tasks merged lately.",
         "properties": {
-          "day": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DayProgress"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The tasks merged on the day asked for (None when no day was asked for)."
-          },
           "estimate_ratio": {
             "default": 0.0,
             "description": "The median of actual \u00f7 estimated over them (how far the estimates are off).",
@@ -14405,6 +14556,28 @@
         "title": "Progress",
         "type": "object"
       },
+      "ProgressDayRequest": {
+        "additionalProperties": false,
+        "description": "Asking for the tasks merged on one day of a project (45.5).",
+        "properties": {
+          "day": {
+            "description": "The day whose merged tasks to list.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project."
+          }
+        },
+        "required": [
+          "project",
+          "day"
+        ],
+        "title": "ProgressDayRequest",
+        "type": "object"
+      },
       "ProgressRequest": {
         "additionalProperties": false,
         "description": "Asking for a project's progress.",
@@ -14414,19 +14587,6 @@
             "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
             "title": "All",
             "type": "boolean"
-          },
-          "day": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The day whose merged tasks to list (None: none).",
-            "title": "Day"
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -16182,6 +16342,175 @@
         "title": "Repo",
         "type": "object"
       },
+      "ReportRequest": {
+        "additionalProperties": false,
+        "description": "Writing a supervisor's report (45.33).",
+        "properties": {
+          "period_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the period it covers.",
+            "title": "Period From"
+          },
+          "period_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The end of the period it covers.",
+            "title": "Period To"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "session": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent's session, when it writes from one.",
+            "title": "Session"
+          },
+          "text": {
+            "description": "What it says, as markdown (1 to 16 KiB).",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReportRequest",
+        "type": "object"
+      },
+      "Reports": {
+        "additionalProperties": false,
+        "description": "Supervisor reports, newest first (45.33).",
+        "properties": {
+          "newer": {
+            "default": 0,
+            "description": "How many reports are newer than `until` (0 without `until`).",
+            "minimum": 0.0,
+            "title": "Newer",
+            "type": "integer"
+          },
+          "oldest_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The oldest report's time, for a date field's first day.",
+            "title": "Oldest At"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project asked for, or None for every project."
+          },
+          "reports": {
+            "description": "The page of reports, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AgentReportInfo"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "description": "How many reports there are in all, before the page.",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "Reports",
+        "type": "object"
+      },
+      "ReportsRequest": {
+        "additionalProperties": false,
+        "description": "Asking for supervisor reports, newest first, in pages (45.33).",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "How many to list at most (at most 100).",
+            "exclusiveMinimum": 0.0,
+            "maximum": 100.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "How many to skip first.",
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project they are of (None: every project the caller may read)."
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only reports whose `at` is before this time (the end of a local day).",
+            "title": "Until"
+          }
+        },
+        "title": "ReportsRequest",
+        "type": "object"
+      },
       "RequestURL": {
         "type": "string"
       },
@@ -17900,14 +18229,6 @@
         "additionalProperties": false,
         "description": "A schedule.",
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "actions": {
             "description": "The actions it runs when it fires.",
             "items": {
@@ -19317,6 +19638,17 @@
             "description": "The host it runs on.",
             "title": "Host"
           },
+          "like": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Take how it runs (machine, harness, options, model, fallbacks and limits) from this\nagent. A maker without `orch.admin` may only use itself, one below it, or one of its own."
+          },
           "manager": {
             "anyOf": [
               {
@@ -19537,6 +19869,17 @@
               }
             ],
             "title": "Automations"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
           },
           "changes": {
             "anyOf": [
@@ -20399,14 +20742,6 @@
       "SetScheduleRequestBody": {
         "additionalProperties": false,
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "actions": {
             "anyOf": [
               {
@@ -20512,14 +20847,6 @@
       "SetSubscriptionRequestBody": {
         "additionalProperties": false,
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "accounts": {
             "anyOf": [
               {
@@ -21900,14 +22227,6 @@
         "additionalProperties": false,
         "description": "A subscription.",
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "accounts": {
             "anyOf": [
               {
@@ -36774,6 +37093,103 @@
         ]
       }
     },
+    "/plugins/orch/delete_report": {
+      "post": {
+        "description": "Delete a supervisor's report (45.33): its author or somebody who may write to its\nproject may do so.",
+        "operationId": "orch_delete_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a supervisor's report (45.33): its author or somebody who may write to its",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/drop_action": {
       "post": {
         "description": "Drop something that is not going to be done, with the reason.",
@@ -40323,6 +40739,103 @@
         ]
       }
     },
+    "/plugins/orch/progress_day": {
+      "post": {
+        "description": "The tasks merged on one day of a project (45.5), reading only that day.",
+        "operationId": "orch_progress_day",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgressDayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The tasks merged on one day of a project (45.5), reading only that day.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/promote": {
       "post": {
         "description": "Mark the tasks a promotion carried done (28.3), after its pull merged: `note` is written\non each as a `progress` note. A task that is not `merged` is refused.",
@@ -41191,6 +41704,200 @@
           }
         ],
         "summary": "Add a follow-up to a question's thread, from either side.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/report": {
+      "post": {
+        "description": "Write a supervisor's report (45.33): what is going on, for the project's dashboard.",
+        "operationId": "orch_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Write a supervisor's report (45.33): what is going on, for the project's dashboard.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/reports": {
+      "post": {
+        "description": "Supervisor reports, newest first, in pages (45.33), for one project or for every\nproject the caller may read (whole projects only).",
+        "operationId": "orch_reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reports"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Supervisor reports, newest first, in pages (45.33), for one project or for every",
         "tags": [
           "orch"
         ]
@@ -42556,7 +43263,7 @@
     },
     "/plugins/orch/set_agent": {
       "post": {
-        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (admin).\n\nA new agent belongs to whoever makes it (the person behind an agent or a chat caller).\nOnly a hub admin or the server's owner may give an agent to somebody else; only the\nserver's owner may give it to the server's owner (`owner: \"\"` is None). When the owner\nchanges, the agent's tokens are deleted, since it then acts with the new owner's rights.\nA manager must be another agent whose role is manager, and no chain of managers may\nreach itself (what storing one checks).",
+        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (62.14).\n\nAnyone with `orch.agents` may do this, within what it holds itself: a maker without\n`orch.admin` can only use `like` on itself, one below it or one of its own; it cannot\nhand on a role or a project it does not hold, cannot change the machine, harness,\noptions, model connection or limits, cannot edit itself or one above it, and is\ncounted against `agents_per_maker`. A hub admin or the server's owner is not bound\nby those limits.",
         "operationId": "orch_set_agent",
         "requestBody": {
           "content": {

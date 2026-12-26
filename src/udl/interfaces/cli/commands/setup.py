@@ -27,7 +27,7 @@ def setup(ctx: typer.Context, as_json: JsonOption = False) -> None:
         me = answer if isinstance(answer, Me) else Me.model_validate(answer.model_dump())
         remote = ops.remote if isinstance(ops, RemoteHubOperations) else None
         return setup_for(
-            base_url=remote.url if remote is not None else runtime.settings.public_url,
+            base_url=me.public_url,
             workspace=runtime.workspace
             or (remote.workspace if remote is not None else None)
             or "default",
