@@ -28,13 +28,14 @@ from support.runners import FakeRunner, FakeRunnerOptions, Sessions, Turn
 from udl.automations.models import EventList
 from udl.config import APISettings, DBConnectionConfig
 from udl.core.service import UDLService
-from udl.errors import DoesNotExist
+from udl.errors import DoesNotExist, NotAllowed
 from udl.hosts.shell import HostShell
 from udl.plugins.apps.base import AppContext, AppEvents, AppRecords
 from udl.plugins.apps.orch import events as orch_events
+from udl.plugins.apps.orch import reading as orch_reading
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.dispatcher import Dispatcher
-from udl.plugins.apps.orch.models import QUEUED, Principal
+from udl.plugins.apps.orch.models import QUEUED, NoteKind, OwnerKind, Principal
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -42,6 +43,7 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    NoteRecords,
     Project,
     ProjectRecords,
     SessionRecords,
@@ -182,13 +184,7 @@ async def service(tmp_path: Path) -> AsyncGenerator[UDLService]:
         yield running
 
 
-async def run_ticks(
-    service: UDLService,
-    clock: FakeClock,
-    *,
-    ticks: int = 4,
-    step: timedelta = timedelta(seconds=31),
-) -> None:
+async def make_dispatcher(service: UDLService, clock: FakeClock) -> Dispatcher:
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
     ctx = AppContext(
@@ -201,12 +197,22 @@ async def run_ticks(
         settings=OrchSettings(),
         stop=asyncio.Event(),
     )
-    found = Dispatcher(
+    return Dispatcher(
         ctx,
         harnesses=app.harnesses,
         prepare=fake_prepare,
         tick=timedelta(seconds=30),
     )
+
+
+async def run_ticks(
+    service: UDLService,
+    clock: FakeClock,
+    *,
+    ticks: int = 4,
+    step: timedelta = timedelta(seconds=31),
+) -> None:
+    found = await make_dispatcher(service, clock)
     running = asyncio.ensure_future(found.run())
     try:
         for _ in range(ticks):
@@ -320,7 +326,6 @@ async def test_a_sign_in_removed_while_in_use_is_refused_with_a_sentence(
     await run_ticks(service, clock, ticks=1)
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
-    from udl.errors import NotAllowed
     from udl.plugins.runners.manage import RemoveSignInRequest
 
     with pytest.raises(NotAllowed, match="is used by"):
@@ -329,3 +334,43 @@ async def test_a_sign_in_removed_while_in_use_is_refused_with_a_sentence(
         )
     with pytest.raises(DoesNotExist, match="There is no sign-in"):
         await app.harnesses.sign_in_record("local", "fake", "Gone")
+
+
+async def test_a_session_whose_sign_in_right_was_taken_away_gets_one_note_and_stands_still(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    records = AppRecords(service.db)
+    agent = await AgentRecords(records).agent(AGENT)
+    task = await TaskRecords(records).task("udl", TASK)
+    assert agent is not None
+    assert task is not None
+    session = AgentSession(
+        agent=AGENT,
+        project="udl",
+        task=TASK,
+        ref=SessionRef(runner="fake", id="s-one", cwd="/work", host="local"),
+        state=SessionState.RUNNING,
+        sign_in="One",
+    )
+    await SessionRecords(records).save_session(session)
+    allowed = False
+
+    async def may_use(*_args: object, **_kwargs: object) -> bool:
+        return allowed
+
+    monkeypatch.setattr(orch_reading, "may_use_sign_in", may_use)
+    dispatcher = await make_dispatcher(service, clock)
+    with pytest.raises(NotAllowed, match="may not use the sign-in"):
+        await dispatcher._check_session_sign_in(agent, session, task)
+    with pytest.raises(NotAllowed, match="may not use the sign-in"):
+        await dispatcher._check_session_sign_in(agent, session, task)
+    notes = await NoteRecords(records).for_owner(OwnerKind.TASK, task.id)
+    said = [one for one in notes if one.note_kind is NoteKind.SYSTEM and "may not use" in one.text]
+    assert len(said) == 1
+    before = len(PROMPTS)
+    await run_ticks(service, clock, ticks=3)
+    assert len(PROMPTS) == before
+    allowed = True
+    await run_ticks(service, clock, ticks=3)
+    assert len(PROMPTS) > before
