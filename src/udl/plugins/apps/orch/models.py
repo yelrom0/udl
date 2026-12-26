@@ -310,12 +310,27 @@ class ActionState(StrEnum):
     DROPPED = "dropped"
 
 
-type State = Literal[
-    "open", "queued", "in_progress", "blocked", "ready", "merged", "done", "moved", "cancelled"
-]
-"""A task's state (the Concepts table in planning/archive/02-agent-orchastrator.md)."""
+class State(StrEnum):
+    """A task's state (the Concepts table in planning/archive/02-agent-orchastrator.md)."""
 
-STATE: Final[tuple[State, ...]] = get_args(State.__value__)
+    OPEN = "open"
+    QUEUED = "queued"
+    IN_PROGRESS = "in_progress"
+    BLOCKED = "blocked"
+    READY = "ready"
+    MERGED = "merged"
+    DONE = "done"
+    MOVED = "moved"
+    CANCELLED = "cancelled"
+
+    def __str__(self) -> str:
+        return self.value
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
+STATE: Final[tuple[State, ...]] = tuple(State)
 """Every state a task is in (read from `State`, so there is one list of them)."""
 
 type Role = Literal["assign", "start", "block", "ready", "merge", "review", "move", "cancel"]
@@ -390,31 +405,31 @@ STATE_MARK: Final[dict[str, str]] = {
 in progress, `[!]` blocked, `[r]` ready, `[~]` merged, `[x]` done, `[m]` moved, and none for a
 cancelled task."""
 
-OPEN: Final = "open"
+OPEN: Final = State.OPEN
 """A task nobody has taken: not assigned (the Concepts table's first state)."""
 
-IN_PROGRESS: Final = "in_progress"
+IN_PROGRESS: Final = State.IN_PROGRESS
 """A task the agent is on."""
 
-QUEUED: Final = "queued"
+QUEUED: Final = State.QUEUED
 """A task in an agent's queue."""
 
-BLOCKED: Final = "blocked"
+BLOCKED: Final = State.BLOCKED
 """A task only a human or a manager can unblock."""
 
-READY: Final = "ready"
+READY: Final = State.READY
 """A task whose PR is green, waiting to be merged."""
 
-MERGED: Final = "merged"
+MERGED: Final = State.MERGED
 """A task merged into its repo's base branch."""
 
-DONE: Final = "done"
+DONE: Final = State.DONE
 """A task reviewed against its spec (a reviewer's or a human's mark)."""
 
-MOVED: Final = "moved"
+MOVED: Final = State.MOVED
 """A task taken from one agent for another."""
 
-CANCELLED: Final = "cancelled"
+CANCELLED: Final = State.CANCELLED
 """A task that is not going to be done."""
 
 Size = Literal["S", "M", "L", "XL"]
@@ -768,7 +783,7 @@ class Task(_Model):
     task_kind: TaskKind = "build"
     """What kind of work it is: a build, a person's, or a review's. (Not `kind`: a record's
     `kind` is the name of its kind, and a field may not shadow it.)"""
-    state: State = OPEN
+    state: State = State.OPEN
     """Where it is (the Concepts table); set only by move() (orch.transitions)."""
     needs: list[str] = Field(default_factory=list)
     """The tasks that must be done first, by key."""

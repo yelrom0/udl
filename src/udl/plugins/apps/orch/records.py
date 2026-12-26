@@ -29,11 +29,11 @@ sit over it, so nothing here knows about a database.
 # System Imports
 import hashlib
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Final, Literal, Self
+from typing import Any, Final, Literal, Self
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
@@ -298,7 +298,7 @@ class Task(Record):
     Its `state` is set only by `orch.transitions.move()`: no code path writes it directly."""
 
     kind = "orch_task"
-    indexed = ("project", "feature", "key", "assignee", "position")
+    indexed = ("project", "feature", "key", "state", "assignee", "position")
     unique = (("project", "key"),)
 
     project: Name
@@ -314,7 +314,7 @@ class Task(Record):
     task_kind: TaskKind = "build"
     """What kind of work it is: a build, a person's, or a review's. (Not `kind`: `kind` is the
     record's own name.)"""
-    state: State = OPEN
+    state: State = State.OPEN
     """Where it is (the Concepts table); set only by move() (orch.transitions)."""
     needs: list[str] = Field(default_factory=list)
     """The tasks that must be done first, by key."""
@@ -344,6 +344,11 @@ class Task(Record):
     """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
     in meaning, a list in storage: every database plugin keeps a record as JSON)."""
 
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        if update is not None and "state" in update and isinstance(update["state"], str):
+            update = {**update, "state": State(update["state"])}
+        return super().model_copy(update=update, deep=deep)
+
     @classmethod
     def example(cls) -> Self:
         return cls(
@@ -352,7 +357,7 @@ class Task(Record):
             key="26.2",
             title="Projects and repos",
             spec="The plan's 26.2 card.",
-            state="merged",
+            state=MERGED,
             needs=["26.1"],
             repo="udl",
             tags=["docs", "ui"],
@@ -1942,7 +1947,7 @@ class TaskRecords:
         return await self._records.delete(Task, task.id)
 
 
-def _status_of(states: set[str]) -> FeatureStatus | None:
+def _status_of(states: set[State]) -> FeatureStatus | None:
     """The status a feature's tasks give it: `done` when all of them are done or cancelled,
     `active` once one is past `open`, `planned` while they are all open. None when it has no
     tasks at all (there is nothing to say)."""

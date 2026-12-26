@@ -31,6 +31,7 @@ from udl.plugins.apps.orch.models import (
     READY,
     STATE,
     Principal,
+    State,
 )
 from udl.plugins.apps.orch.records import Task
 
@@ -138,7 +139,7 @@ def move(
             )
     return task.model_copy(
         update={
-            "state": to,
+            "state": State(to),
             "blocked_on": note if to == BLOCKED else None,
             "assignee": None if to == MOVED else task.assignee,
             "updated_by": who,
