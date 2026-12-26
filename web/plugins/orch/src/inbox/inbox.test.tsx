@@ -140,9 +140,7 @@ function given(
 /** The page, rendered, and read once. */
 async function drawn(answers: (JsonValue | Promise<JsonValue>)[] = [inbox()]): Promise<void> {
 	render(<InboxPage {...given(answers)} />);
-	await waitFor(() => {
-		expect(screen.queryByRole("navigation", { name: "Contents" })).not.toBeNull();
-	});
+	await screen.findByRole("region", { name: "Ready to merge" });
 }
 
 /** The text of a card, by the name it is given. */

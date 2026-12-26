@@ -20,10 +20,24 @@ interface Warm {
 
 const warm = new Map<string, Warm>();
 
-/** What a shell store says when it is one the kept stores are emptied for. */
-interface ShellStore {
-	getState?: () => unknown;
-	subscribe?: (listener: (state: unknown) => void) => () => void;
+/** Whether `value` is a shell store's state carrying a person's `id`. */
+function hasId(value: unknown): value is { id: unknown } {
+	return typeof value === "object" && value !== null && "id" in value;
+}
+
+/** Whether a kept store's state says the page was refused. */
+function isRefused(value: unknown): boolean {
+	return (
+		typeof value === "object" && value !== null && "refused" in value && value.refused === true
+	);
+}
+
+/** The id in a person store's state, or null when there is none. */
+function idOf(value: unknown): string | null {
+	if (!hasId(value) || typeof value.id !== "string") {
+		return null;
+	}
+	return value.id;
 }
 
 /** Empty the kept stores when the shell signs out or another person signs in. */
@@ -32,12 +46,11 @@ function watchShell(ctx: UIContext): void {
 		return;
 	}
 	watching.add(ctx);
-	const stores = ctx.stores as Readonly<Record<string, ShellStore | undefined>>;
-	const person = stores.person;
-	if (person?.subscribe !== undefined) {
-		let was = (person.getState?.() as { id?: string | null } | undefined)?.id ?? null;
+	const person = ctx.stores.person;
+	if (person !== undefined) {
+		let was = idOf(person.getState());
 		person.subscribe((next) => {
-			const now = (next as { id?: string | null } | undefined)?.id ?? null;
+			const now = idOf(next);
 			if (now !== was) {
 				was = now;
 				clearKept();
@@ -74,8 +87,11 @@ export function keptKeys(): string[] {
 	return [...entries.keys()];
 }
 
-/** What a kept store had last time, or `initial` when there is none. */
-export function peekKept<T>(key: string, initial: T): T {
+/** What a kept store had last time, or `initial` when there is none or it is another workspace's. */
+export function peekKept<T>(key: string, initial: T, inWorkspace = workspace): T {
+	if (inWorkspace !== workspace) {
+		return initial;
+	}
 	return (entries.get(key)?.state as T | undefined) ?? initial;
 }
 
@@ -125,7 +141,7 @@ export function openKept<T>(
 		if (stopped) {
 			return;
 		}
-		if ((next as { refused?: boolean }).refused === true) {
+		if (isRefused(next)) {
 			entry.state = initial;
 			return;
 		}
@@ -144,7 +160,7 @@ export function openKept<T>(
 			unsubscribe();
 			inner.stop();
 			const last = inner.store.getState();
-			entry.state = (last as { refused?: boolean }).refused === true ? initial : last;
+			entry.state = isRefused(last) ? initial : last;
 		},
 	};
 }

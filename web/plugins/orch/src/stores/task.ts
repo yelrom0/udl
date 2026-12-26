@@ -98,7 +98,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 								error: messageOf(error),
 								refused: true,
 							}
-						: { ...was, error: messageOf(error), refused: was.refused },
+						: { ...was, error: messageOf(error) },
 				);
 			}
 		},

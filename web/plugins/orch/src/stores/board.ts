@@ -60,23 +60,27 @@ const WATCHED: readonly string[] = [
 
 /** The board's four lists (29.4), read when the store is made and again when any of them moves. */
 export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loaded<BoardState> {
-	const store = createStore<BoardState>(
-		() =>
-			start ?? {
-				project: "",
-				features: [] as readonly Feature[],
-				tasks: [] as readonly Task[],
-				agents: [] as readonly Agent[],
-				suggestions: [] as readonly Suggestion[],
-				merge: mergeListOf(undefined),
-				progress: progressOf(undefined),
-				error: null,
-				refused: false,
-				partErrors: {},
-				arrived: NO_PART_ARRIVED,
-			},
-	);
+	const store = createStore<BoardState>(() => {
+		const base: BoardState = start ?? {
+			project: wanted,
+			features: [] as readonly Feature[],
+			tasks: [] as readonly Task[],
+			agents: [] as readonly Agent[],
+			suggestions: [] as readonly Suggestion[],
+			merge: mergeListOf(undefined),
+			progress: progressOf(undefined),
+			error: null,
+			refused: false,
+			partErrors: {},
+			arrived: NO_PART_ARRIVED,
+		};
+		// (A new store knows the project it was asked for from its first draw, even when its
+		// initial state is the shared empty one.)
+		return base.project === "" && wanted !== "" ? { ...base, project: wanted } : base;
+	});
 	let stopped = false;
+	// (A whole-board refusal in this read: no part that answers later may bring anything back.)
+	let refusedInRead = false;
 	const say = (part: BoardPart, error: unknown): void => {
 		if (stopped) {
 			return;
@@ -89,6 +93,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 				const refusedParts = [...new Set([...(was.refusedParts ?? []), part])];
 				const whole = part === "features" || part === "tasks";
 				if (whole) {
+					refusedInRead = true;
 					return {
 						project: "",
 						features: [],
@@ -131,7 +136,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 		});
 	};
 	const got = (part: BoardPart, value: JsonValue): void => {
-		if (stopped) {
+		if (stopped || refusedInRead) {
 			return;
 		}
 		store.setState((was) => {
@@ -195,6 +200,19 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 			},
 		);
 	const reads = coalesced(async () => {
+		refusedInRead = false;
+		store.setState((was) =>
+			was.refused
+				? {
+						...was,
+						error: null,
+						refused: false,
+						refusedParts: [],
+						partErrors: {},
+						arrived: NO_PART_ARRIVED,
+					}
+				: was,
+		);
 		// (With the project known, everything is asked together. Without it, the features name
 		// the project first: every other read is asked for that project.)
 		if (wanted !== "") {
