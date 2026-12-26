@@ -371,6 +371,65 @@ async def test_records_are_listed_by_their_indexed_fields(
     assert [record.slug for record in listed] == wanted
 
 
+_AMONG_CASES: list[tuple[dict[str, frozenset[object]], list[str]]] = [
+    ({"status": frozenset({NoteStatus.DONE})}, ["b", "c"]),
+    ({"topic": frozenset({"inbox"})}, ["a", "c"]),
+    ({"count": frozenset({7, 99})}, ["c"]),
+    ({"owner": frozenset({UUID(int=10)})}, ["a"]),
+    ({"flag": frozenset({True})}, ["a"]),
+    ({"status": frozenset({NoteStatus.DONE}), "topic": frozenset({"outbox"})}, ["b"]),
+    ({"topic": frozenset({"nowhere"})}, []),
+    ({"topic": frozenset[str]()}, []),
+]
+
+
+@pytest.mark.parametrize(("among", "wanted"), _AMONG_CASES)
+async def test_records_are_listed_by_any_of_several_indexed_values(
+    db: DatabasePlugin, among: dict[str, frozenset[object]], wanted: list[str]
+) -> None:
+    await stored(
+        db,
+        note("inbox", "a", flag=True, owner=UUID(int=10), created_at=T0 + timedelta(seconds=3)),
+        note("outbox", "b", status="done", count=3, created_at=T0 + timedelta(seconds=2)),
+        note("inbox", "c", status="done", count=7, created_at=T0 + timedelta(seconds=1)),
+    )
+
+    listed = await db.list_records(Note, RecordQuery(among=among))
+
+    assert [record.slug for record in listed] == wanted
+
+
+async def test_among_goes_with_where_limit_and_order(db: DatabasePlugin) -> None:
+    await stored(
+        db,
+        note("inbox", "a", status="done", count=1, created_at=T0 + timedelta(seconds=3)),
+        note("inbox", "b", status="done", count=3, created_at=T0 + timedelta(seconds=2)),
+        note("inbox", "c", status="open", count=9, created_at=T0 + timedelta(seconds=1)),
+        note("outbox", "d", status="done", count=9, created_at=T0),
+    )
+
+    listed = await db.list_records(
+        Note,
+        RecordQuery(
+            among={"status": frozenset({NoteStatus.DONE})},
+            where={"topic": "inbox"},
+            order_by="count",
+            limit=1,
+        ),
+    )
+
+    assert [record.slug for record in listed] == ["b"]
+
+
+async def test_among_refuses_a_field_that_is_not_indexed_and_a_bad_value(
+    db: DatabasePlugin,
+) -> None:
+    with pytest.raises(ValueError, match="not looked up"):
+        await db.list_records(Note, RecordQuery(among={"body": frozenset({"x"})}))
+    with pytest.raises(ValueError, match="validation error"):
+        await db.list_records(Note, RecordQuery(among={"status": frozenset({"bogus"})}))
+
+
 async def test_records_are_listed_since_and_until_when_they_were_made(db: DatabasePlugin) -> None:
     records = await stored(db, *(note(created_at=T0 + timedelta(minutes=n)) for n in range(5)))
 

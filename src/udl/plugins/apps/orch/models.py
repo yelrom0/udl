@@ -2236,6 +2236,8 @@ class ListFeaturesRequest(_Model):
 
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+    brief: bool = False
+    """Leave every feature's spec empty (the answer says `brief` too)."""
 
 
 class Features(_Model):
@@ -2247,6 +2249,8 @@ class Features(_Model):
     """The features themselves."""
     totals: Totals = Field(default_factory=Totals)
     """The project's points: what its features' tasks come to (26.8)."""
+    brief: bool = False
+    """Whether the features were sent without their specs."""
 
 
 class GetFeatureRequest(_Model):
@@ -2307,6 +2311,8 @@ class ListTasksRequest(_Model):
     """Only the tasks whose title or spec holds this text."""
     tag: Tag | None = None
     """Only the tasks carrying this tag (29.15)."""
+    brief: bool = False
+    """Leave every task's spec empty (the answer says `brief` too)."""
 
 
 class Tasks(_Model):
@@ -2316,6 +2322,8 @@ class Tasks(_Model):
     """The project they are of."""
     tasks: list[Task] = Field(default_factory=list[Task])
     """The tasks themselves."""
+    brief: bool = False
+    """Whether the tasks were sent without their specs."""
 
 
 class SearchRequest(_Model):
