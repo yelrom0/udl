@@ -8,6 +8,7 @@ A guest sees only the projects they are a member of in orch's lists (32.7).
 
 # System Imports
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -38,6 +39,8 @@ from udl.plugins.apps.orch.models import (
     Actions,
     Features,
     FoundTasks,
+    GatePurpose,
+    GateState,
     Inbox,
     MergeList,
     MergePolicy,
@@ -51,6 +54,8 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    GateJob,
+    GateJobRecords,
     HostIssue,
     HumanAction,
     Project,
@@ -550,5 +555,54 @@ async def test_a_guest_bound_to_one_feature_sees_only_that_feature_and_its_work(
             await service.call("orch_get_task", {"project": "udl", "key": "1.1"})
         with pytest.raises(DoesNotExist):
             await service.call("orch_get_task", {"project": "other", "key": "1.1"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_guest_is_not_told_about_another_project_s_waiting_gate_jobs(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(Agent(name="doer", title="doer", runner="fake"))
+    jobs = GateJobRecords(records)
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+
+    async def waiting(project: str, task: str, count: int) -> None:
+        for _ in range(count):
+            await jobs.save(
+                GateJob(
+                    project=project,
+                    task=task,
+                    agent="doer",
+                    host="local",
+                    purpose=GatePurpose.PUSH,
+                    state=GateState.WAITING,
+                    queued_at=now,
+                )
+            )
+
+    await waiting("other", "1.1", 3)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert listed.note == ""
+
+        await waiting("udl", "26.1", 3)
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert "local has 3 gate jobs waiting" in listed.note
+    finally:
+        current_principal.reset(token)
     finally:
         current_principal.reset(token)

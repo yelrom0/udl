@@ -273,6 +273,89 @@ async def test_a_closed_pull_below_blocks_the_upper_task(
     assert "closed" in blocked.blocked_on
 
 
+async def test_a_closed_pull_below_then_a_new_open_one_lets_the_upper_task_push(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper, path = await _stacked(records, repo, home, below, "F-1.2")
+    links = LinkRecords(records)
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/57",
+        state=PullState(state="closed"),
+    )
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/61",
+        state=PullState(state="open"),
+    )
+    saved = await TaskRecords(records).task("udl", upper.key)
+    assert saved is not None
+    check = await check_push(saved, repo=repo, shell=shell_for(_host(home)), records=records)
+    assert check.base == git("rev-parse", f"origin/{below.branch}", cwd=home / "checkout")
+    log = git("log", "--format=%s", "origin/main..HEAD", cwd=path)
+    assert "feat: F-1.1" in log.splitlines()
+    assert "feat: F-1.2" in log.splitlines()
+
+
+async def test_merge_after_names_the_open_pull_not_an_older_closed_one(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    from udl.plugins.apps.orch.workspace import _merge_after  # pyright: ignore[reportPrivateUsage]
+
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    upper = await _task(records, "F-1.2", needs=[below.key])
+    links = LinkRecords(records)
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/57",
+        state=PullState(state="closed"),
+    )
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner=below.key,
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/61",
+        state=PullState(state="open"),
+    )
+
+    assert await _merge_after(upper, records=records) == ["Merge after #61"]
+
+
+async def test_a_cancelled_task_blocks_the_whole_chain_above_it(
+    store: tuple[AppRecords, Repo], home: Path
+) -> None:
+    records, repo = store
+    below, _ = await _ready_worktree(records, repo, home, "F-1.1")
+    middle, middle_path = await _stacked(records, repo, home, below, "F-1.2")
+    assert middle.branch is not None
+    git("push", "origin", f"{middle.branch}:refs/heads/{middle.branch}", cwd=middle_path)
+    top, _ = await _stacked(records, repo, home, middle, "F-1.3")
+    await TaskRecords(records).move(
+        await TaskRecords(records).task("udl", below.key) or below,
+        CANCELLED,
+        by=Principal(kind="human", name="user:test"),
+    )
+    for key in (middle.key, top.key):
+        blocked = await TaskRecords(records).task("udl", key)
+        assert blocked is not None
+        assert blocked.state == BLOCKED
+        assert blocked.blocked_on is not None
+        assert "cancelled" in blocked.blocked_on
+
+
 async def test_closing_the_below_pull_blocks_the_upper_task(
     store: tuple[AppRecords, Repo], home: Path
 ) -> None:
@@ -379,38 +462,17 @@ async def test_a_task_above_is_not_ready_to_merge_while_below_is_unmerged() -> N
     assert any("F-1.1" in one for one in found.blockers)
 
 
-def test_stacking_needs_stack_on_exactly_one_unmerged_need() -> None:
-    from udl.plugins.apps.orch.models import OPEN
-    from udl.plugins.apps.orch.stacking import stack_below
-
-    below = Task(project="udl", feature="F-1", key="F-1.1", title="one", state=READY)
-    other = Task(project="udl", feature="F-1", key="F-1.2", title="two", state=READY)
-    task = Task(
-        project="udl",
-        feature="F-1",
-        key="F-1.3",
-        title="three",
-        needs=["F-1.1", "F-1.2"],
-        state=OPEN,
-    )
-    by_key = {one.key: one for one in (below, other, task)}
-    assert stack_below(task, by_key, stack=True, stackable={"F-1.1", "F-1.2"}) is None
-    one = Task(project="udl", feature="F-1", key="F-1.4", title="four", needs=["F-1.1"], state=OPEN)
-    assert stack_below(one, {**by_key, one.key: one}, stack=True, stackable={"F-1.1"}) == below
-    assert stack_below(one, {**by_key, one.key: one}, stack=False, stackable={"F-1.1"}) is None
-
-
 def test_a_stack_holds_at_most_three_tasks() -> None:
     from udl.plugins.apps.orch.models import OPEN
-    from udl.plugins.apps.orch.stacking import stack_below
+    from udl.plugins.apps.orch.stacking import fits_stack
 
     a = Task(project="udl", feature="F-1", key="F-1.1", title="a", state=READY)
     b = Task(project="udl", feature="F-1", key="F-1.2", title="b", needs=["F-1.1"], state=READY)
     c = Task(project="udl", feature="F-1", key="F-1.3", title="c", needs=["F-1.2"], state=OPEN)
     d = Task(project="udl", feature="F-1", key="F-1.4", title="d", needs=["F-1.3"], state=OPEN)
     by_key = {one.key: one for one in (a, b, c, d)}
-    assert stack_below(c, by_key, stack=True, stackable={"F-1.2"}) == b
-    assert stack_below(d, by_key, stack=True, stackable={"F-1.3"}) is None
+    assert fits_stack(c, by_key) is True
+    assert fits_stack(d, by_key) is False
 
 
 async def test_a_merged_pull_needed_uses_the_base_branch_before_its_state_moves(
