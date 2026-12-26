@@ -7,9 +7,12 @@ The local fixture site that the downloader integration tests run against
 """
 
 # System Imports
+import errno
+import ipaddress
 import json
+import socket
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 # Package Imports
 import httpx
@@ -19,7 +22,14 @@ from playwright.sync_api import Error as PlaywrightError
 from selectolax.lexbor import LexborHTMLParser
 
 # Local Imports
-from support.fixture_site import COOKIE_NAME, COOKIE_VALUE, SLOW_SIZE, FixtureSite, Page
+from support.fixture_site import (
+    COOKIE_NAME,
+    COOKIE_VALUE,
+    SLOW_SIZE,
+    FixtureSite,
+    Page,
+    has_ipv6_loopback,
+)
 
 
 def src_of(html: str, selector: str) -> str:
@@ -29,6 +39,39 @@ def src_of(html: str, selector: str) -> str:
     src = node.attributes.get("src")
     assert src, f"{selector!r} has no src"
     return src
+
+
+def test_the_fixture_site_answers_on_both_loopback_addresses(fixture_site: FixtureSite) -> None:
+    port = urlsplit(fixture_site.url("/")).port
+    assert port is not None
+    hosts = ["127.0.0.1", "[::1]"] if has_ipv6_loopback() else ["127.0.0.1"]
+    for host in hosts:
+        response = httpx.get(f"http://{host}:{port}{Page.DIRECT_FILE}")
+        assert response.status_code == 200
+
+
+def test_the_fixture_site_listens_only_on_loopback(fixture_site: FixtureSite) -> None:
+    addresses = fixture_site.addresses()
+    expected = {ipaddress.ip_address("127.0.0.1")}
+    if has_ipv6_loopback():
+        expected.add(ipaddress.ip_address("::1"))
+    assert set(addresses) == expected
+    assert all(address.is_loopback for address in addresses)
+
+
+@pytest.mark.parametrize("code", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT])
+def test_a_machine_without_ipv6_loopback_serves_127_0_0_1_alone(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from support import fixture_site as module
+
+    def no_ipv6(port: int) -> socket.socket:
+        raise OSError(code, "no IPv6 loopback")
+
+    monkeypatch.setattr(module, "_ipv6_loopback_probe", no_ipv6)
+    with module.FixtureSite.serve() as site:
+        assert site.addresses() == [ipaddress.ip_address("127.0.0.1")]
+        assert httpx.get(site.url(Page.DIRECT_FILE)).status_code == 200
 
 
 def test_the_direct_file_is_a_real_mp4(fixture_site: FixtureSite) -> None:

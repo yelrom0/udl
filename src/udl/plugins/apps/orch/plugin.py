@@ -79,8 +79,16 @@ from udl.plugins.apps.base import (
 )
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
+from udl.plugins.apps.orch import (
+    appgit,
+    guard_plan,
+    mentions,
+    name_rewrite,
+    names,
+    reading,
+    transitions,
+)
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
-from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, reading, transitions
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
@@ -160,7 +168,7 @@ from udl.plugins.apps.orch.events import (
 )
 from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.guard_defaults import guards_for
-from udl.plugins.apps.orch.guard_runs import GuardState
+from udl.plugins.apps.orch.guard_runs import GuardState, StepNotRun
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -5141,6 +5149,12 @@ class Orch(AppPlugin[OrchSettings]):
                 found = stored.Repo(project=project, name=request.name, **given)
             else:
                 found = found.model_copy(update=given)
+            if (
+                "account" in given
+                and self.service is not None
+                and await appgit.is_app_repo(self.service, found)
+            ):
+                appgit.require_git()
             return as_shape(Repo, await repos.save_repo(found))
 
     async def delete_repo(self, request: DeleteRepoRequest) -> Deleted:
@@ -9056,11 +9070,15 @@ class Orch(AppPlugin[OrchSettings]):
         service = self.service
         if service is None or task.repo is None:
             return None
-        repo = await stored.RepoRecords(self.records).repo(project, task.repo)
+        records = stored.RepoRecords(self.records)
+        repo = await records.repo(project, task.repo)
         if repo is None:
             return None
+        account_ref = await records.account_for(project, repo.github, service=service)
+        if account_ref is None:
+            return None
         try:
-            account = await service.accounts.get(repo.account)
+            account = await service.accounts.get(account_ref)
         except DoesNotExist:
             return None
         slug = account.options.get("app_slug")
@@ -9490,6 +9508,8 @@ class Orch(AppPlugin[OrchSettings]):
                     within=timedelta(minutes=self.settings.gate_minutes),
                     persist=False,
                 )
+            except StepNotRun as blocked:
+                raise NotAllowed(blocked.problem) from blocked
             except gates_jobs.GuardChangedWorktree as changed:
                 raise NotAllowed(changed.message) from changed
             result = await space.finish_push(
