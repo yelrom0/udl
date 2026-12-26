@@ -33,8 +33,7 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts.container import udl_id, remember_container_host
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.guard_runs import GuardResult
-from udl.plugins.apps.orch.models import GateState
+from udl.plugins.apps.orch.models import GateRun, GateState
 from udl.plugins.apps.orch.records import RepoRecords, TaskRecords
 from udl.plugins.apps.orch.workspace import run_gate
 from udl.plugins.requirements import Requirement
@@ -285,7 +284,7 @@ async def test_two_container_guards_of_one_step_each_have_their_own_copy(
     )
     outputs: list[str] = []
     for one in results:
-        assert isinstance(one, GuardResult), one
+        assert isinstance(one, GateRun), one
         assert one.exit_code == 0, one
         outputs.append(one.output.strip())
     assert outputs == ["short", "long"]
