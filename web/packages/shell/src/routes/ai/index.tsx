@@ -85,8 +85,14 @@ function AIPage() {
 	const mayRead = (plugin: string): boolean =>
 		mayReadPlugin(plugin, manifests, reads, hubAdmin, isPerson);
 	const hasModelPlugin =
-		shellRegistry.point("aiModel").every().some((one) => mayRead(one.plugin.name)) ||
-		shellRegistry.point("aiModels").every().some((one) => mayRead(one.plugin.name));
+		shellRegistry
+			.point("aiModel")
+			.every()
+			.some((one) => mayRead(one.plugin.name)) ||
+		shellRegistry
+			.point("aiModels")
+			.every()
+			.some((one) => mayRead(one.plugin.name));
 
 	useEffect(() => {
 		let live = true;

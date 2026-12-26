@@ -1,9 +1,9 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetPeopleForTests } from "../../people/store";
 import { onNavigate, routerNavigation } from "../../plugins/navigation";
 import { registerPlugins } from "../../plugins/shell";
-import { resetPeopleForTests } from "../../people/store";
 import { BASE } from "../../router";
 import { routeTree } from "../../routeTree.gen";
 import { setGenerated } from "../../stores/generated";
@@ -271,9 +271,7 @@ describe("the AI page", () => {
 		registerPlugins([PLUGIN]);
 		udl(() => undefined, { people: true, reads: ["ai"] });
 		draw("/ui/ai");
-		expect(
-			await screen.findByText("No plugin reports what a model has worked on."),
-		).toBeTruthy();
+		expect(await screen.findByText("No plugin reports what a model has worked on.")).toBeTruthy();
 		expect(calledPaths().filter((path) => path.startsWith("/plugins/orch"))).toEqual([]);
 	});
 
