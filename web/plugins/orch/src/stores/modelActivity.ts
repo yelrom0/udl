@@ -153,9 +153,6 @@ export function modelActivityStore(
 	let lastRead = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	const ask = (): void => {
-		if (stopped) {
-			return;
-		}
 		const wait = Math.max(0, MIN_GAP_MS - (Date.now() - lastRead));
 		if (wait === 0) {
 			lastRead = Date.now();
@@ -165,10 +162,8 @@ export function modelActivityStore(
 		if (timer === null) {
 			timer = setTimeout(() => {
 				timer = null;
-				if (!stopped) {
-					lastRead = Date.now();
-					void reads.ask();
-				}
+				lastRead = Date.now();
+				void reads.ask();
 			}, wait);
 		}
 	};

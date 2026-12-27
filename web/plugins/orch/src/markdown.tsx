@@ -499,34 +499,11 @@ export function Markdown({ text, prefix, compact = false, ctx, project, repo }: 
 			}
 			void requestReferences(ctx, project, repo ?? "", current, link).then(link);
 		};
-		let waitingForVisible = false;
-		const stopChanges = onReferencesChanged(ctx, project, () => {
-			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-				waitingForVisible = true;
-				return;
-			}
-			ask();
-		});
-		const onVisible = (): void => {
-			if (!waitingForVisible) {
-				return;
-			}
-			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-				return;
-			}
-			waitingForVisible = false;
-			ask();
-		};
-		if (typeof document !== "undefined") {
-			document.addEventListener("visibilitychange", onVisible);
-		}
+		const stopChanges = onReferencesChanged(ctx, project, ask);
 		void requestReferences(ctx, project, repo ?? "", refs, link).then(link);
 		return () => {
 			alive = false;
 			stopChanges();
-			if (typeof document !== "undefined") {
-				document.removeEventListener("visibilitychange", onVisible);
-			}
 		};
 	}, [shown, ctx, project, repo]);
 	return (

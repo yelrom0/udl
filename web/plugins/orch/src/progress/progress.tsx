@@ -454,7 +454,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 			)}
 			{shownLoaded && shownError === null && report !== null && forecast !== undefined && (
 				<>
-					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
 						<Stat
 							label={
 								cursorDay === null
@@ -504,7 +504,6 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 							note="actual ÷ estimate, last 20"
 							value={times(report.estimate_ratio)}
 						/>
-						{report.tasks != null && <TasksCard project={report.project} tasks={report.tasks} />}
 					</div>
 					<div className="grid gap-4 xl:grid-cols-3">
 						<div className="flex min-w-0 flex-col gap-4 xl:col-span-2">
@@ -610,6 +609,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 							</Card>
 						</div>
 						<div className="flex min-w-0 flex-col gap-4">
+							{report.tasks != null && <TasksCard project={report.project} tasks={report.tasks} />}
 							<Card aside="points merged" name="By feature" title="By feature">
 								{report.features.length === 0 ? (
 									<Said>No feature has points yet.</Said>
