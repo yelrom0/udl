@@ -3,6 +3,7 @@
 # System Imports
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 # Local Imports
 from udl.hosts.container import ContainerShell, Mount, container_argv
 from udl.hosts.shell import Host, LocalShell
+from udl.process import ProcessResult
 
 
 def fake_engine(tmp_path: Path, name: str = "docker") -> Path:
@@ -35,6 +37,46 @@ def fake_engine(tmp_path: Path, name: str = "docker") -> Path:
 def last_call(log: Path) -> list[str]:
     lines = log.read_text().splitlines()
     return json.loads(lines[-1])
+
+
+class RecordingShell(LocalShell):
+    """A base shell that records each command and its time and answers at once."""
+
+    def __init__(self, host: Host, *, start_times_out: bool = False) -> None:
+        super().__init__(host)
+        self.commands: list[tuple[list[str], timedelta | None]] = []
+        self.clock = timedelta(0)
+        self.start_times_out = start_times_out
+
+    async def run(
+        self,
+        argv: Any,
+        *,
+        cwd: str | None = None,
+        env: Any = None,
+        secret_env: Any = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        cancel: Any = None,
+        check: bool = True,
+        tail: bool = False,
+        limits: Any = None,
+        unit: str | None = None,
+    ) -> ProcessResult:
+        command = list(argv)
+        self.commands.append((command, within))
+        if len(command) > 1 and command[1] == "image":
+            return ProcessResult(returncode=1, stdout="", stderr="missing")
+        if len(command) > 1 and command[1] == "pull":
+            self.clock += timedelta(seconds=5)
+            return ProcessResult(returncode=0, stdout="pulled\n", stderr="")
+        if len(command) > 1 and command[1] == "start":
+            if self.start_times_out:
+                raise TimeoutError
+            return ProcessResult(returncode=0, stdout="ok\n", stderr="")
+        if len(command) > 1 and command[1] == "inspect":
+            return ProcessResult(returncode=0, stdout="0 false\n", stderr="")
+        return ProcessResult(returncode=0, stdout="", stderr="")
 
 
 def test_container_argv_refuses_an_image_option_and_bad_mount_paths(tmp_path: Path) -> None:
@@ -405,26 +447,12 @@ async def test_make_copy_checks_out_the_sha_without_running_the_repos_programs(
 
 
 async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> None:
-    from udl.hosts.container import ContainerShell
-    from udl.hosts.shell import Host
-
-    log = tmp_path / "engine.log"
-    engine = tmp_path / "engine"
-    engine.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, sys, time\n"
-        f"with open({str(log)!r}, 'a') as out:\n"
-        "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1] == 'start':\n"
-        "    time.sleep(5)\n"
-        "print('ok')\n"
-    )
-    engine.chmod(0o755)
     copy = tmp_path / "copy"
     copy.mkdir()
+    base = RecordingShell(Host.local(str(tmp_path)), start_times_out=True)
     shell = ContainerShell(
-        LocalShell(Host.local(str(tmp_path))),
-        engine=str(engine),
+        base,
+        engine="docker",
         engine_name="docker",
         image="img",
         job_id="job-1",
@@ -432,15 +460,13 @@ async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> 
         env={},
         user=None,
     )
-    from datetime import timedelta
-
     with pytest.raises(TimeoutError):
         await shell.run(["sleep"], cwd=str(copy), within=timedelta(seconds=0.2))
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert any(one[0] == "create" for one in calls), calls
-    created = next(one for one in calls if one[0] == "create")
+    calls = [command for command, _ in base.commands]
+    assert any(one[1] == "create" for one in calls), calls
+    created = next(one for one in calls if one[1] == "create")
     name = created[created.index("--name") + 1]
-    assert ["rm", "-f", "-v", name] in calls
+    assert ["docker", "rm", "-f", "-v", name] in calls
 
 
 async def test_a_missing_image_that_cannot_be_pulled_is_refused(tmp_path: Path) -> None:
@@ -594,31 +620,12 @@ async def test_cache_volumes_are_per_task_and_a_branch_never_writes_the_base_cac
 
 
 async def test_a_slow_pull_does_not_count_as_the_guards_time(tmp_path: Path) -> None:
-    from datetime import timedelta
-
-    from udl.hosts.container import ContainerShell
-    from udl.hosts.shell import Host
-
-    engine = tmp_path / "engine"
-    engine.write_text(
-        "#!/usr/bin/env python3\n"
-        "import sys, time\n"
-        "if sys.argv[1] == 'image':\n"
-        "    sys.exit(1)\n"
-        "if sys.argv[1] == 'pull':\n"
-        "    time.sleep(0.5)\n"
-        "    print('pulled')\n"
-        "    sys.exit(0)\n"
-        "if sys.argv[1] == 'inspect' and sys.argv[2] == '--format':\n"
-        "    print('0 false')\n"
-        "sys.exit(0)\n"
-    )
-    engine.chmod(0o755)
     copy = tmp_path / "copy"
     copy.mkdir()
+    base = RecordingShell(Host.local(str(tmp_path)))
     shell = ContainerShell(
-        LocalShell(Host.local(str(tmp_path))),
-        engine=str(engine),
+        base,
+        engine="docker",
         engine_name="docker",
         image="img",
         job_id="job-1",
@@ -626,8 +633,14 @@ async def test_a_slow_pull_does_not_count_as_the_guards_time(tmp_path: Path) -> 
         env={},
         user=None,
     )
-    result = await shell.run(["true"], cwd=str(copy), within=timedelta(seconds=0.2))
+    asked = timedelta(seconds=0.2)
+    result = await shell.run(["true"], cwd=str(copy), within=asked)
     assert result.returncode == 0
+    commands = {command[1]: within for command, within in base.commands if len(command) > 1}
+    assert commands["pull"] == timedelta(minutes=60)
+    assert commands["pull"] != asked
+    assert commands["start"] == asked
+    assert base.clock > asked
 
 
 async def test_remove_copy_does_not_follow_a_symlink_and_removes_unreadable_folders(

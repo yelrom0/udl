@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { JsonValue } from "@udl/ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { ModelActivity, ModelsInUse } from "./modelActivity";
 import { modelActivityStore } from "./stores/modelActivity";
@@ -205,6 +206,58 @@ describe("a model page's reads", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("refresh clears a waiting timer and reads again; stop clears it too", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx(() => ({ now: [], recent: [], total: 0 }));
+			const store = modelActivityStore(fake.ctx, "", "m", "", "", 0);
+			const reads = () => fake.calls.filter((one) => one.name === "orch_model_activity").length;
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+			expect(fake.calls[0]?.request).not.toHaveProperty("provider");
+			fake.emit("orch.session.started", {});
+			const refreshing = store.refresh();
+			await vi.advanceTimersByTimeAsync(2000);
+			await refreshing;
+			expect(reads()).toBe(2);
+			fake.emit("orch.session.ended", {});
+			store.stop();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(reads()).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows a string cost and a refusal, and ignores an answer after stop", async () => {
+		const pending = deferred<Record<string, JsonValue>>();
+		const fake = fakeCtx(() => pending.promise);
+		const store = modelActivityStore(fake.ctx, "openrouter", "m", "", "", 0);
+		await vi.waitFor(() => expect(fake.calls.length).toBe(1));
+		store.stop();
+		pending.resolve({ now: [], recent: [], total: 0 });
+		await Promise.resolve();
+		expect(store.store.getState().loaded).toBe(false);
+
+		const refusing = fakeCtx(() => {
+			throw Object.assign(new Error("not allowed"), { status: 403 });
+		});
+		const refused = modelActivityStore(refusing.ctx, "openrouter", "m", "", "", 0);
+		await vi.waitFor(() => expect(refused.store.getState().loaded).toBe(true));
+		expect(refused.store.getState().refused).toBe(true);
+		refused.stop();
+
+		const withCost = fakeCtx(() => ({
+			now: [],
+			recent: [{ ...ROW, cost: "1.5" }],
+			total: 1,
+		}));
+		const loaded = modelActivityStore(withCost.ctx, "openrouter", "m", "", "", 0);
+		await vi.waitFor(() => expect(loaded.store.getState().loaded).toBe(true));
+		expect(loaded.store.getState().recent[0]?.cost).toBe(1.5);
+		loaded.stop();
 	});
 });
 

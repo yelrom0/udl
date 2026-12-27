@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Reference } from "./references";
 import {
+	candidateRefs,
 	findReferences,
 	laterOf,
 	linkReferences,
+	onReferencesChanged,
 	ownHref,
 	referencesOf,
 	requestReferences,
@@ -38,6 +40,8 @@ describe("references in a text (45.22)", () => {
 		expect(wholeCandidate("45.19")).toBe("45.19");
 		expect(wholeCandidate("$2.63")).toBeNull();
 		expect(wholeCandidate("3.14.9")).toBeNull();
+		expect(wholeCandidate("   ")).toBeNull();
+		expect(findReferences("feature 45.19").some((one) => one.ref === "45.19")).toBe(true);
 	});
 
 	it("finds GitHub and udl addresses whole, without trailing punctuation", () => {
@@ -112,6 +116,12 @@ describe("references in a text (45.22)", () => {
 				review: "approve",
 			},
 		]);
+	});
+
+	it("skips an answer row with no ref", () => {
+		expect(
+			referencesOf({ project: "udl", refs: [{ ref: "" }, { ref: "45.1", kind: "task" }] }),
+		).toHaveLength(1);
 	});
 
 	it("reads which refs were left for later", () => {
@@ -287,8 +297,103 @@ describe("references in a text (45.22)", () => {
 			expect(ownHref("udl:action/udl/A-3", "")).toBe("/ui/p/orch/actions?project=udl#A-3");
 			expect(ownHref("udl:agent/deepseek-a", "")).toBe("/ui/p/orch/agents/deepseek-a");
 			expect(ownHref("https://github.com/a/b/pull/1", "")).toBeNull();
+			expect(ownHref("udl:unknown/x/1", "")).toBeNull();
+			expect(ownHref("udl:agent/", "")).toBeNull();
+			expect(ownHref("udl:task/udl", "")).toBeNull();
+			expect(ownHref("udl:task//45.19", "")).toBeNull();
+			expect(ownHref("udl:", "")).toBeNull();
 		} finally {
 			setProjectCount(0);
+		}
+	});
+
+	it("combines two notices, follows a wildcard, and ignores a notice with no project", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx(() => ({}));
+			let called = 0;
+			const stop = onReferencesChanged(fake.ctx, "udl", () => {
+				called += 1;
+			});
+			fake.emitChange("orch_task", "project:");
+			fake.emitChange("orch_task", "project:udl");
+			fake.emitChange("orch_task", "project:udl");
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(1);
+			fake.emitChange("*", "*", "*");
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(2);
+			stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps two hidden projects separate and ignores visibility changes while still hidden", async () => {
+		vi.useFakeTimers();
+		const original = document.visibilityState;
+		try {
+			const fake = fakeCtx(() => ({}));
+			let first = 0;
+			let second = 0;
+			const stopFirst = onReferencesChanged(fake.ctx, "udl", () => {
+				first += 1;
+			});
+			const stopSecond = onReferencesChanged(fake.ctx, "other", () => {
+				second += 1;
+			});
+			Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+			fake.emitChange("orch_task", "project:udl");
+			fake.emitChange("orch_task", "project:other");
+			await vi.advanceTimersByTimeAsync(300);
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(300);
+			expect(first + second).toBe(0);
+			stopFirst();
+			Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(300);
+			expect(first).toBe(0);
+			expect(second).toBe(1);
+			stopSecond();
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+			vi.useRealTimers();
+		}
+	});
+
+	it("sends a repository with a GitHub request and catches an answer callback that fails", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx((name) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				return {
+					refs: [
+						{
+							ref: "#1",
+							kind: "pull",
+							key: "1",
+							title: "One",
+							url: "https://github.com/a/b/pull/1",
+							project: "",
+						},
+					],
+				};
+			});
+			const pending = requestReferences(fake.ctx, "udl", "a/b", ["#1"], () => {
+				throw new Error("page gone");
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			const found = await pending;
+			expect(found.get("#1")?.title).toBe("One");
+			expect(fake.calls[0]?.request).toMatchObject({ repo: "a/b" });
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 
@@ -372,6 +477,151 @@ describe("references in a text (45.22)", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("takes over a changed title on an existing link and removes an empty one", () => {
+		const root = document.createElement("div");
+		root.innerHTML = '<a data-ref="45.19" title="Old" href="/x">45.19</a>';
+		const make = (title: string) => ({
+			ref: "45.19",
+			kind: "task",
+			key: "45.19",
+			title,
+			state: "open",
+			url: "udl:task/udl/45.19",
+			project: "udl",
+			summary: null,
+			assignee: null,
+			size: null,
+			updatedAt: null,
+			checks: null,
+			review: null,
+		});
+		linkReferences(root, new Map([["45.19", make("New")]]), "udl");
+		expect(root.querySelector("a")?.getAttribute("title")).toBe("New");
+		linkReferences(root, new Map([["45.19", make("")]]), "udl");
+		expect(root.querySelector("a")?.hasAttribute("title")).toBe(false);
+	});
+
+	it("leaves text inside a link, a code block or a heading alone", () => {
+		const root = document.createElement("div");
+		root.innerHTML = "<a href='/x'>45.19</a><pre>45.19</pre><h1>45.19</h1><p>45.19</p>";
+		const reference = {
+			ref: "45.19",
+			kind: "task",
+			key: "45.19",
+			title: "",
+			state: "open",
+			url: "udl:task/udl/45.19",
+			project: "udl",
+			summary: null,
+			assignee: null,
+			size: null,
+			updatedAt: null,
+			checks: null,
+			review: null,
+		};
+		linkReferences(root, new Map([["45.19", reference]]), "udl");
+		expect(root.querySelectorAll("a")).toHaveLength(2);
+		expect(root.querySelector("p a")?.textContent).toBe("45.19");
+	});
+
+	it("asks a page again after a change, catches a listener's failure, and forgets a stopped one", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx(() => ({}));
+			let called = 0;
+			let second = 0;
+			const stopFirst = onReferencesChanged(fake.ctx, "udl", () => {
+				called += 1;
+				throw new Error("page gone");
+			});
+			const stopSecond = onReferencesChanged(fake.ctx, "udl", () => {
+				second += 1;
+			});
+			fake.emitChange("orch_task", "project:udl");
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(1);
+			expect(second).toBe(1);
+			stopFirst();
+			stopSecond();
+			fake.emitChange("orch_task", "project:udl");
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("drops a listener that stops while its change waits, and waits while the tab is hidden", async () => {
+		vi.useFakeTimers();
+		const original = document.visibilityState;
+		try {
+			const fake = fakeCtx(() => ({}));
+			let called = 0;
+			const stop = onReferencesChanged(fake.ctx, "udl", () => {
+				called += 1;
+			});
+			fake.emitChange("orch_task", "project:udl");
+			stop();
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(0);
+			Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+			const stopHidden = onReferencesChanged(fake.ctx, "udl", () => {
+				called += 1;
+			});
+			fake.emitChange("orch_task", "project:udl");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(called).toBe(0);
+			Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(300);
+			expect(called).toBe(1);
+			stopHidden();
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+			vi.useRealTimers();
+		}
+	});
+
+	it("skips an existing link it does not know and a reference that has no link to go to", () => {
+		const root = document.createElement("div");
+		root.innerHTML =
+			'<a data-ref="99.1" href="/x">99.1</a><p>45.19</p><code></code><code>hello</code><code>45.99</code><code>45.18</code>';
+		const base = {
+			ref: "45.19",
+			kind: "task",
+			key: "45.19",
+			title: "",
+			state: "open",
+			url: "udl:task/udl/45.19",
+			project: "udl",
+			summary: null,
+			assignee: null,
+			size: null,
+			updatedAt: null,
+			checks: null,
+			review: null,
+		};
+		const map = new Map([
+			["45.19", { ...base, url: "https://example.com/45.19" }],
+			["45.18", { ...base, ref: "45.18", key: "45.18", project: "", url: "udl:task/udl/45.18" }],
+		]);
+		linkReferences(root, map, "udl");
+		expect(root.querySelector("p")?.textContent).toBe("45.19");
+		expect(root.querySelector("p a")).toBeNull();
+		expect(root.querySelectorAll("code")).toHaveLength(4);
+		expect(root.querySelector("a[data-ref='99.1']")?.getAttribute("href")).toBe("/x");
+	});
+
+	it("reads refs from anchors with and without a stored ref, and skips empty ones", () => {
+		const root = document.createElement("div");
+		root.innerHTML =
+			'<a data-reference="task" data-ref="45.19">ignored</a><a data-reference="task">45.20</a><a data-reference="task">hello</a><a data-reference="task" data-ref="">45.21</a>';
+		expect(candidateRefs(root)).toEqual(["45.19", "45.20"]);
 	});
 
 	it("turns only udl links and https://github.com/ into links", () => {
