@@ -22,6 +22,19 @@ function run(testInfo: TestInfo): string {
 	return parts.join("-");
 }
 
+/** The project the unsized-feature test makes for its own run. */
+function boardProject(testInfo: TestInfo): string {
+	return `board-${run(testInfo)}`;
+}
+
+test.afterEach(async ({ page }, testInfo) => {
+	try {
+		await call(page, "delete_project", { name: boardProject(testInfo) });
+	} catch {
+		// (The page may already be gone when a test failed before seeding.)
+	}
+});
+
 /** The board's own element, by its accessible name (`section[aria-label]`), in its shadow root. */
 function named(page: Page, name: string) {
 	return page.locator(`.udl-plugin-slot [aria-label="${name}"]`).first();
@@ -99,7 +112,7 @@ test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ pag
 test("a feature whose tasks have no sizes counts its tasks, not 0 of 0 points (45.19)", async ({
 	page,
 }, testInfo) => {
-	const project = `board-${run(testInfo)}`;
+	const project = boardProject(testInfo);
 	const feature = `unsized-${run(testInfo)}`;
 	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: project, title: project });
