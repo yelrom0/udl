@@ -139,7 +139,7 @@ class AIProviders:
         found = await self._connections(request.provider)
         answers = await asyncio.gather(
             *(
-                self._service.memory.read(
+                self._service.memory.ai.read(
                     ("ai", connection.name),
                     lambda one=connection: self._ask_models(one),
                     ttl=MODELS_TTL,

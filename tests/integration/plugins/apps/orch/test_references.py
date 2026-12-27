@@ -551,7 +551,7 @@ async def test_a_failure_is_remembered_for_30_seconds(
 ) -> None:
     service, fake = references_service
     clock = FakeClock()
-    monkeypatch.setattr(service.memory, "_clock", clock)
+    monkeypatch.setattr(service.memory.github, "_clock", clock)
     url = "https://github.com/acme/widgets/pull/7"
     fake.refuse = True
     first = References.model_validate(
@@ -591,7 +591,7 @@ async def test_a_known_answer_stays_while_it_renews_and_after_a_failed_renewal(
 ) -> None:
     service, fake = references_service
     clock = FakeClock()
-    monkeypatch.setattr(service.memory, "_clock", clock)
+    monkeypatch.setattr(service.memory.github, "_clock", clock)
     url = "https://github.com/acme/widgets/pull/7"
     first = References.model_validate(
         await service.call("orch_references", {"project": "udl", "refs": [url]})

@@ -228,19 +228,19 @@ async def test_changing_or_removing_a_provider_forgets_only_its_models(
                 SetAIProviderRequest(name=name, plugin="fake", options={"url": DEFAULT_URL})
             )
             await service.list_ai_models(ListAIModelsRequest(provider=name))
-        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        keys = set(service.memory.ai._entries)  # pyright: ignore[reportPrivateUsage]
         assert ("ai", "one") in keys
         assert ("ai", "two") in keys
 
         await service.set_ai_provider(
             SetAIProviderRequest(name="one", plugin="fake", options={"url": DEFAULT_URL})
         )
-        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        keys = set(service.memory.ai._entries)  # pyright: ignore[reportPrivateUsage]
         assert ("ai", "one") not in keys
         assert ("ai", "two") in keys
 
         await service.delete_ai_provider(AIProviderRequest(provider="two"))
-        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        keys = set(service.memory.ai._entries)  # pyright: ignore[reportPrivateUsage]
         assert ("ai", "two") not in keys
 
 

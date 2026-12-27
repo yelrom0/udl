@@ -6588,7 +6588,7 @@ class Orch(AppPlugin[OrchSettings]):
         calling = current_principal.set(None)
         try:
             result = await asyncio.wait_for(
-                service.memory.read(
+                service.memory.github.read(
                     key,
                     load,
                     ttl=timedelta(seconds=_REF_CACHE_SECONDS),

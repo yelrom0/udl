@@ -145,20 +145,20 @@ async def test_changing_or_deleting_a_host_forgets_only_its_runners(
             return "x"
 
         for key in keys:
-            await service.memory.read(key, answer, ttl=timedelta(minutes=10))
+            await service.memory.runner_health.read(key, answer, ttl=timedelta(minutes=10))
 
     local = ("runner", "local", "claude-code", "health", "Default")
     remote = ("runner", "thevault", "claude-code", "health", "Default")
     await service.set_host(SetHostRequest(host=ssh_host()))
     await seed(local, remote)
     await service.set_host(SetHostRequest(host=ssh_host(), update={"work_dir": "/srv/other"}))
-    left = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(service.memory.runner_health._entries) | set(service.memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert local in left
     assert remote not in left
 
     await seed(remote)
     await service.delete_host(HostRequest(host="thevault"))
-    left = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(service.memory.runner_health._entries) | set(service.memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert local in left
     assert remote not in left
 

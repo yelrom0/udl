@@ -1646,7 +1646,8 @@ async def test_the_private_password_is_in_no_argv_env_log_or_error(
         shell.started, shell.started_envs, shell.started_secret_envs, strict=True
     ):
         password = secret["OPENCODE_PASSWORD"]
-        assert password and secret["OPENCODE_SERVER_PASSWORD"] == password
+        assert password
+        assert secret["OPENCODE_SERVER_PASSWORD"] == password
         passwords.add(password)
         assert password not in " ".join(argv)
         assert password not in json.dumps(env)

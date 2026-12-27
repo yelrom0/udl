@@ -20,7 +20,7 @@ import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Final, Self
+from typing import TYPE_CHECKING, Any, Final, Protocol, Self
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
@@ -163,7 +163,7 @@ from udl.core.operations import (
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
-from udl.core.remembered import Remembered
+from udl.core.remembered import Found, Remembered
 from udl.core.resolver import Resolver
 from udl.core.sites import load_site_plugins
 from udl.core.tools import Toolbox
@@ -265,6 +265,7 @@ from udl.people.principals import Principal, browser_caller, current_principal
 from udl.people.records import AccessRule, Group, GroupMember, RoleBinding
 from udl.people.resources import WORKSPACE
 from udl.people.sessions import require_confirmed
+from udl.plugins.ai.base import ModelInfo
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -296,6 +297,7 @@ from udl.plugins.registry import (
     PluginRegistry,
 )
 from udl.plugins.requirements import unmet
+from udl.plugins.runners.base import RunnerHealth, RunnerModel
 from udl.plugins.secrets.base import LazySecretStore, SecretStore
 from udl.plugins.secrets.models import (
     GetSecretsStatusRequest,
@@ -336,6 +338,43 @@ _MEMBERS: Final = TypeAdapter(set[object])
 _checked_call: ContextVar[tuple[str, BaseModel] | None] = ContextVar(
     "udl_checked_call", default=None
 )
+
+
+class _RememberedFamily(Protocol):
+    """One family of remembered answers, as the service closes and forgets them."""
+
+    async def close(self) -> None: ...
+
+    def forget(self, *prefix: str) -> None: ...
+
+    def running(self, family: str) -> int: ...
+
+
+class Memories:
+    """The answers udl remembers for a while (45.38), each family typed by itself."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.ai: Remembered[list[ModelInfo]] = Remembered(clock)
+        self.runner_health: Remembered[RunnerHealth] = Remembered(clock)
+        self.runner_models: Remembered[list[RunnerModel]] = Remembered(clock)
+        self.github: Remembered[Found[BaseModel | None]] = Remembered(clock)
+        self._families: tuple[_RememberedFamily, ...] = (
+            self.ai,
+            self.runner_health,
+            self.runner_models,
+            self.github,
+        )
+
+    async def close(self) -> None:
+        for family in self._families:
+            await family.close()
+
+    def forget(self, *prefix: str) -> None:
+        for family in self._families:
+            family.forget(*prefix)
+
+    def running(self, family: str) -> int:
+        return sum(one.running(family) for one in self._families)
 
 
 class UDLService:
@@ -426,7 +465,7 @@ class UDLService:
         """What makes the HTTP clients integrations talk to their services with."""
         self.integrations = Integrations(self)
         self.accounts = AccountManager(self)
-        self.memory = Remembered(self.clock)
+        self.memory = Memories(self.clock)
         """Answers remembered for a while (45.38): models, harness and sign-in health."""
         self.hosts = Hosts(self)
         """The machines agents run on (udl.hosts.manager.Hosts)."""

@@ -18,7 +18,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import cast
 
 # Local Imports
 from udl.clock import Clock
@@ -61,19 +60,19 @@ class _Entry[T]:
     problem: str | None = None
 
 
-class Remembered:
+class Remembered[T]:
     """Answers remembered per key, with an injected clock and tasks closed with the service."""
 
     def __init__(self, clock: Clock, *, wait: timedelta = WAIT) -> None:
         self._clock = clock
         self._wait = wait
-        self._entries: dict[Key, _Entry[object]] = {}
+        self._entries: dict[Key, _Entry[T]] = {}
         self._tasks: dict[Key, asyncio.Task[None]] = {}
         self._generations: dict[Key, int] = {}
         self._keeps: dict[str, int] = {}
         self._closed = False
 
-    async def read[T](
+    async def read(
         self,
         key: Key,
         load: Callable[[], Awaitable[T]],
@@ -99,7 +98,7 @@ class Remembered:
                 if (running is None or running.done()) and (may_start is None or may_start()):
                     self._start(key, load, generation)
             return RememberedAnswer(
-                cast(T, entry.value),
+                entry.value,
                 renewing=key in self._tasks,
                 problem=entry.problem,
             )
@@ -111,7 +110,7 @@ class Remembered:
             if may_start is not None and not may_start():
                 if entry is not None:
                     return RememberedAnswer(
-                        cast(T, entry.value), renewing=False, problem=entry.problem
+                        entry.value, renewing=False, problem=entry.problem
                     )
                 return RememberedAnswer(None, renewing=True, problem=None)
             self._use_keep(key, keep)
@@ -126,7 +125,7 @@ class Remembered:
                 current = self._entries.get(key)
                 if current is not None:
                     return RememberedAnswer(
-                        cast(T, current.value), renewing=True, problem=current.problem
+                        current.value, renewing=True, problem=current.problem
                     )
                 return RememberedAnswer(None, renewing=True, problem=None)
         current = self._entries.get(key)
@@ -136,7 +135,7 @@ class Remembered:
             # (A change forgot it while this read was in flight: its late answer is thrown away,
             # and the caller is told a new read is needed rather than that nothing is there.)
             return RememberedAnswer(None, renewing=True, problem=None)
-        return RememberedAnswer(cast(T, current.value), renewing=False, problem=current.problem)
+        return RememberedAnswer(current.value, renewing=False, problem=current.problem)
 
     def _use_keep(self, key: Key, keep: int | None) -> None:
         if keep is None:
@@ -164,7 +163,7 @@ class Remembered:
         if task is not None and not task.done():
             task.cancel()
 
-    def _start[T](
+    def _start(
         self, key: Key, load: Callable[[], Awaitable[T]], generation: int
     ) -> asyncio.Task[None]:
         running = self._tasks.get(key)
@@ -176,7 +175,7 @@ class Remembered:
         self._tasks[key] = task
         return task
 
-    async def _load[T](self, key: Key, load: Callable[[], Awaitable[T]], generation: int) -> None:
+    async def _load(self, key: Key, load: Callable[[], Awaitable[T]], generation: int) -> None:
         try:
             value = await load()
         except asyncio.CancelledError:
@@ -198,9 +197,9 @@ class Remembered:
                 self._tasks.pop(key, None)
         if self._generations.get(key, 0) != generation:
             return
-        self._store(key, _Entry(cast(object, value), self._clock.now(), None))
+        self._store(key, _Entry(value, self._clock.now(), None))
 
-    def _store(self, key: Key, entry: _Entry[object]) -> None:
+    def _store(self, key: Key, entry: _Entry[T]) -> None:
         """Keep an entry, newest first, and drop the oldest beyond its family's bound."""
         self._entries.pop(key, None)
         self._entries[key] = entry

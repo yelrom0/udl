@@ -284,9 +284,7 @@ async def test_a_replaced_runner_is_closed_only_when_its_last_session_ends(
         new = await hosts.harnesses.runner("local", "per-object", sign_in)
     elif way == "rename":
         await hosts.harnesses.rename_sign_in(
-            RenameSignInRequest(
-                host="local", runner="per-object", name="One", new_name="Two"
-            )
+            RenameSignInRequest(host="local", runner="per-object", name="One", new_name="Two")
         )
         new = await hosts.harnesses.runner("local", "per-object", "Two")
     else:
@@ -306,8 +304,7 @@ async def test_a_replaced_runner_is_closed_only_when_its_last_session_ends(
             assert mine is old
             said = [event async for event in mine.send(ref, "go")]
             assert any(
-                isinstance(event, TurnEnded) and event.reason is TurnReason.DONE
-                for event in said
+                isinstance(event, TurnEnded) and event.reason is TurnReason.DONE for event in said
             ), said
         for ref in refs:
             hosts.harnesses.ended("local", "per-object", ref.id)
