@@ -349,6 +349,95 @@ async def test_the_next_task_goes_back_to_the_first_sign_in(service: UDLService)
     assert sessions[-1].task == "F-1.2"
 
 
+async def test_removing_a_sign_in_updates_agents_and_skips_the_gone_one(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.sign_ins import next_sign_in, sign_in_for_new
+    from udl.plugins.runners.manage import RemoveSignInRequest
+
+    clock = FakeClock()
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    records = AppRecords(service.db)
+    agent = await AgentRecords(records).agent(AGENT)
+    assert agent is not None
+    await app.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="fake", name="One", force=True)
+    )
+    agent = await AgentRecords(records).agent(AGENT)
+    assert agent is not None
+    assert agent.sign_ins == ["Two"]
+    await app.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="fake", name="Two", force=True)
+    )
+    agent = await AgentRecords(records).agent(AGENT)
+    assert agent is not None
+    assert agent.sign_ins == ["Two"]  # (the last one stays named: empty means Default)
+    assert await sign_in_for_new(app.harnesses, clock, agent) == (None, None)
+    assert await next_sign_in(app.harnesses, clock, agent, "Two") == (None, None)
+
+
+async def test_the_dispatcher_says_once_that_the_sign_in_is_gone_and_starts_nothing(
+    service: UDLService,
+) -> None:
+    from udl.plugins.runners.manage import RemoveSignInRequest
+
+    clock = FakeClock()
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    await app.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="fake", name="One", force=True)
+    )
+    await app.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="fake", name="Two", force=True)
+    )
+    await run_ticks(service, clock, ticks=4)
+    assert await sessions_of(service) == []
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", TASK)
+    assert task is not None
+    notes = [
+        one
+        for one in await NoteRecords(records).for_owner(OwnerKind.TASK, task.id)
+        if one.note_kind is NoteKind.SYSTEM and "was removed; choose another" in one.text
+    ]
+    assert len(notes) == 1
+
+
+async def test_a_sign_in_removed_between_choosing_and_starting_starts_nothing(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import dispatcher as dispatcher_module
+    from udl.plugins.runners.manage import RemoveSignInRequest
+
+    clock = FakeClock()
+    found = await make_dispatcher(service, clock)
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    records = AppRecords(service.db)
+    agent = await AgentRecords(records).agent(AGENT)
+    task = await TaskRecords(records).task("udl", TASK)
+    assert agent is not None
+    assert task is not None
+
+    async def choose_then_gone(*_args: object, **_kwargs: object) -> tuple[str | None, None]:
+        await app.harnesses.remove_sign_in(
+            RemoveSignInRequest(host="local", runner="fake", name="Two", force=True)
+        )
+        return "Two", None
+
+    monkeypatch.setattr(dispatcher_module, "sign_in_for_new", choose_then_gone)
+    made = await found._session_for(agent, task)  # pyright: ignore[reportPrivateUsage]
+    assert made is None
+    assert await sessions_of(service) == []
+    notes = [
+        one
+        for one in await NoteRecords(records).for_owner(OwnerKind.TASK, task.id)
+        if one.note_kind is NoteKind.SYSTEM and "was removed; choose another" in one.text
+    ]
+    assert len(notes) == 1
+
+
 async def test_a_sign_in_removed_while_in_use_is_refused_with_a_sentence(
     service: UDLService,
 ) -> None:

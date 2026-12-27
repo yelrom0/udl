@@ -396,7 +396,10 @@ async def test_changes_forget_only_their_own_harness(
             return "x"
 
         for key in keys:
-            await memory.read(key, answer, ttl=timedelta(minutes=10))
+            if key[3] == "models":
+                await memory.runner_models.read(key, answer, ttl=timedelta(minutes=10))
+            else:
+                await memory.runner_health.read(key, answer, ttl=timedelta(minutes=10))
 
     local_claude = ("runner", "local", "claude-code")
     local_opencode = ("runner", "local", "opencode")
@@ -411,7 +414,7 @@ async def test_changes_forget_only_their_own_harness(
     await hosts.harnesses.add_sign_in(
         AddSignInRequest(host="local", runner="claude-code", name="Work")
     )
-    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(memory.runner_health._entries) | set(memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert not any(key[:3] == local_claude for key in left)
     assert any(key[:3] == local_opencode for key in left)
     assert any(key[:3] == remote_claude for key in left)
@@ -420,7 +423,7 @@ async def test_changes_forget_only_their_own_harness(
     await hosts.harnesses.rename_sign_in(
         RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
     )
-    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(memory.runner_health._entries) | set(memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert not any(key[:3] == local_claude for key in left)
     assert any(key[:3] == local_opencode for key in left)
 
@@ -428,13 +431,13 @@ async def test_changes_forget_only_their_own_harness(
     await hosts.harnesses.remove_sign_in(
         RemoveSignInRequest(host="local", runner="claude-code", name="Office")
     )
-    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(memory.runner_health._entries) | set(memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert not any(key[:3] == local_claude for key in left)
     assert any(key[:3] == local_opencode for key in left)
 
     await seed((*local_claude, "health", "Default"), (*local_claude, "models"))
     await hosts.harnesses.install(InstallRunnerRequest(host="local", runner="claude-code"))
-    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(memory.runner_health._entries) | set(memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert not any(key[:3] == local_claude for key in left)
     assert any(key[:3] == local_opencode for key in left)
 
@@ -442,7 +445,7 @@ async def test_changes_forget_only_their_own_harness(
     await hosts.harnesses.logout(
         LogoutRunnerRequest(host="local", runner="claude-code", confirm="local/claude-code")
     )
-    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    left = set(memory.runner_health._entries) | set(memory.runner_models._entries)  # pyright: ignore[reportPrivateUsage]
     assert not any(key[:3] == local_claude for key in left)
     assert any(key[:3] == local_opencode for key in left)
 
@@ -466,7 +469,7 @@ async def test_two_people_with_different_sign_in_rights_ask_only_for_what_they_m
         checked=True,
     )
     assert [one.name for one in fewer] == ["Default"]
-    assert work_key not in memory._entries  # pyright: ignore[reportPrivateUsage]
+    assert work_key not in memory.runner_health._entries  # pyright: ignore[reportPrivateUsage]
 
     both, _ = await hosts.harnesses._sign_ins_for(  # pyright: ignore[reportPrivateUsage]
         "local",
@@ -475,7 +478,7 @@ async def test_two_people_with_different_sign_in_rights_ask_only_for_what_they_m
         checked=True,
     )
     assert [one.name for one in both] == ["Default", "Work"]
-    assert work_key in memory._entries  # pyright: ignore[reportPrivateUsage]
+    assert work_key in memory.runner_health._entries  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_a_harness_that_never_answers_keeps_its_row(hosts: Hosts) -> None:
@@ -1261,7 +1264,7 @@ async def test_the_folder_script_checks_every_part_for_links_and_keeps_names_who
         )
     assert (outside / "keep").exists()
 
-    spaced = harness / "Work's \"sign in\""
+    spaced = harness / 'Work\'s "sign in"'
     await harnesses._make_folder(found, shell, str(spaced))  # pyright: ignore[reportPrivateUsage]
     assert await asyncio.to_thread(spaced.is_dir)
     await harnesses._remove_folder(found, shell, str(spaced))  # pyright: ignore[reportPrivateUsage]

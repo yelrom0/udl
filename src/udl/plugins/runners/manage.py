@@ -577,7 +577,7 @@ class Harnesses:
         self, host: str, name: str, sign_in: str = "Default", *, fresh: bool = False
     ) -> RememberedAnswer[RunnerHealth]:
         """A harness sign-in's health, remembered for `HEALTH_TTL` (45.38)."""
-        return await self._service.memory.read(
+        return await self._service.memory.runner_health.read(
             ("runner", host, name, "health", sign_in),
             lambda: self._load_health(host, name, sign_in),
             ttl=HEALTH_TTL,
@@ -601,7 +601,7 @@ class Harnesses:
         self, host: str, name: str, *, fresh: bool = False
     ) -> RememberedAnswer[list[RunnerModel]]:
         """A harness's models, remembered for `MODELS_TTL` (45.38)."""
-        return await self._service.memory.read(
+        return await self._service.memory.runner_models.read(
             ("runner", host, name, "models"),
             lambda: self._load_models(host, name),
             ttl=MODELS_TTL,
@@ -899,6 +899,16 @@ class Harnesses:
     async def sign_in_record(self, host: str, runner: str, name: str) -> SignIn:
         """One named sign-in (raises DoesNotExist when there is none)."""
         return await self._sign_in_record(host, runner, name)
+
+    async def has_sign_in(self, host: str, runner: str, name: str) -> bool:
+        """Whether this sign-in exists now (`Default` always does)."""
+        if name == "Default":
+            return True
+        try:
+            await self._sign_in_record(host, runner, name)
+        except DoesNotExist:
+            return False
+        return True
 
     def _capabilities(self, name: str) -> frozenset[str]:
         """What the runner plugin says it can do beyond a turn."""
@@ -1277,7 +1287,7 @@ class Harnesses:
         )
 
     async def rename_sign_in(self, request: RenameSignInRequest) -> SignInInfo:
-        """Rename a named sign-in, moving its folder and keeping the agents that use it."""
+        """Rename a named sign-in, keeping its folder and the agents that use it."""
         if request.name == "Default":
             raise NotAllowed("The Default sign-in cannot be renamed")
         record = await self._sign_in_record(request.host, request.runner, request.name)
@@ -1370,6 +1380,16 @@ class Harnesses:
         await self._close_sign_in_runner(request.host, request.runner, request.name)
         await self._remove_folder(found, shell, folder)
         await self._records().delete(SignIn, record.id)
+        if request.force and agents:
+            from udl.plugins.apps.orch import records as orch_records
+
+            for agent in await self._records().list(orch_records.Agent):
+                if agent.host != request.host or agent.runner != request.runner:
+                    continue
+                if request.name not in agent.sign_ins or len(agent.sign_ins) <= 1:
+                    continue
+                names = [one for one in agent.sign_ins if one != request.name]
+                await self._records().save(agent.model_copy(update={"sign_ins": names}))
         self._forget_runner(request.host, request.runner)
         return SignInRemoved(
             host=request.host, runner=request.runner, name=request.name, removed=True
@@ -1427,8 +1447,8 @@ class Harnesses:
     # -- signing in and out --------------------------------------------------------------------
 
     async def login(self, request: StartLoginRequest) -> LoginAttempt:
-        """Sign a harness in, and relay what it asks: one attempt per (host, runner) at a time.
-        Raises NotAllowed while another attempt is running."""
+        """Sign a harness sign-in in, and relay what it asks: one attempt per (host, runner,
+        sign-in) at a time. Raises NotAllowed while another attempt is running."""
         self._forget_finished()
         for attempt in self._attempts.values():
             if (attempt.host, attempt.runner, attempt.sign_in) == (

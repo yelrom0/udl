@@ -139,6 +139,17 @@ type Releasing = Callable[[stored.Task], Awaitable[stored.Task]]
 app's own `released`, so the dispatcher needs no repo of its own."""
 
 
+async def _say_sign_in_removed(records: AppRecords, agent: stored.Agent, task: stored.Task) -> str:
+    """Say once on the task that the agent's sign-in was removed; return the sentence."""
+    names = ", ".join(sign_ins_of(agent))
+    reason = f"The sign-in {names!r} for the agent {agent.name!r} was removed; choose another."
+    notes = stored.NoteRecords(records)
+    existing = await notes.for_owner(OwnerKind.TASK, task.id)
+    if not any(one.note_kind is NoteKind.SYSTEM and one.text == reason for one in existing):
+        await notes.system(OwnerKind.TASK, task.id, reason)
+    return reason
+
+
 @dataclass(frozen=True)
 class WorkResult:
     """How one `_work` call ended: whether its news was told, and whether the step should
@@ -1106,18 +1117,24 @@ class Dispatcher:
         for a person (the card's 6)."""
         if session.state is SessionState.LIMITED:
             if session.limited_until is None or session.limited_until > self._clock.now():
-                sign_ins = self._sign_ins_of(agent)
+                sign_ins = sign_ins_of(agent)
                 current_sign_in = session.sign_in or "Default"
                 if len(sign_ins) > 1 and current_sign_in in sign_ins:
-                    next_sign_in, sign_wait = await self._next_sign_in(agent, current_sign_in)
-                    if next_sign_in is not None and next_sign_in != current_sign_in:
+                    following, sign_wait = await next_sign_in(
+                        self._harnesses, self._clock, agent, current_sign_in
+                    )
+                    if following is not None and following != current_sign_in:
                         return await stored.SessionRecords(self._records).save_session(
                             session.model_copy(
                                 update={"state": SessionState.IDLE, "limited_until": None}
                             )
                         )
-                    if next_sign_in is None:
+                    if following is None:
                         task = await self._task_of(session)
+                        if sign_wait is None:
+                            if task is not None:
+                                await _say_sign_in_removed(self._records, agent, task)
+                            return None
                         if task is not None:
                             await stored.WaitRecords(self._records).opening(
                                 task.id, "limit", at=self._clock.now()
@@ -1432,22 +1449,6 @@ class Dispatcher:
             return every[0]
         raise PluginError(f"Which repo? {task.project!r} has {len(every)}: name the task's repo")
 
-    def _sign_ins_of(self, agent: stored.Agent) -> list[str]:
-        """The sign-ins an agent may use, in order (`Default` when none is named)."""
-        return sign_ins_of(agent)
-
-    async def _sign_in_for_new(self, agent: stored.Agent) -> tuple[str | None, datetime | None]:
-        """The first sign-in for a new session that is not out of quota, or None and the
-        earliest time one is back (62.12)."""
-        return sign_in_for_new(self._harnesses, self._clock, agent)
-
-    async def _next_sign_in(
-        self, agent: stored.Agent, current: str
-    ) -> tuple[str | None, datetime | None]:
-        """The sign-in a session should use now: `current` while it is not out of quota, the
-        next usable one when it is, or None and the earliest time one is back (62.12)."""
-        return next_sign_in(self._harnesses, self._clock, agent, current)
-
     async def check_session_sign_in(
         self, agent: stored.Agent, session: stored.AgentSession, task: stored.Task
     ) -> None:
@@ -1456,6 +1457,9 @@ class Dispatcher:
         from udl.plugins.apps.orch import reading as orch_reading
 
         sign_in = session.sign_in or "Default"
+        if not await self._harnesses.has_sign_in(agent.host, agent.runner, sign_in):
+            reason = await _say_sign_in_removed(self._records, agent, task)
+            raise NotAllowed(reason, hint="Choose another sign-in for the agent.")
         principal = await orch_reading.principal_for(self._service, self._records, agent.name)
         if await orch_reading.may_use_sign_in(
             self._service, principal, agent.host, agent.runner, sign_in
@@ -1508,9 +1512,14 @@ class Dispatcher:
             chosen = picked.model
         chosen_sign_in = sign_in
         if chosen_sign_in is None:
-            chosen_sign_in, _ = await self._sign_in_for_new(agent)
+            chosen_sign_in, wait = await sign_in_for_new(self._harnesses, self._clock, agent)
             if chosen_sign_in is None:
+                if wait is None:
+                    await _say_sign_in_removed(self._records, agent, task)
                 return None
+        if not await self._harnesses.has_sign_in(agent.host, agent.runner, chosen_sign_in):
+            await _say_sign_in_removed(self._records, agent, task)
+            return None
         from udl.plugins.apps.orch import reading as orch_reading
 
         agent_principal = await orch_reading.principal_for(self._service, self._records, agent.name)
@@ -1718,10 +1727,15 @@ class Dispatcher:
         """Move a task to the next sign-in (62.12) or, when none is usable, the next model on a
         new session (44.1); None when it may not (the alternation guard, or nothing usable)."""
         current_sign_in = session.sign_in or "Default"
-        if len(self._sign_ins_of(agent)) > 1 and current_sign_in in self._sign_ins_of(agent):
-            next_sign_in, _ = await self._next_sign_in(agent, current_sign_in)
-            if next_sign_in is not None and next_sign_in != current_sign_in:
-                return await self._switch_sign_in(agent, task, session, next_sign_in)
+        if len(sign_ins_of(agent)) > 1 and current_sign_in in sign_ins_of(agent):
+            following, wait = await next_sign_in(
+                self._harnesses, self._clock, agent, current_sign_in
+            )
+            if following is not None and following != current_sign_in:
+                return await self._switch_sign_in(agent, task, session, following)
+            if following is None and wait is None:
+                await _say_sign_in_removed(self._records, agent, task)
+                return None, None
         sessions = stored.SessionRecords(self._records)
         now = self._clock.now()
         recent = await self._recent_switches(agent, task.key)
@@ -1784,15 +1798,20 @@ class Dispatcher:
         next model; it never comes back mid-session. A limited sign-in switches to the next
         sign-in before another model (62.12)."""
         current_sign_in = session.sign_in or "Default"
-        sign_ins = self._sign_ins_of(agent)
+        sign_ins = sign_ins_of(agent)
         if len(sign_ins) > 1 and current_sign_in in sign_ins:
-            next_sign_in_name, sign_wait = await self._next_sign_in(agent, current_sign_in)
-            if next_sign_in_name is not None and next_sign_in_name != current_sign_in:
-                made, note = await self._switch_sign_in(agent, task, session, next_sign_in_name)
+            following, sign_wait = await next_sign_in(
+                self._harnesses, self._clock, agent, current_sign_in
+            )
+            if following is not None and following != current_sign_in:
+                made, note = await self._switch_sign_in(agent, task, session, following)
                 if made is None or note is None:
                     return session, None, False
                 return made, note, True
-            if next_sign_in_name is None:
+            if following is None:
+                if sign_wait is None:
+                    await _say_sign_in_removed(self._records, agent, task)
+                    return session, None, False
                 current = session.model or agent.model
                 picked = await self._choose_model(agent, current_model=current)
                 if isinstance(picked, models.Use) and picked.model != current:
@@ -2636,17 +2655,6 @@ class Turns:
         one process is a second holder — as another process's is — and the lease tells them
         apart."""
 
-    def _sign_ins_of(self, agent: stored.Agent) -> list[str]:
-        """The sign-ins an agent may use, in order (`Default` when none is named)."""
-        return sign_ins_of(agent)
-
-    async def _next_sign_in(
-        self, agent: stored.Agent, current: str
-    ) -> tuple[str | None, datetime | None]:
-        """The sign-in a session should use now: `current` while it is not out of quota, the
-        next usable one when it is, or None and the earliest time one is back (62.12)."""
-        return next_sign_in(self._harnesses, self._clock, agent, current)
-
     async def one(
         self, agent: stored.Agent, session: stored.AgentSession, prompt: str, *, wait: bool = True
     ) -> Ran | None:
@@ -2806,7 +2814,7 @@ class Turns:
             )
             now = self._clock.now()
             current_model = session.model or agent.model
-            sign_ins = self._sign_ins_of(agent)
+            sign_ins = sign_ins_of(agent)
             if len(sign_ins) <= 1 and (until is None or until - now >= agent.fallback_after):
                 await stored.ModelOutageRecords(self._records).record(
                     agent.name,
@@ -2827,10 +2835,18 @@ class Turns:
             )
             sign_wait: datetime | None = None
             if len(sign_ins) > 1 and current_sign_in in sign_ins:
-                next_sign_in, sign_wait = await self._next_sign_in(agent, current_sign_in)
-                if next_sign_in is not None and next_sign_in != current_sign_in:
+                following, sign_wait = await next_sign_in(
+                    self._harnesses, self._clock, agent, current_sign_in
+                )
+                if following is not None and following != current_sign_in:
                     return Outcome.SWITCH
-                if next_sign_in is None:
+                if following is None:
+                    if sign_wait is None:
+                        task = await stored.TaskRecords(self._records).task(
+                            session.project, session.task
+                        )
+                        if task is not None:
+                            await _say_sign_in_removed(self._records, agent, task)
                     await stored.ModelOutageRecords(self._records).record(
                         agent.name,
                         current_model,
