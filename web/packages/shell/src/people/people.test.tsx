@@ -1,8 +1,10 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetGeneratedLoads, loadGeneratedOnce } from "../generated/load";
 import type { GeneratedOperation, GeneratedPlugin, GeneratedUI } from "../generated/spec";
+import { publishChange } from "../plugins/changes";
 import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
@@ -2622,6 +2624,79 @@ describe("the account page", () => {
 		const confirms = calls.filter((call) => call.path === "/auth/account/password/confirm");
 		expect(confirms[0]?.body).toEqual({ password: "a good password", code: "123456" });
 		expect(confirms[1]?.body).toEqual({ password: "a good password", code: "654321" });
+	});
+
+	it("keeps what a password action said when the account is read again", async () => {
+		fakePasskeys();
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: false,
+			totp: { configured: false, confirmed: false },
+			recovery_codes_left: 0,
+		});
+		let reads = 0;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				reads += 1;
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/password/setup") {
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP" });
+			}
+			if (call.path === "/auth/account/password/confirm") {
+				current = account({
+					passkeys: [passkey],
+					has_password: true,
+					totp: { configured: true, confirmed: true },
+					recovery_codes_left: 1,
+				});
+				return answer(200, { added: true, recovery_codes: ["CODE-1"] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Add a password" }));
+		await screen.findByText("JBSWY3DPEHPK3PXP");
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("Use at least 8 characters for the password.")).toBeTruthy();
+
+		const before = reads;
+		act(() => {
+			publishChange({ workspace: "default", kind: "person_session", resource: "user:alice" });
+		});
+		await waitFor(() => expect(reads).toBeGreaterThan(before));
+		expect(screen.getByText("Use at least 8 characters for the password.")).toBeTruthy();
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a good password" } });
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("Password added.")).toBeTruthy();
+
+		const afterAdd = reads;
+		act(() => {
+			publishChange({ workspace: "default", kind: "person_session", resource: "user:alice" });
+		});
+		await waitFor(() => expect(reads).toBeGreaterThan(afterAdd));
+		expect(screen.getByText("Password added.")).toBeTruthy();
+		expect(calls.some((call) => call.path === "/auth/account/password/confirm")).toBe(true);
 	});
 
 	it("cancels adding a password, and says when the account already has one", async () => {
