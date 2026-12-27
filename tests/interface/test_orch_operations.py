@@ -730,6 +730,46 @@ async def test_an_agent_whose_provider_key_is_missing_says_why(harness: Harness)
     assert "udl has no key for openrouter-ds-b" in lines["deepseek-b"]
 
 
+async def test_a_missing_key_is_told_apart_from_another_secret_store_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(27.17: the missing-key answer is for a secret that is not there, whatever its wording;
+    another failure of the secret store is not a missing key.)"""
+    from udl.errors import MissingSecretError, SecretStoreError
+
+    _wire_openrouter(harness)
+    failure: Exception = MissingSecretError("That secret is not kept here")
+
+    async def fail(*args: object, **kwargs: object) -> object:
+        raise failure
+
+    monkeypatch.setattr("udl.plugins.apps.orch.plugin.load_secrets", fail)
+    async with harness.service() as service:
+        await service.call(
+            "set_ai_provider",
+            {
+                "name": "openrouter-ds-b",
+                "plugin": "openrouter",
+                "options": {"api_key": "sk-or-v1-test"},
+                "default_model": "fake-1",
+            },
+        )
+        await _save_one_agent(service.db, "deepseek-b", "openrouter-ds-b/deepseek/chat")
+        await _a_project(service.db)
+        usage = await service.call("orch_usage", {})
+        assert isinstance(usage, UsageList)
+        assert usage.items[0].problem == (
+            "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
+        )
+
+        failure = SecretStoreError("the vault is locked")
+        again = await service.call("orch_usage", {})
+        assert isinstance(again, UsageList)
+        assert again.items[0].problem == (
+            "udl cannot read the provider openrouter-ds-b: the vault is locked"
+        )
+
+
 async def test_the_unreadable_provider_is_logged_once_until_it_recovers_or_changes(
     harness: Harness, caplog: pytest.LogCaptureFixture
 ) -> None:

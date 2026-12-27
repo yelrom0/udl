@@ -695,6 +695,22 @@ async def test_what_waits_after_the_task_becomes_due_only_when_the_last_todo_clo
     assert found.when == NOW
 
 
+async def test_finishing_a_hundred_todos_leaves_no_finish_locks_behind(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, _tasks = store
+    from udl.plugins.apps.orch import actions as actions_module
+
+    for number in range(100):
+        made = await set_action(
+            actions, project="udl", title=f"Loose {number}", when=NOW, after=None
+        )
+        await finish(actions, project="udl", key=made.key, result="Done.")
+    loop = asyncio.get_running_loop()
+    held = actions_module._FINISH_LOCKS.get(loop)  # pyright: ignore[reportPrivateUsage]
+    assert held is None or len(held) == 0
+
+
 async def test_two_todos_finished_at_the_same_moment_both_succeed_and_close_the_task_once(
     store: tuple[ActionRecords, TaskRecords],
 ) -> None:

@@ -764,7 +764,9 @@ class UDLService:
         finally:
             async with self._audit_db_lock:
                 self._audit_writers -= 1
-                if self._audit_writers == 0 and self._audit_db_opened:
+                if self._audit_writers == 0 and (
+                    self._audit_db_opened or not self._service_db_connected
+                ):
                     self._audit_db_opened = False
                     if not self._service_db_connected:
                         await self.db.close()
@@ -862,7 +864,11 @@ class UDLService:
             finally:
                 self._service_db_connected = False
                 try:
-                    await self.db.close()
+                    async with self._audit_db_lock:
+                        if self._audit_writers > 0:
+                            self._audit_db_opened = True
+                        else:
+                            await self.db.close()
                 finally:
                     self._lock.release()
 

@@ -58,6 +58,7 @@ from udl.db.records import Name, Record, RecordQuery
 from udl.errors import (
     ConfigError,
     DoesNotExist,
+    MissingSecretError,
     NotAllowed,
     PluginError,
     PluginFailed,
@@ -3857,9 +3858,7 @@ class Orch(AppPlugin[OrchSettings]):
             self._note_provider_problem(connection.name, problem)
             return None, connection.name, problem
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
-            missing_key = isinstance(error, SecretStoreError) and "The secret store has no " in str(
-                error
-            )
+            missing_key = isinstance(error, MissingSecretError)
             problem = self._provider_problem(
                 connection, error, missing_key=missing_key, secrets=secrets
             )
