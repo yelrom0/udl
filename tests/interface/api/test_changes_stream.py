@@ -249,6 +249,7 @@ async def listen_many(
     serving: list[asyncio.Task[None]] = []
 
     for index, token in enumerate(tokens):
+        workspace = None if workspaces is None else workspaces[index]
 
         async def receive(gone: asyncio.Event = gone[index]) -> Message:
             await gone.wait()
@@ -266,8 +267,12 @@ async def listen_many(
                 body[index].append(message.get("body", b""))
                 events[index][:] = _sse(b"".join(body[index]).decode())
 
-        bearer = f"Bearer {token}".encode()
-        workspace = workspaces[index] if workspaces is not None else None
+        headers = [
+            (b"host", b"127.0.0.1:8765"),
+            (b"authorization", f"Bearer {token}".encode()),
+        ]
+        if workspace is not None:
+            headers.append((b"x-udl-workspace", workspace.encode()))
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -277,11 +282,7 @@ async def listen_many(
             "path": "/events/stream",
             "raw_path": b"/events/stream",
             "query_string": b"",
-            "headers": [
-                (b"host", b"127.0.0.1:8765"),
-                (b"authorization", bearer),
-                *([(b"x-udl-workspace", workspace.encode())] if workspace is not None else []),
-            ],
+            "headers": headers,
             "client": ("127.0.0.1", 1),
             "server": ("127.0.0.1", 8765),
         }

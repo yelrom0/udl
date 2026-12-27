@@ -225,6 +225,38 @@ const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
 const watched = new WeakSet<UIContext>();
 const refreshTimers = new WeakMap<UIContext, Map<string, number>>();
 const projectListeners = new WeakMap<UIContext, Map<string, Set<() => void>>>();
+const hiddenPending = new Map<UIContext, Set<string>>();
+let visibilityWatched = false;
+
+function onVisibility(): void {
+	if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+		return;
+	}
+	const waiting = [...hiddenPending.entries()];
+	hiddenPending.clear();
+	stopVisibilityWatch();
+	for (const [ctx, projects] of waiting) {
+		for (const project of projects) {
+			scheduleRefresh(ctx, project);
+		}
+	}
+}
+
+function startVisibilityWatch(): void {
+	if (visibilityWatched || typeof document === "undefined") {
+		return;
+	}
+	visibilityWatched = true;
+	document.addEventListener("visibilitychange", onVisibility);
+}
+
+function stopVisibilityWatch(): void {
+	if (!visibilityWatched || typeof document === "undefined" || hiddenPending.size > 0) {
+		return;
+	}
+	visibilityWatched = false;
+	document.removeEventListener("visibilitychange", onVisibility);
+}
 
 function projectOfResource(resource: string): string | null {
 	const body = resource.slice(resource.indexOf(":") + 1);
@@ -244,6 +276,16 @@ function listenersFor(ctx: UIContext): Map<string, Set<() => void>> {
 function scheduleRefresh(ctx: UIContext, project: string): void {
 	const listeners = listenersFor(ctx).get(project);
 	if (listeners === undefined || listeners.size === 0) {
+		return;
+	}
+	if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+		let waiting = hiddenPending.get(ctx);
+		if (waiting === undefined) {
+			waiting = new Set();
+			hiddenPending.set(ctx, waiting);
+		}
+		waiting.add(project);
+		startVisibilityWatch();
 		return;
 	}
 	let timers = refreshTimers.get(ctx);
@@ -285,6 +327,14 @@ export function onReferencesChanged(
 		listeners.delete(listener);
 		if (listeners.size === 0) {
 			byProject.delete(project);
+			const waiting = hiddenPending.get(ctx);
+			if (waiting !== undefined) {
+				waiting.delete(project);
+				if (waiting.size === 0) {
+					hiddenPending.delete(ctx);
+				}
+				stopVisibilityWatch();
+			}
 		}
 	};
 }
