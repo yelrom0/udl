@@ -19,7 +19,6 @@ import hashlib
 import logging
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -627,9 +626,6 @@ class OrchContext(Protocol):
 _REF_CACHE_SECONDS: Final = 300.0
 """How long a GitHub answer for a reference is kept (45.22)."""
 
-_REF_CACHE_MAX: Final = 256
-"""How many GitHub answers for references are kept at most."""
-
 _REF_GITHUB_TIMEOUT: Final = 1.5
 """How long one GitHub answer may take while resolving references."""
 
@@ -637,7 +633,7 @@ _REF_GITHUB_DEADLINE: Final = 2.5
 """How long all GitHub answers of one references call may take together."""
 
 _REF_GITHUB_BUDGET: Final = 16
-"""How many GitHub requests one references call may spend (a pull costs 8, others 1)."""
+"""How many GitHub requests one references call may spend (each costs 1)."""
 
 _LINK_REFERENCE_KINDS: Final[dict[str, ReferenceKind]] = {
     "pull": "pull",
@@ -2161,10 +2157,6 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
-        self._reference_cache: OrderedDict[tuple[str, str, str], tuple[float, BaseModel | None]] = (
-            OrderedDict()
-        )
-        """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
         self._provider_problems: dict[str, str] = {}
         """The last problem logged for each provider connection (27.17): the same problem is
         logged once, and again only after the provider was fine or the problem changed."""
@@ -6533,16 +6525,6 @@ class Orch(AppPlugin[OrchSettings]):
             state.accounts[key] = await self._repo_account(state.service, project, github)
         return state.accounts[key]
 
-    def _remember_github(
-        self, key: tuple[str, str, str], now: float, value: BaseModel | None
-    ) -> None:
-        """Keep one GitHub answer for a few minutes, bounded to the newest answers."""
-        cache = self._reference_cache
-        cache[key] = (now + _REF_CACHE_SECONDS, value)
-        cache.move_to_end(key)
-        while len(cache) > _REF_CACHE_MAX:
-            cache.popitem(last=False)
-
     async def _github_answer(
         self,
         state: _ReferenceState,
@@ -6553,9 +6535,9 @@ class Orch(AppPlugin[OrchSettings]):
         answer_on_refusal: bool = False,
     ) -> BaseModel | None:
         """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
-        has spent its few requests. A successful answer (or a missing one) is cached for a few
-        minutes; a timeout or failure is not, so the next call may try again, and the ref is
-        named in `later`."""
+        has spent its few requests. A successful answer (or a missing one) is remembered for a
+        few minutes; a timeout or failure is not, and the read goes on behind the answer, so
+        the next ask has it. A ref still waiting is named in `later`."""
         service = state.service
         if service is None:
             return None
@@ -6564,16 +6546,7 @@ class Orch(AppPlugin[OrchSettings]):
             if ref:
                 state.deferred.add(ref)
             return None
-        key = (state.workspace, name, repr(sorted(request.items())))
-        cached = self._reference_cache.get(key)
-        if cached is not None:
-            expires, value = cached
-            if expires > now:
-                self._reference_cache.move_to_end(key)
-                return value
-            del self._reference_cache[key]
-        cost = 8 if name == "github_get_pull" else 1
-        if state.github_budget < cost:
+        if state.github_budget < 1:
             if ref:
                 state.deferred.add(ref)
             return None
@@ -6582,39 +6555,41 @@ class Orch(AppPlugin[OrchSettings]):
             if ref:
                 state.deferred.add(ref)
             return None
-        state.github_budget -= cost
+        state.github_budget -= 1
+        key = ("github-reference", state.workspace, name, repr(sorted(request.items())))
         # (udl reads GitHub on its own behalf once the caller's rights to the reference are
         # checked: a guest who may read the task it hangs on is not given GitHub's operations.)
         from udl.people.principals import current_principal
 
+        async def load() -> BaseModel | None:
+            try:
+                return await service.call(name, request)
+            except DoesNotExist:
+                return None
+            except NotAllowed:
+                if answer_on_refusal:
+                    return None
+                raise asyncio.CancelledError from None
+            except Exception:  # noqa: BLE001 - (a failure is not remembered: the next ask tries again)
+                raise asyncio.CancelledError from None
+
         calling = current_principal.set(None)
         try:
-            answer = await asyncio.wait_for(
-                service.call(name, request),
+            result = await asyncio.wait_for(
+                service.memory.read(key, load, ttl=timedelta(seconds=_REF_CACHE_SECONDS)),
                 timeout=min(_REF_GITHUB_TIMEOUT, remaining),
             )
         except TimeoutError:
             if ref:
                 state.deferred.add(ref)
             return None
-        except DoesNotExist:
-            self._remember_github(key, now, None)
-            return None
-        except NotAllowed:
-            if answer_on_refusal:
-                self._remember_github(key, now, None)
-                return None
-            if ref:
-                state.deferred.add(ref)
-            return None
-        except PluginError, UDLError:
-            if ref:
-                state.deferred.add(ref)
-            return None
         finally:
             current_principal.reset(calling)
-        self._remember_github(key, now, answer)
-        return answer
+        if result.renewing or result.problem is not None:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        return result.value
 
     def _link_reference(
         self, ref: str, link: stored.Link, state: _ReferenceState
@@ -6974,11 +6949,11 @@ class Orch(AppPlugin[OrchSettings]):
         account: str | None,
         state: _ReferenceState,
     ) -> Reference | None:
-        """A pull, resolved through `github_get_pull`."""
+        """A pull, resolved through a brief `github_get_pull`."""
         detail = await self._github_answer(
             state,
             "github_get_pull",
-            self._with_account({"repo": slug, "number": number}, account),
+            self._with_account({"repo": slug, "number": number, "brief": True}, account),
             ref=ref,
         )
         if detail is None:
@@ -6994,8 +6969,8 @@ class Orch(AppPlugin[OrchSettings]):
             url=f"https://github.com/{slug}/pull/{number}",
             summary=plain_summary(answer.body),
             updated_at=answer.updated_at,
-            checks=state_word.checks,
-            review=state_word.review,
+            checks=None,
+            review=None,
         )
 
     async def _github_issue_reference(

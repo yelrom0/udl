@@ -9879,6 +9879,12 @@ export interface components {
              */
             account?: string | null;
             /**
+             * Brief
+             * @description Only the pull itself: one request, no checks, comments or reviews.
+             * @default false
+             */
+            brief: boolean;
+            /**
              * Number
              * @description Its number.
              */

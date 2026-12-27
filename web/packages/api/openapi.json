@@ -8835,6 +8835,12 @@
             "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
             "title": "Account"
           },
+          "brief": {
+            "default": false,
+            "description": "Only the pull itself: one request, no checks, comments or reviews.",
+            "title": "Brief",
+            "type": "boolean"
+          },
           "number": {
             "description": "Its number.",
             "minimum": 1.0,
