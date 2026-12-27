@@ -213,7 +213,7 @@ test("from a page that is not on the trail, the page before is the way back", as
 	await nav.getByRole("link", { name: "← Dashboard" }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 	if (href !== null) {
-		const key = href.split("/questions/")[1] ?? "";
+		const key = new URL(href, page.url()).pathname.split("/questions/")[1] ?? "";
 		if (key !== "") {
 			await call(page, "answer", { key, answer: "Yes" });
 		}
