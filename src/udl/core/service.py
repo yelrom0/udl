@@ -391,6 +391,7 @@ class UDLService:
             if databases is not None
             else DBManager(settings.db, registry, clock=self.clock)
         )
+        self.db.workspace = workspace or "default"
         self.sessions = SessionStore(settings, self.db, clock=self.clock)
         """The web UI's sessions and pairing codes (kept in the database)."""
         self.toolbox = Toolbox(settings, registry)

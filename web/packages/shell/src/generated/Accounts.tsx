@@ -14,6 +14,7 @@
 import type { UdlApi } from "@udl/api";
 import { fieldsOf, type JsonObject } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
+import { useChanges } from "../plugins/changes";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -54,6 +55,7 @@ export interface AccountsTabProps {
 export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsTabProps) {
 	const [accounts, setAccounts] = useState<readonly Account[] | null>(null);
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
+	const [readSaid, setReadSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [checked, setChecked] = useState<Record<string, Health>>({});
 	const [choosing, setChoosing] = useState<string | null>(null);
 	const read = useCallback(async () => {
@@ -74,8 +76,9 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 						identity: one.identity,
 					})),
 			);
+			setReadSaid(null);
 		} catch (error) {
-			setSaid(saidBy(error));
+			setReadSaid(saidBy(error));
 		}
 	}, [api, plugin.name]);
 
@@ -83,7 +86,12 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 		void read();
 	}, [read]);
 
+	useChanges(["account"], () => {
+		void read();
+	});
+
 	const check = async (account: Account) => {
+		setSaid(null);
 		try {
 			// (udl takes the account's ref — `integration:name` — not its own id.)
 			const answered = await api.call("check_account", undefined, {
@@ -103,6 +111,7 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 		if (!yes) {
 			return;
 		}
+		setSaid(null);
 		try {
 			await api.call("disconnect_account", undefined, { account: account.account });
 			setChecked((known) => {
@@ -122,6 +131,11 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 
 	return (
 		<div className="flex flex-col gap-6">
+			{readSaid !== null && (
+				<div role="alert" className="alert alert-error">
+					<span>{readSaid.message}</span>
+				</div>
+			)}
 			{said !== null && (
 				<div role="alert" className="alert alert-error">
 					<span>

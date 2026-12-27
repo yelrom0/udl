@@ -11,7 +11,7 @@
  */
 
 import type { JsonObject, JsonValue, OperationViewProps, UIContext } from "@udl/ui-sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type HarnessState,
 	type Machine,
@@ -20,7 +20,7 @@ import {
 	runnerProblemsOf,
 	type SignInReport,
 } from "../model";
-import { coalesced, on } from "../stores/once";
+import { coalesced, onChanges } from "../stores/once";
 import { localTime, stateWords } from "../task/tests";
 
 /** The operation a button runs, and what it takes. */
@@ -272,6 +272,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	const [signIn, setSignIn] = useState<SignInReport | null>(null);
 	const [jobs, setJobs] = useState<Record<string, HostJob[]>>({});
 	const [tests, setTests] = useState<HostTest[]>([]);
+	const reads = useRef<ReturnType<typeof coalesced> | null>(null);
 	const closeRelay = useCallback(() => setSignIn(null), []);
 
 	const read = useCallback(async () => {
@@ -315,33 +316,32 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 
 	useEffect(() => {
 		let stopped = false;
-		const reads = coalesced(async () => {
-			if (!stopped) {
-				await read();
-			}
-		});
-		const unsubscribes = on(
+		const current = coalesced(
+			async () => {
+				if (!stopped) {
+					await read();
+				}
+			},
+			undefined,
+			true,
+		);
+		reads.current = current;
+		const unsubscribe = onChanges(
 			ctx,
-			[
-				"orch.gate.started",
-				"orch.gate.ended",
-				"orch.host.unhealthy",
-				"orch.host.healthy",
-				"orch.agent.changed",
-				"orch.agent.limited",
-				"orch.agent.idle",
-			],
+			["orch_gate_job", "orch_host_issue", "orch_agent", "orch_model_outage", "orch_usage_alert"],
+			() => "",
 			() => {
-				void reads.ask();
+				void current.ask();
 			},
 		);
-		void reads.ask();
+		void current.ask();
 		return () => {
 			stopped = true;
-			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
+			current.stop();
+			if (reads.current === current) {
+				reads.current = null;
 			}
+			unsubscribe();
 		};
 	}, [ctx, read]);
 
@@ -363,7 +363,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 					);
 					setSignIn(after);
 					if (after?.done === true) {
-						await read();
+						await (reads.current === null ? read() : reads.current.ask());
 					}
 					return;
 				}
@@ -371,15 +371,15 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 					const next = reportOfSignIn(answer);
 					setSignIn(next);
 					if (next?.done === true) {
-						await read();
+						await (reads.current === null ? read() : reads.current.ask());
 					}
 					return;
 				}
 				ctx.toast(`${name === "orch_runner_install" ? "Installed" : "Set up"} ${key}`, "success");
-				await read();
+				void (reads.current === null ? read() : reads.current.ask());
 			} catch (error) {
 				ctx.toast(error instanceof Error ? error.message : String(error), "error");
-				await read();
+				void (reads.current === null ? read() : reads.current.ask());
 			} finally {
 				setBusy(null);
 			}

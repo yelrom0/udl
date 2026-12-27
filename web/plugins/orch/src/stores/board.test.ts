@@ -107,12 +107,18 @@ describe("the board store", () => {
 		const { stop } = boardStore(fake.ctx);
 		await settle();
 
-		fake.emit("orch.task.ready", { task: "29.2" });
+		fake.emitChange("orch_task");
 		await settle();
-		fake.emit("orch.session.ended", { agent: "deepseek-a" });
+		fake.emitChange("orch_agent");
+		await settle();
+		fake.emitChange("orch_agent_session");
+		await settle();
+		fake.emitChange("orch_usage_alert");
+		await settle();
+		fake.emitChange("orch_model_outage");
 		await settle();
 
-		expect(fake.calls).toHaveLength(18);
+		expect(fake.calls).toHaveLength(36);
 		stop();
 	});
 
@@ -123,7 +129,7 @@ describe("the board store", () => {
 
 		// (A runner streams a line at a time: the board is not asked to read for each one.)
 		for (let line = 0; line < 20; line += 1) {
-			fake.emit("orch.session.started", { agent: "deepseek-a" });
+			fake.emitChange("orch_task");
 		}
 		await settle();
 
@@ -144,7 +150,7 @@ describe("the board store", () => {
 		await settle();
 
 		fail = true;
-		fake.emit("orch.task.ready", { task: "29.2" });
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(store.getState().error).toBe("udl is not answering");
@@ -157,8 +163,8 @@ describe("the board store", () => {
 		const { stop } = boardStore(fake.ctx);
 		await settle();
 
-		fake.emit("github.pull.updated");
-		fake.emit("orch.session.event");
+		fake.emitChange("orch_chat");
+		fake.emitChange("orch_session_event");
 		await settle();
 
 		expect(fake.calls).toHaveLength(6);

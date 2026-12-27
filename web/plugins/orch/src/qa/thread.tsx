@@ -7,6 +7,7 @@ import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { RepoLink } from "../repoLink";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
@@ -72,6 +73,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					{question.escalated && <span className="badge badge-warning badge-sm">ESCALATED</span>}
 				</div>
 				<h2 className="text-xl font-semibold">{question.title}</h2>
+				<RepoLink ctx={ctx} project={project} />
 				<p className="text-xs opacity-70">
 					{`asked by ${question.asked_by === "" ? "udl" : question.asked_by}${
 						question.to === "" ? "" : ` · to ${question.to}`
@@ -79,7 +81,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 				</p>
 			</header>
 
-			{question.text !== "" && <Markdown text={question.text} />}
+			{question.text !== "" && <Markdown ctx={ctx} project={project} text={question.text} />}
 
 			<About features={features} project={project} task={question.task} tasks={tasks} />
 
@@ -94,7 +96,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 								? `Answered by ${question.answered_by}`
 								: "Answered"}
 						</h3>
-						<Markdown text={question.answer} />
+						<Markdown ctx={ctx} project={project} text={question.answer} />
 					</div>
 				</section>
 			)}
@@ -169,7 +171,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 						{said.map((one, index) => (
 							<li className="flex flex-col gap-1" key={`${one.at}-${index}`}>
 								<span className="text-xs opacity-70">{one.author}</span>
-								<Markdown text={one.text} />
+								<Markdown ctx={ctx} project={project} text={one.text} />
 							</li>
 						))}
 					</ul>

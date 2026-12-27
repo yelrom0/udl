@@ -1,10 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
+import { flushReadDelay } from "./stores/once";
 import { chooseProjectIn } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
 import {
+	hideWaiting,
 	openWorkspace,
+	refreshWaitingNow,
+	showWaiting,
 	sortWaiting,
 	useWaiting,
 	type WaitingLine,
@@ -81,7 +85,7 @@ describe("waiting lines and links", () => {
 		]);
 	});
 
-	it("builds each line's page address in its workspace", () => {
+	it("names the line's project in every kind of page address", () => {
 		const base: WaitingLine = {
 			workspace: "beta",
 			kind: "question",
@@ -92,20 +96,45 @@ describe("waiting lines and links", () => {
 			since: null,
 			task: null,
 		};
-		expect(waitingHref(base)).toBe("/ui/w/beta/p/orch/questions/Q-1");
-		expect(waitingHref({ ...base, kind: "merge", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/merge#merge-1.1",
-		);
-		expect(waitingHref({ ...base, kind: "merge", task: null })).toBe("/ui/w/beta/p/orch/merge");
-		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/actions#A-1",
-		);
-		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: null })).toBe(
-			"/ui/w/beta/p/orch/actions#A-1",
-		);
-		expect(
-			waitingHref({ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null }),
-		).toBe("/ui/w/beta/p/orch/actions#A-1");
+		const cases: readonly [WaitingLine, string][] = [
+			[base, "/ui/w/beta/p/orch/questions/Q-1?project=p"],
+			[{ ...base, kind: "merge", task: "1.1" }, "/ui/w/beta/p/orch/merge?project=p#merge-1.1"],
+			[{ ...base, kind: "merge", task: null }, "/ui/w/beta/p/orch/merge?project=p"],
+			[
+				{ ...base, kind: "action", key: "A-1", task: "1.1" },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "action", key: "A-1", task: null },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "answer", key: "T-1", owner_kind: "task", task: null },
+				"/ui/w/beta/p/orch/tasks/T-1?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "F-1", owner_kind: "feature", task: null },
+				"/ui/w/beta/p/orch/features/F-1?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "Q-2", owner_kind: "question", task: null },
+				"/ui/w/beta/p/orch/questions/Q-2?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "X-1", owner_kind: "unknown", task: null },
+				"/ui/w/beta/p/orch/inbox?project=p",
+			],
+			[{ ...base, kind: "task", task: "1.1" }, "/ui/w/beta/p/orch/tasks/1.1?project=p"],
+			[{ ...base, kind: "other", task: null }, "/ui/w/beta/p/orch/actions?project=p"],
+			[{ ...base, project: "" }, "/ui/w/beta/p/orch/questions/Q-1"],
+		];
+		for (const [line, href] of cases) {
+			expect(waitingHref(line)).toBe(href);
+		}
 	});
 });
 
@@ -225,7 +254,7 @@ describe("the waiting read", () => {
 		const fake = fakeCtx(async () => ({ lines: [] }));
 		render(<Bell ctx={fake.ctx} />);
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "alpha");
 			release();
 		});
 		await waitFor(() => {
@@ -233,7 +262,7 @@ describe("the waiting read", () => {
 		});
 	});
 
-	it("asks every workspace again every 60 s while visible, and not while hidden", async () => {
+	it("asks every workspace again every ten minutes while visible, and not while hidden", async () => {
 		vi.useFakeTimers();
 		vi.stubGlobal(
 			"fetch",
@@ -247,13 +276,13 @@ describe("the waiting read", () => {
 		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		expect(before).toBeGreaterThan(0);
 		await act(async () => {
-			await vi.advanceTimersByTimeAsync(60_000);
+			await vi.advanceTimersByTimeAsync(600_000);
 		});
 		const after = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		expect(after).toBeGreaterThan(before);
 		Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
 		await act(async () => {
-			await vi.advanceTimersByTimeAsync(60_000);
+			await vi.advanceTimersByTimeAsync(600_000);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(after);
 		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
@@ -310,7 +339,7 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 	});
 
-	it("reads again on the three 45.17 events and when the live connection comes back", async () => {
+	it("reads again on a changed action or question and when the live connection comes back", async () => {
 		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
 		vi.stubGlobal(
 			"fetch",
@@ -321,9 +350,9 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		await waitFor(() => {
 			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
 		});
-		for (const event of ["orch.action.finished", "orch.action.dropped", "orch.question.closed"]) {
+		for (const kind of ["orch_action", "orch_action", "orch_question"]) {
 			const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
-			fake.emit(event, { project: "udl" });
+			fake.emitChange(kind, "project:udl", "alpha");
 			await waitFor(() => {
 				expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThan(
 					before,
@@ -368,7 +397,7 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		await act(async () => {
 			for (let index = 0; index < 10; index += 1) {
-				fake.emit("orch.question.asked");
+				fake.emitChange("orch_question", "project:p", "alpha");
 			}
 		});
 		await waitFor(() => {
@@ -440,7 +469,7 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "alpha");
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(before);
 	});
@@ -478,5 +507,108 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 3 });
 		localStorage.clear();
+	});
+});
+
+describe("a page's own action in the waiting read", () => {
+	it("hides a line at once and puts it back when the action was refused", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return {
+				lines: [{ kind: "action", key: "A-1", title: "Buy a domain", project: "p" }],
+			};
+		});
+		function Lines({ ctx }: { readonly ctx: ReturnType<typeof fakeCtx>["ctx"] }) {
+			const waiting = useWaiting(ctx);
+			return (
+				<div data-testid="lines">
+					{waiting.lines.map((one) => `${one.workspace}:${one.key}`).join(",")}
+				</div>
+			);
+		}
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
+		});
+		await act(async () => {
+			hideWaiting("action", "A-1", "p", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("");
+		await act(async () => {
+			showWaiting("action", "A-1", "p", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
+	});
+});
+
+describe("hidden waiting lines per project and after a read", () => {
+	it("keeps A-2 of another project visible and forgets a line gone from the read", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		let lines = [
+			{ kind: "action", key: "A-2", title: "One", project: "p1" },
+			{ kind: "action", key: "A-2", title: "Two", project: "p2" },
+		];
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return { lines };
+		});
+		function Lines({ ctx }: { readonly ctx: ReturnType<typeof fakeCtx>["ctx"] }) {
+			const waiting = useWaiting(ctx);
+			return (
+				<div data-testid="lines">
+					{waiting.lines.map((one) => `${one.project}:${one.key}`).join(",")}
+				</div>
+			);
+		}
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("p1:A-2,p2:A-2");
+		});
+		await act(async () => {
+			hideWaiting("action", "A-2", "p1", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("p2:A-2");
+		// (A read that still has the hidden line keeps it hidden.)
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("p2:A-2");
+		// (The line comes back in a read that no longer has it: hidden is forgotten.)
+		lines = [];
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("");
+		});
+		lines = [{ kind: "action", key: "A-2", title: "One", project: "p1" }];
+		await act(async () => {
+			refreshWaitingNow();
+			flushReadDelay();
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("p1:A-2");
+		});
+	});
+
+	it("ignores a hide when no page is listening", () => {
+		hideWaiting("action", "A-1", "p", "alpha");
+		showWaiting("action", "A-1", "p", "alpha");
+		expect(true).toBe(true);
 	});
 });

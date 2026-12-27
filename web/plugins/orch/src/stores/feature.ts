@@ -3,7 +3,7 @@ import { createStore } from "zustand/vanilla";
 import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
 import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
-import { coalesced, on, orNone } from "./once";
+import { coalesced, onChanges, orNone } from "./once";
 
 /** A feature's own share of the project's progress (27.10, per Q-8; 45.19's task counts). */
 export interface FeaturePoints {
@@ -50,15 +50,23 @@ export interface FeatureState {
  * What changes a feature's page: a task of it moving (its totals, its list), a pull readied or
  * merged (its links and its points), a link refreshed, and a note or a spec written.
  */
-const WATCHED: readonly string[] = [
-	"orch.task.changed",
-	"orch.task.blocked",
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.project.changed",
-	"orch.note.added",
-	"orch.mention.changed",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_question",
+	"orch_message",
+	"orch_note",
+	"orch_action",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_review",
+	"orch_gate_job",
+	"orch_state_change",
+	"orch_wait",
 ];
 
 /** A feature's page (29.5), read when the store is made and again when any of the above moves. */
@@ -80,6 +88,7 @@ export function featureStore(
 			},
 	);
 	let stopped = false;
+	let knownProject = "";
 	const reads = coalesced(
 		async () => {
 			const info = await ctx.call("orch_get_feature", { key });
@@ -96,6 +105,7 @@ export function featureStore(
 			]);
 			if (!stopped) {
 				const feature = featureInfoOf(info);
+				knownProject = feature.feature.project;
 				store.setState({
 					info: feature,
 					points: pointsOf(progress, feature.feature.key),
@@ -124,10 +134,16 @@ export function featureStore(
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => knownProject,
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -135,9 +151,7 @@ export function featureStore(
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

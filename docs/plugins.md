@@ -464,6 +464,16 @@ what it shows, and the `operationViews`, `resultViews`, `settings` and `accountS
 part of it. What it does not replace stays generated. A manifest with `"plugin": null` guides every
 generated page.
 
+## Live pages
+
+A plugin's page follows udl's records without polling or a reload: the shell's live connection
+sends `udl.changed` notices (a workspace, a record kind and the resource it belongs to, never its
+content) when a drawn record is saved or deleted, and the page's `ctx.changes(kinds, callback)`
+subscription calls back for the kinds it asked for in its workspace and project (a notice with
+kind `*` means the connection came back or lagged, so read everything again). The callback is a
+cue to read again, not a change to apply: call the plugin's own read operations and let their
+answers draw the page. `udl.changed` is not stored, audited or delivered to subscriptions.
+
 ## Testing a plugin
 
 udl's tests include a **contract suite** for each kind of plugin: one set of tests that every

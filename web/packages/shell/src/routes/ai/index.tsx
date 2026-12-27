@@ -5,12 +5,13 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { OperationsTab } from "../../generated/Operations";
 import type { GeneratedOperation, GeneratedPlugin } from "../../generated/spec";
 import { mayReadPlugin } from "../../people/nav";
 import { usePeople } from "../../people/store";
+import { useChanges } from "../../plugins/changes";
 import { shellRegistry } from "../../plugins/shell";
 import { PluginSlot } from "../../plugins/slot";
 import { useGeneratedPlugin } from "../../stores/generated";
@@ -78,6 +79,8 @@ function AIPage() {
 	const [search, setSearch] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [reloadTick, setReloadTick] = useState(0);
+	const firstLoad = useRef(true);
 	const viewer = usePeople((people) => people.viewer);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
@@ -94,10 +97,16 @@ function AIPage() {
 			.every()
 			.some((one) => mayRead(one.plugin.name));
 
+	useChanges(["ai_provider", "host"], () => {
+		setReloadTick((was) => was + 1);
+	});
+
 	useEffect(() => {
+		void reloadTick;
 		let live = true;
-		setLoading(true);
-		setError(null);
+		if (firstLoad.current) {
+			setLoading(true);
+		}
 		void (async () => {
 			try {
 				const answer: unknown = await api.call("list_ai_models");
@@ -106,12 +115,14 @@ function AIPage() {
 				}
 				setModels(listedModels(answer));
 				setProblems(listedProblems(answer));
+				setError(null);
 			} catch (failure) {
 				if (live) {
 					setError(failure instanceof Error ? failure.message : String(failure));
 				}
 			} finally {
 				if (live) {
+					firstLoad.current = false;
 					setLoading(false);
 				}
 			}
@@ -119,7 +130,7 @@ function AIPage() {
 		return () => {
 			live = false;
 		};
-	}, []);
+	}, [reloadTick]);
 
 	const others = useMemo(() => {
 		const query = search.trim().toLowerCase();

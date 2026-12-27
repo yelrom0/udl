@@ -43,6 +43,7 @@ from udl.automations.runs import ActionRun, RunStatus
 from udl.automations.subscriptions import Subscription, matches
 from udl.clock import Clock
 from udl.config import AutomationsSettings
+from udl.db.changes import ChangeNotice, Listening
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
@@ -293,6 +294,10 @@ class EventBus:
                 EventRecord, RecordQuery(where={"status": EventStatus.PENDING})
             )
             batch = list(reversed(pending))[:BATCH]
+            if any(event.id not in self._told for event in batch):
+                self.db.changes.publish(
+                    ChangeNotice(workspace=self.db.workspace, kind="*", resource="*")
+                )
             for event in batch:
                 await self.dispatch(event)
             dispatched += len(batch)
@@ -395,23 +400,31 @@ class EventBus:
         """Tell the listeners a run was queued or changed (the runner does, at each step)."""
         self._notify(BusNotice(NoticeKind.RUN, run=run))
 
-    async def notices(self, types: str = "*", runs: bool = True) -> AsyncGenerator[BusNotice]:
+    def notices(self, types: str = "*", runs: bool = True) -> Listening[BusNotice]:
         """What happens from now on: the events whose type `types` (a glob) matches, as they
         are stored and dispatched, and (with `runs`) their runs as they change, in order. A
         listener that falls behind loses the oldest and hears a LAGGED notice."""
         listener = _Listener(types=types, runs=runs)
         self._listeners.append(listener)
-        try:
-            while True:
-                await listener.woken.wait()
-                listener.woken.clear()
-                if listener.lagged:
-                    listener.lagged = False
-                    yield BusNotice(NoticeKind.LAGGED)
-                while listener.queue:
-                    yield listener.queue.popleft()
-        finally:
-            self._listeners.remove(listener)
+
+        def forget() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        async def found() -> AsyncGenerator[BusNotice]:
+            try:
+                while True:
+                    await listener.woken.wait()
+                    listener.woken.clear()
+                    if listener.lagged:
+                        listener.lagged = False
+                        yield BusNotice(NoticeKind.LAGGED)
+                    while listener.queue:
+                        yield listener.queue.popleft()
+            finally:
+                forget()
+
+        return Listening(found(), forget)
 
     def _tell(self, event: EventRecord) -> None:
         """Tell the listeners `event` was stored."""

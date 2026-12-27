@@ -1,8 +1,16 @@
+import type { UIContext } from "@udl/ui-sdk";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
+import {
+	candidateRefs,
+	linkReferences,
+	onReferencesChanged,
+	type Reference,
+	requestReferences,
+} from "./references";
 import "./markdown.css";
 
 /** What `<Markdown>` is given: the text, as a spec, a note or a question's thread writes it. */
@@ -12,6 +20,10 @@ export interface MarkdownProps {
 	readonly prefix?: string | undefined;
 	/** Tighter spacing for a chat bubble or a comment (45.21). */
 	readonly compact?: boolean | undefined;
+	/** Where the text is drawn: what a reference in it is looked up in (45.22). */
+	readonly ctx?: UIContext | undefined;
+	readonly project?: string | undefined;
+	readonly repo?: string | undefined;
 }
 
 const COMMAND_LANGUAGES: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "shell", "console"]);
@@ -326,12 +338,13 @@ function selectionInside(element: Element): boolean {
  * a new tab. Code blocks get a head and a copy button, inline code copies on click, and the
  * rest is styled in one place (45.20, 45.21).
  */
-export function Markdown({ text, prefix, compact = false }: MarkdownProps) {
+export function Markdown({ text, prefix, compact = false, ctx, project, repo }: MarkdownProps) {
 	const html = useMemo(() => markdownOf(text, prefix), [text, prefix]);
 	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
 	const canCopy = typeof clipboard?.writeText === "function";
 	const shown = useMemo(() => enhanced(html, canCopy), [html, canCopy]);
 	const container = useRef<HTMLDivElement | null>(null);
+	const content = useRef<HTMLDivElement | null>(null);
 	const timers = useRef(new Map<HTMLElement, number>());
 	const announceTimer = useRef<number | null>(null);
 	const [announcement, setAnnouncement] = useState("");
@@ -455,10 +468,49 @@ export function Markdown({ text, prefix, compact = false }: MarkdownProps) {
 			element.removeEventListener("keydown", handleKey);
 		};
 	}, []);
+	useEffect(() => {
+		const root = content.current;
+		if (
+			root === null ||
+			shown === "" ||
+			ctx === undefined ||
+			project === undefined ||
+			project === ""
+		) {
+			return;
+		}
+		const refs = candidateRefs(root);
+		if (refs.length === 0) {
+			return;
+		}
+		let alive = true;
+		const link = (found: ReadonlyMap<string, Reference>): void => {
+			if (alive && found.size > 0) {
+				linkReferences(root, found, project);
+			}
+		};
+		const ask = (): void => {
+			if (!alive) {
+				return;
+			}
+			const current = candidateRefs(root);
+			if (current.length === 0) {
+				return;
+			}
+			void requestReferences(ctx, project, repo ?? "", current, link).then(link);
+		};
+		const stopChanges = onReferencesChanged(ctx, project, ask);
+		void requestReferences(ctx, project, repo ?? "", refs, link).then(link);
+		return () => {
+			alive = false;
+			stopChanges();
+		};
+	}, [shown, ctx, project, repo]);
 	return (
 		<div className={`udl-md${compact ? " udl-md-compact" : ""}`} ref={container}>
 			<div
 				className="contents"
+				ref={content}
 				// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
 				dangerouslySetInnerHTML={{ __html: shown }}
 			/>

@@ -1,4 +1,14 @@
 import type { UIContext } from "@udl/ui-sdk";
+import { openWorkspace } from "../workspace";
+
+const delays = new Set<() => void>();
+
+/** End any waiting between reads now (a test's own; production waits the interval). */
+export function flushReadDelay(): void {
+	for (const stop of [...delays]) {
+		stop();
+	}
+}
 
 /** A store's reads, one at a time: ask for one as often as you like, and get one. */
 export interface Reads {
@@ -24,17 +34,80 @@ interface Waiter {
  * The first ask starts on a microtask, so a burst of events published together (a dispatch, a
  * replay) is one read rather than one each.
  */
-export function coalesced(run: () => Promise<void>, failed?: (error: unknown) => void): Reads {
+export function coalesced(
+	run: () => Promise<void>,
+	failed?: (error: unknown) => void,
+	waitForVisible = false,
+	intervalMs = 2000,
+): Reads {
 	let stopped = false;
 	let busy = false;
 	let asked = 0;
 	let covered = 0;
+	let stopWaiting: (() => void) | null = null;
+	let stopDelay: (() => void) | null = null;
+	let lastStart: number | null = null;
+	const waitBetween = (): Promise<void> =>
+		new Promise((resolve) => {
+			if (lastStart === null || intervalMs <= 0) {
+				resolve();
+				return;
+			}
+			const left = intervalMs - (Date.now() - lastStart);
+			if (left <= 0 || stopped) {
+				resolve();
+				return;
+			}
+			const timer = setTimeout(() => {
+				stopDelay = null;
+				delays.delete(stop);
+				resolve();
+			}, left);
+			const stop = (): void => {
+				clearTimeout(timer);
+				stopDelay = null;
+				delays.delete(stop);
+				resolve();
+			};
+			stopDelay = stop;
+			delays.add(stop);
+		});
 	const waiting: Waiter[] = [];
+	const waitUntilVisible = (): Promise<void> =>
+		new Promise((resolve) => {
+			if (typeof document === "undefined" || document.visibilityState !== "hidden" || stopped) {
+				resolve();
+				return;
+			}
+			const check = (): void => {
+				if (document.visibilityState !== "hidden") {
+					done();
+				}
+			};
+			const done = (): void => {
+				document.removeEventListener("visibilitychange", check);
+				stopWaiting = null;
+				resolve();
+			};
+			stopWaiting = done;
+			document.addEventListener("visibilitychange", check);
+		});
 	const loop = async (): Promise<void> => {
 		try {
 			while (!stopped && covered < asked) {
+				if (waitForVisible) {
+					await waitUntilVisible();
+					if (stopped) {
+						break;
+					}
+				}
+				await waitBetween();
+				if (stopped) {
+					break;
+				}
 				// (Everything asked for before this read starts is what it answers.)
 				const upto = asked;
+				lastStart = Date.now();
 				try {
 					await run();
 				} catch (error) {
@@ -74,13 +147,54 @@ export function coalesced(run: () => Promise<void>, failed?: (error: unknown) =>
 		ask,
 		stop: () => {
 			stopped = true;
+			stopWaiting?.();
+			stopDelay?.();
 		},
 	};
+}
+
+/** Whether `resource` belongs to `project` (project-wide resources, or one outside any project). */
+function inProject(resource: string, project: string): boolean {
+	if (resource === `project:${project}` || resource.startsWith(`feature:${project}/`)) {
+		return true;
+	}
+	return (
+		resource === "workspace" ||
+		resource.startsWith("agent:") ||
+		resource.startsWith("host:") ||
+		resource.startsWith("account:") ||
+		resource.startsWith("ai:")
+	);
 }
 
 /** What a store subscribes with: each pattern, one subscription, its callback. */
 export function on(ctx: UIContext, patterns: readonly string[], heard: () => void): (() => void)[] {
 	return patterns.map((pattern) => ctx.events.subscribe(pattern, heard));
+}
+
+/** Subscribe to the record kinds a store draws: a change in its project (or the workspace's own
+ * kinds) reads it again; a wildcard notice (reconnected or lagged) reads it again too. */
+export function onChanges(
+	ctx: UIContext,
+	kinds: readonly string[],
+	project: () => string,
+	heard: () => void,
+): () => void {
+	const here = openWorkspace();
+	return ctx.changes(kinds, (change) => {
+		if (change.kind === "*") {
+			heard();
+			return;
+		}
+		if (change.workspace !== "*" && change.workspace !== here) {
+			return;
+		}
+		const wanted = project();
+		if (wanted !== "" && !inProject(change.resource, wanted)) {
+			return;
+		}
+		heard();
+	});
 }
 
 /** What `read` answers, or `undefined` when it refused: a read beside a page's own must not

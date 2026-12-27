@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
 import { messageOf } from "../json";
-import { coalesced, on, orNone } from "../stores/once";
+import { coalesced, onChanges, orNone } from "../stores/once";
 
 /** One gate job as the task's Tests section draws it (63.5). */
 export interface GateRow {
@@ -170,14 +170,19 @@ export function TestsHere({
 	}, [ctx, task, project, repo]);
 	useEffect(() => {
 		let stopped = false;
-		const reads = coalesced(async () => {
-			if (!stopped) {
-				await read();
-			}
-		});
-		const unsubscribes = on(
+		const reads = coalesced(
+			async () => {
+				if (!stopped) {
+					await read();
+				}
+			},
+			undefined,
+			true,
+		);
+		const unsubscribe = onChanges(
 			ctx,
-			["orch.gate.started", "orch.gate.ended", "orch.task.changed"],
+			["orch_gate_job", "orch_task", "orch_link", "orch_project", "orch_feature"],
+			() => project,
 			() => {
 				void reads.ask();
 			},
@@ -186,11 +191,9 @@ export function TestsHere({
 		return () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		};
-	}, [ctx, read]);
+	}, [ctx, read, project]);
 	const open = async (id: string): Promise<void> => {
 		try {
 			const one = await ctx.call("orch_get_gate", { job: id });

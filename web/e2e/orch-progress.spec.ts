@@ -145,6 +145,93 @@ test("the progress page draws the burn-up, and the forecast udl gives (29.11)", 
 	await expect(named(page, "Hours per point")).toBeVisible();
 });
 
+test("the Tasks card counts the tasks and links to the board at every width (45.24)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-tasks`);
+	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
+
+	const card = named(page, "Tasks");
+	await expect(card).toBeVisible();
+	await expect(card.getByText(/^\d+ of \d+ done$/)).toBeVisible();
+	const openLink = card.getByRole("link", { name: /open/ });
+	await expect(openLink).toBeVisible();
+	await expect(openLink).toHaveAttribute("href", /state=open/);
+	for (const size of [
+		{ width: 1280, height: 900 },
+		{ width: 360, height: 800 },
+	]) {
+		await page.setViewportSize(size);
+		await expect(card).toBeVisible();
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+			`width ${size.width}`,
+		).toBe(true);
+		expect(await card.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+	}
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await openLink.click();
+	await expect(page).toHaveURL(/\/p\/orch\/board\?.*state=open/);
+	await expect(page.getByLabel("State", { exact: true })).toHaveValue("open");
+});
+
+test("the burn-up stays beside the numbers with every task state at 1280x720 and 1440x900 (45.24)", async ({
+	page,
+}, testInfo) => {
+	const { feature } = await seed(page, `${testInfo.project.name}-fold`);
+	const states = [
+		"queued",
+		"in_progress",
+		"blocked",
+		"ready",
+		"merged",
+		"done",
+		"moved",
+		"cancelled",
+	];
+	for (const [index, state] of states.entries()) {
+		const key = `${feature}.${index + 4}`;
+		await call(page, "set_task", {
+			project: "udl",
+			key,
+			feature,
+			title: `In ${state}`,
+			size: "M",
+		});
+		await call(page, "move_task", { project: "udl", key, to: state });
+		if (state !== "cancelled") {
+			opened.set(page, [...(opened.get(page) ?? []), key]);
+		}
+	}
+	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
+	const chart = named(page, "The burn-up's chart");
+	const card = named(page, "Tasks");
+	for (const viewport of [
+		{ width: 1280, height: 720 },
+		{ width: 1440, height: 900 },
+	]) {
+		await page.setViewportSize(viewport);
+		await expect(chart).toBeVisible();
+		await expect(card).toBeVisible();
+		const chartBox = await chart.boundingBox();
+		const cardBox = await card.boundingBox();
+		expect(chartBox, "chart box").not.toBeNull();
+		expect(cardBox, "Tasks card box").not.toBeNull();
+		const middle = (chartBox?.y ?? 0) + (chartBox?.height ?? 0) / 2;
+		expect(middle, `chart middle at ${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(
+			0,
+		);
+		expect(middle, `chart middle at ${viewport.width}x${viewport.height}`).toBeLessThan(
+			viewport.height,
+		);
+		expect(
+			cardBox?.y ?? Infinity,
+			`Tasks head at ${viewport.width}x${viewport.height}`,
+		).toBeLessThan(viewport.height);
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	}
+});
+
 test("the progress page keeps the project, the range and the series in the URL (29.11, 45.5)", async ({
 	page,
 }, testInfo) => {

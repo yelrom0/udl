@@ -242,7 +242,7 @@ describe("the agents' store (29.6)", () => {
 		await settle();
 		expect(loaded.store.getState().canMake).toBe(true);
 		failing = true;
-		fake.emit("orch.agent.changed", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(loaded.store.getState().error).toBe("it is down");
 		expect(loaded.store.getState().canMake).toBe(false);
@@ -268,7 +268,7 @@ describe("the agents' store (29.6)", () => {
 		await settle();
 		expect(loaded.store.getState().canMake).toBe(true);
 		refusing = true;
-		fake.emit("orch.agent.changed", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(loaded.store.getState().refused).toBe(true);
 		expect(loaded.store.getState().canMake).toBe(false);
@@ -280,35 +280,35 @@ describe("the agents' store (29.6)", () => {
 		const loaded = agentsStore(fake.ctx);
 		await settle();
 
-		fake.emit("orch.session.ended", { agent: "deepseek-a" });
+		fake.emitChange("orch_agent_session", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(2);
 
 		// (An agent gone idle or out of quota is what the page's status shows.)
-		fake.emit("orch.agent.idle", { agent: "deepseek-a" });
+		fake.emitChange("orch_agent", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(3);
 
 		// (And another tab's edit is this page's news: the tree reads again.)
-		fake.emit("orch.agent.changed", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(4);
 
 		// (A key that crosses into low or out is the line's news: the tree reads again, since
 		// that is what colours it.)
-		fake.emit("orch.usage.low", { agent: "deepseek-a", line: "$0.40 of $8 left" });
+		fake.emitChange("orch_usage_alert", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(5);
 
-		fake.emit("orch.usage.out", { agent: "deepseek-a", line: "$0 of $8 left" });
+		fake.emitChange("orch_usage_alert", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(6);
 
 		loaded.stop();
-		fake.emit("orch.agent.limited", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_list_agents")).toHaveLength(6);
-		expect(fake.listeners()).toBe(0);
+		expect(fake.changeListeners()).toBe(0);
 	});
 });
 
@@ -420,17 +420,17 @@ describe("an agent's store (29.6)", () => {
 		const loaded = agentStore(fake.ctx, "deepseek-a");
 		await settle();
 
-		fake.emit("orch.session.ended", { agent: "deepseek-a" });
+		fake.emitChange("orch_agent_session", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_get_agent")).toHaveLength(2);
 
 		// (Its key crossing into low is its usage card's news.)
-		fake.emit("orch.usage.low", { agent: "deepseek-a", line: "$0.40 of $8 left" });
+		fake.emitChange("orch_usage_alert", "agent:deepseek-a");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_get_agent")).toHaveLength(3);
 
 		loaded.stop();
-		fake.emit("orch.task.changed", { key: "29.6" });
+		fake.emitChange("orch_task");
 		await settle();
 		expect(fake.calls.filter((one) => one.name === "orch_get_agent")).toHaveLength(3);
 	});
@@ -441,7 +441,7 @@ describe("an agent's store (29.6)", () => {
 		await settle();
 
 		// (A line is the session's own store's business: the page's card reads that store.)
-		fake.emit("orch.session.event", { agent: "deepseek-a", session: "s" });
+		fake.emitChange("orch_session_event");
 		await settle();
 
 		expect(fake.calls.filter((one) => one.name === "orch_get_agent")).toHaveLength(1);

@@ -103,6 +103,8 @@ export interface GeneratedPlugin {
 	readonly needs?: "read" | "admin";
 	/** Where its drawer entry sits: the main menu (the default) or the Settings list (45.7). */
 	readonly section?: "main" | "settings";
+	/** The record kinds its generated page follows live (45.30). */
+	readonly kinds?: readonly string[];
 }
 
 /** Everything the page generates from: udl's own operations, then each plugin's. */
@@ -180,7 +182,8 @@ function isPlugin(value: unknown): value is GeneratedPlugin {
 		(value.problems === undefined || isStringArray(value.problems)) &&
 		(value.area === undefined || value.area === null || typeof value.area === "string") &&
 		(value.needs === undefined || value.needs === "read" || value.needs === "admin") &&
-		(value.section === undefined || value.section === "main" || value.section === "settings")
+		(value.section === undefined || value.section === "main" || value.section === "settings") &&
+		(value.kinds === undefined || isStringArray(value.kinds))
 	);
 }
 

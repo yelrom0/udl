@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict
 from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.operations import APISpec, CLISpec, Operation, OperationHints, UISpec
+from udl.db.changes import ChangeKind
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
 from udl.errors import PluginError
@@ -53,10 +54,9 @@ from udl.plugins.secrets.base import SecretStore
 from udl.plugins.ui.base import UIBundle
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from udl.automations.bus import BusNotice, EventBus
     from udl.core.service import UDLService
+    from udl.db.changes import Listening
     from udl.db.manager import DBManager
 
 # Any app: an app of any settings, as the supervisor and the context hold them. (Not
@@ -325,7 +325,7 @@ class AppSubscription:
         self._bus = bus
         self._pattern = pattern
         self._name = name
-        self._notices: AsyncGenerator[BusNotice] | None = None
+        self._notices: Listening[BusNotice] | None = None
         self._pulled: asyncio.Future[BusNotice] | None = None
 
     async def __aenter__(self) -> AppSubscription:
@@ -486,6 +486,11 @@ class AppPlugin[S: AppSettings](ABC):
     def record_kinds(cls) -> Sequence[type[Record]]:
         """The kinds of record it defines (each of which registers itself as its module is
         imported): for the record contract suite to run over them."""
+        return ()
+
+    @classmethod
+    def change_kinds(cls) -> Sequence[ChangeKind]:
+        """The record kinds its pages draw, for the live change stream (45.30)."""
         return ()
 
     @classmethod

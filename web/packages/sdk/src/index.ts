@@ -91,6 +91,21 @@ export type EventSource = {
 	subscribe(filter: string | JsonObject, callback: (event: JsonObject) => void): () => void;
 };
 
+/** One record change a live page may follow (no content: just what to read again). */
+export type ChangeNotice = {
+	readonly workspace: string;
+	readonly kind: string;
+	readonly resource: string;
+};
+
+/** The live record changes: call with the kinds a page draws and a callback, and get back the
+ * unsubscribe. A notice's kind `*` asks for a full read again (the connection came back or
+ * lagged). */
+export type ChangesSource = (
+	kinds: readonly string[],
+	callback: (change: ChangeNotice) => void,
+) => () => void;
+
 /**
  * All a plugin gets from the shell. It holds no state of its own: the shell's stores, its
  * session, its theme and its router are what a plugin draws from and asks.
@@ -108,6 +123,8 @@ export type UIContext = {
 	callIn(workspace: string, name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
+	/** The shared live record changes. */
+	changes: ChangesSource;
 	theme: Theme;
 	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`, `person`).
 	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */

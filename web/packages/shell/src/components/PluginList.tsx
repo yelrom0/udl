@@ -5,7 +5,9 @@
  */
 
 import { Link } from "@tanstack/react-router";
+import { loadGenerated } from "../generated/load";
 import { hasSomething } from "../generated/nav";
+import { useChanges } from "../plugins/changes";
 import { useGenerated, useGeneratedError } from "../stores/generated";
 import { usePluginErrors, usePlugins, useProblems } from "../stores/plugins";
 
@@ -62,6 +64,9 @@ function whatItHas(plugin: {
 
 export function PluginList() {
 	const manifests = usePlugins();
+	useChanges(["plugin_settings"], () => {
+		void loadGenerated();
+	});
 	const problems = useProblems();
 	const errors = usePluginErrors();
 

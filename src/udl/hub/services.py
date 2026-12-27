@@ -42,6 +42,7 @@ from udl.automations.subscriptions import Subscription
 from udl.clock import Clock, SystemClock, pause
 from udl.config import DBSettings, OnePasswordSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
+from udl.db.changes import HUB_WORKSPACE, ChangeFeed
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import ConfigError, NotAllowed, UDLError
@@ -140,6 +141,9 @@ class WorkspaceServices:
             hub if hub is not None else hub_manager(settings.hub, registry, clock=self.clock)
         )
         self._services: dict[str, UDLService] = {}
+        self.changes = ChangeFeed()
+        """The shared change notices of every workspace this hub serves."""
+        self._hub.share_changes(self.changes, HUB_WORKSPACE)
         self._workspace_ids: dict[str, UUID] = {}
         """The Workspace record id each cached service was built for (a delete and create of
         the same name by another process makes a cached service stale)."""
@@ -235,6 +239,10 @@ class WorkspaceServices:
         if not found:
             raise workspace_not_found(name)
         return found[0]
+
+    def cached(self, name: str) -> UDLService | None:
+        """The workspace's already-running service, without starting one."""
+        return self._services.get(name)
 
     async def get(self, name: str) -> UDLService:
         """The workspace's service, started on first use and cached. Raises DoesNotExist for an
@@ -342,6 +350,8 @@ class WorkspaceServices:
         Settings only and brings its own registry, clock and secret store (tests and fakes);
         the default UDLService is given the hub's."""
         config = self._workspace_config(workspace)
+        if self.changes.is_closed:
+            self.changes = ChangeFeed()
         if self._make_service is UDLService:
             service = UDLService(
                 config,
@@ -365,6 +375,7 @@ class WorkspaceServices:
             service.audit_keys_db = self._hub
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)
+        service.db.share_changes(self.changes, workspace.name)
         if self.callback_url is not None:
             service.accounts.callback_url = self.callback_url
         name = workspace.name
@@ -511,6 +522,7 @@ class WorkspaceServices:
                 await asyncio.wait({task})
         finally:
             await self._close_workspaces()
+            self.changes.close()
 
     async def _close_workspaces(self) -> None:
         for name in sorted(set(self._services) | set(self._locks)):

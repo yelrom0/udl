@@ -79,6 +79,23 @@ async def connect_app(service: UDLService, fake: FakeGitHub) -> str:
     return str(done.account.id)
 
 
+async def test_the_app_manifest_does_not_ask_for_issues(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": "udl-test", "app_workflows": False},
+        )
+    )
+    assert connection.manifest is not None
+    permissions = connection.manifest["default_permissions"]
+    assert isinstance(permissions, dict)
+    assert "issues" not in permissions
+
+
 @pytest.mark.parametrize(
     ("options", "page"),
     [
@@ -545,6 +562,16 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
         "pull_requests": "write",
         "contents": "write",
     }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/issues/1") == {"issues": "read"}
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/issues/1/comments") == {
+        "pull_requests": "read"
+    }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/branches/main") == {
+        "contents": "read"
+    }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/git/trees/main") == {
+        "contents": "read"
+    }
     with pytest.raises(ConfigError):
         app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
     with pytest.raises(ConfigError):
@@ -564,6 +591,10 @@ async def test_every_public_github_client_call_has_a_permission(
         "pulls_page": ("acme/widgets",),
         "get_pull": ("acme/widgets", 7),
         "get_commit": ("acme/widgets", "abc"),
+        "get_issue": ("acme/widgets", 1),
+        "get_branch": ("acme/widgets", "main"),
+        "list_paths": ("acme/widgets", "main"),
+        "list_reviews": ("acme/widgets", 7),
         "pulls_if_changed": ("acme/widgets", None),
         "open_pull": ("acme/widgets", "branch", "main", "Title"),
         "update_pull": ("acme/widgets", 7, "Title"),

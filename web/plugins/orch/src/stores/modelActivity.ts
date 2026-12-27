@@ -2,7 +2,7 @@ import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
 import type { Loaded } from "./inbox";
-import { coalesced, on } from "./once";
+import { coalesced, on, onChanges } from "./once";
 
 /** One row of what a model worked on. */
 export interface ActivityRow {
@@ -28,6 +28,16 @@ export interface ModelActivityState {
 	readonly error: string | null;
 	readonly refused: boolean;
 }
+
+/** What changes a model's activity: sessions, tasks and chats moving. */
+const KINDS: readonly string[] = [
+	"orch_agent_session",
+	"orch_task",
+	"orch_agent",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+];
 
 /** What changes a model's activity: sessions, tasks and chats beginning, ending or changing state,
  * not the lines a runner or chat streams while it answers. */
@@ -138,13 +148,11 @@ export function modelActivityStore(
 				);
 			}
 		},
+		true,
 	);
 	let lastRead = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	const ask = (): void => {
-		if (stopped) {
-			return;
-		}
 		const wait = Math.max(0, MIN_GAP_MS - (Date.now() - lastRead));
 		if (wait === 0) {
 			lastRead = Date.now();
@@ -154,13 +162,12 @@ export function modelActivityStore(
 		if (timer === null) {
 			timer = setTimeout(() => {
 				timer = null;
-				if (!stopped) {
-					lastRead = Date.now();
-					void reads.ask();
-				}
+				lastRead = Date.now();
+				void reads.ask();
 			}, wait);
 		}
 	};
+	const unsubscribe = onChanges(ctx, KINDS, () => project, ask);
 	const unsubscribes = on(ctx, WATCHED, ask);
 	ask();
 	return {
@@ -180,8 +187,9 @@ export function modelActivityStore(
 				timer = null;
 			}
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
+			unsubscribe();
+			for (const stop of unsubscribes) {
+				stop();
 			}
 		},
 	};

@@ -16,6 +16,7 @@ const context = {
 	call: async () => null,
 	callIn: async () => null,
 	events: { subscribe: () => () => {} },
+	changes: () => () => {},
 	theme: { mode: "light", name: "udl", tokens: {}, onChange: () => () => {} },
 	stores: {},
 } as unknown as UIContext;

@@ -564,7 +564,7 @@ describe("the board's other paths (29.4)", () => {
 		// answer to be drawn — the render that used to land on the box — not for a pause, so the
 		// assertion is made after the re-read, whatever the machine's speed.)
 		answers.orch_list_tasks = { project: "udl", tasks: RENAMED };
-		fake.emit("orch.task.changed", { key: "29.3" });
+		fake.emitChange("orch_task", "feature:udl/29");
 		await waitFor(() => {
 			expect(screen.getByText("Inbox, renamed")).toBeTruthy();
 		});

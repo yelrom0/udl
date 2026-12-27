@@ -199,6 +199,26 @@ forecast is only given when sized work is left and an enabled agent has worked h
 The moves a state may make are a table, so a task cannot be merged from `open`, and `done` is a
 person's or a reviewer's mark, never an agent's own.
 
+### Links and references
+
+A task, feature, question or action keeps its **links**: a pull, an issue, a commit, a branch, a
+CI run, a file or a URL, each with what is known of it (for a pull, its state, checks and review).
+Saving a spec or note scans it for GitHub addresses and task keys in backticks, and a link that
+is already stored is answered from the store before GitHub is asked.
+
+A text drawn in the web UI also **references** udl's own things by key (`45.22`, `F-12`, `Q-3`,
+`A-1`, `udl:task/udl/45.22`) and GitHub by address, `#254`, branch, commit or file path. The page
+resolves them through `orch_references` and turns each one it knows into a link; a missing one
+stays text. Only a project's own repositories are asked about, and a caller sees only references
+that hang on a task they may read. The same answer is available on the command line:
+
+```sh
+udl orch references --project udl --refs 45.22 --refs '#254' --refs feat/45.22-text-links
+```
+
+The answer lists what was found in the order asked, and `later` names the references that were
+not looked up this time (the request budget, the time or a failure), which may be asked again.
+
 ### Reports
 
 A supervisor may write a **report** — a markdown summary of what is going on (up to 16 KiB) — for
@@ -208,6 +228,7 @@ the caller may read whole (`--project`, `--limit` up to 100, `--offset`, `--unti
 has `newer` and `oldest_at` for the dashboard's date field); `udl orch reports rm <id>` deletes
 one, by its author or somebody who may write to its project. Reports are immutable; a new report
 publishes `orch.report.written` with its id, project and author, never its text.
+
 
 ### Agents
 
@@ -518,7 +539,8 @@ udl web open                        # pair this machine's browser and open the d
 
 `http://127.0.0.1:8000/ui` is the shell: the board (a drag is an assignment), the inbox, the agents
 with their transcripts, the chat sidebar, and the progress page — the burn-up of merged points, the
-forecast, and the hours a point has really taken.
+forecast, and the hours a point has really taken. The progress page's Tasks card counts every task
+the reader may see, by state, and `udl orch progress` prints the same in one line.
 
 A browser is paired once, with a one-time link: `udl web open` does it for this machine's browser
 with no API key typed (the link goes through a 0600 file, never the command line). For another

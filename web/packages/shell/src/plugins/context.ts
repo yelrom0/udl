@@ -16,6 +16,7 @@ import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
 import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { callOperation } from "./call";
+import { changesOf } from "./changes";
 import { eventsOf } from "./events";
 
 /** The daisyUI tokens a plugin is given (the CSS custom properties of its theme). */
@@ -104,6 +105,7 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 		callIn: (workspace: string, name: string, request?: JsonObject): Promise<JsonValue> =>
 			callOperation(name, request ?? {}, undefined, workspace),
 		events: eventsOf(),
+		changes: changesOf(),
 		get theme() {
 			return themeOf();
 		},

@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 # Local Imports
 from udl.automations.events import EventType
@@ -34,6 +34,7 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
     PullChecksWord,
     PullReader,
+    PullReviewWord,
     PullState,
     PullStateWord,
 )
@@ -242,16 +243,56 @@ class _Check(BaseModel):
     conclusion: str | None = None
 
 
+class _Review(BaseModel):
+    """One of a pull's reviews, as udl's github integration answers it (a ReviewInfo)."""
+
+    model_config = ConfigDict(extra="ignore", from_attributes=True)
+
+    state: str = ""
+    author: str = ""
+    submitted_at: AwareDatetime | None = None
+
+
 class _PullDetail(BaseModel):
     """What a pull link reads of udl's `github_get_pull` answer (a PullDetail): where the pull
-    is, its head, its checks and its comments."""
+    is, its head, its checks, its reviews and its comments."""
 
     model_config = ConfigDict(extra="ignore", from_attributes=True)
 
     state: str = "open"
     head_sha: str = ""
     checks: list[_Check] = Field(default_factory=list[_Check])
+    reviews: list[_Review] = Field(default_factory=list[_Review])
     head_unverified: str | None = None
+
+
+def _review_word(reviews: list[_Review]) -> PullReviewWord:
+    """One word for a pull's reviews: approved, changes, pending or none.
+
+    The newest APPROVED, CHANGES_REQUESTED or DISMISSED review of each author counts; a
+    comment changes nothing."""
+    decisive = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+    newest: dict[str, tuple[tuple[int, int], str]] = {}
+    pending = False
+    for index, review in enumerate(reviews):
+        state = review.state.upper()
+        if state == "PENDING":
+            pending = True
+        if state not in decisive:
+            continue
+        at = int(review.submitted_at.timestamp() * 1_000_000) if review.submitted_at else 0
+        key = (at, index)
+        current = newest.get(review.author)
+        if current is None or key > current[0]:
+            newest[review.author] = (key, state)
+    states = {state for _, state in newest.values()}
+    if "CHANGES_REQUESTED" in states:
+        return "changes"
+    if "APPROVED" in states:
+        return "approved"
+    if pending:
+        return "pending"
+    return "none"
 
 
 def _check_word(checks: list[_Check]) -> PullChecksWord:
@@ -266,18 +307,15 @@ def _check_word(checks: list[_Check]) -> PullChecksWord:
     return "pending"
 
 
-def _pull_state(detail: object) -> PullState:
+def pull_state_of(detail: object) -> PullState:
     """A `github_get_pull` answer as a pull link's own state: where the pull is, its head, its
-    checks and its review (the card's four).
-
-    The review is `none`: udl's `github_get_pull` answers a pull and its comments, not its
-    reviews (O-C5), so an answer has no review word to read yet."""
+    checks and its review (the card's four)."""
     raw = _PullDetail.model_validate(detail)
     return PullState(
         state=_state_word(raw.state),
         head_sha=raw.head_sha,
         checks=_check_word(raw.checks),
-        review="none",
+        review=_review_word(raw.reviews),
         unverified=raw.head_unverified or "",
     )
 
@@ -312,7 +350,7 @@ async def refresh_pull(
         if account is not None:
             request["account"] = account
     detail = await github.call("github_get_pull", request)
-    return link.model_copy(update={"state": _pull_state(detail)})
+    return link.model_copy(update={"state": pull_state_of(detail)})
 
 
 async def on_github_pr(

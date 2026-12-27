@@ -55,18 +55,15 @@ describe("the questions store (29.7)", () => {
 		await settle();
 		expect(questions(store).map((one) => one.key)).toEqual(["Q-1"]);
 
-		await actEmit(fake, "orch.question.asked");
+		await actEmit(fake, "orch_question");
 		expect(questions(store).map((one) => one.key)).toEqual(["Q-2"]);
 
-		await actEmit(fake, "orch.question.answered");
+		await actEmit(fake, "orch_question");
 		expect(questions(store).map((one) => one.key)).toEqual(["Q-3"]);
 
-		await actEmit(fake, "orch.question.closed");
-		expect(questions(store).map((one) => one.key)).toEqual(["Q-4"]);
-
-		// (And nothing else moves it: another event is not a question's.)
-		await actEmit(fake, "orch.task.ready");
-		expect(questions(store).map((one) => one.key)).toEqual(["Q-4"]);
+		// (And nothing else moves it: another kind is not a question's.)
+		await actEmit(fake, "orch_task");
+		expect(questions(store).map((one) => one.key)).toEqual(["Q-3"]);
 		stop();
 	});
 
@@ -110,9 +107,35 @@ describe("the questions store (29.7)", () => {
 		const reads = fake.calls.filter((one) => one.name === "orch_list_questions").length;
 		stop();
 
-		await actEmit(fake, "orch.question.asked");
+		await actEmit(fake, "orch_question");
 		expect(store.getState().questions).toBe(before);
 		expect(fake.calls.filter((one) => one.name === "orch_list_questions")).toHaveLength(reads);
+	});
+
+	it("reads again only for its own project, workspace and wildcards", async () => {
+		const fake = fakeCtx(() => ({ project: "udl", questions: [question("Q-1")] }));
+		const { stop } = questionsStore(fake.ctx);
+		await settle();
+		const count = (): number =>
+			fake.calls.filter((one) => one.name === "orch_list_questions").length;
+		const before = count();
+
+		fake.emitChange("orch_question", "feature:other/1");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_question", "feature:udl/29", "other");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_question", "feature:udl/29");
+		await settle();
+		expect(count()).toBe(before + 1);
+		fake.emitChange("orch_question", "feature:udl/29", "*");
+		await settle();
+		expect(count()).toBe(before + 2);
+		fake.emitChange("*", "workspace", "*");
+		await settle();
+		expect(count()).toBe(before + 3);
+		stop();
 	});
 });
 
@@ -124,8 +147,8 @@ function questions(store: StoreApi<QuestionsState>): readonly Question[] {
 }
 
 /** Publish an event and let the read it starts settle. */
-async function actEmit(fake: ReturnType<typeof fakeCtx>, type: string): Promise<void> {
-	fake.emit(type, { project: "udl" });
+async function actEmit(fake: ReturnType<typeof fakeCtx>, kind: string): Promise<void> {
+	fake.emitChange(kind, "project:udl");
 	await settle();
 	await settle();
 }

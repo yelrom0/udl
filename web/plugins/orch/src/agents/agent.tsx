@@ -10,6 +10,7 @@ import { type AgentUsage, switchedNote } from "../model";
 import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
+import { useSelectedProject } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
 import { MadeBy } from "./madeBy";
@@ -68,6 +69,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		name,
 	);
 	const agent = info?.agent ?? null;
+	const project = useSelectedProject();
 	const currentModel = info?.current_model || agent?.model || "";
 	// (A page opened from a task names the session it came from: a task's session is the one
 	// that ran it, which may not be the agent's current one.)
@@ -331,7 +333,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 											{session.cost !== null && <span>{`$${session.cost.toFixed(2)}`}</span>}
 											{session.task !== "" && <span>{`on ${session.task}`}</span>}
 										</p>
-										<Transcript said={transcript?.events ?? []} />
+										<Transcript ctx={ctx} project={project} said={transcript?.events ?? []} />
 										{session.id === current?.id && (
 											<form
 												className="flex flex-col gap-2"

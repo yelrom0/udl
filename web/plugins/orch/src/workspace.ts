@@ -55,3 +55,16 @@ export function workspaceHref(path: string): string {
 export function workspaceHrefIn(workspace: string, path: string): string {
 	return `/ui/w/${encodeURIComponent(workspace)}${path}`;
 }
+
+/** A link into a workspace that always names its project when it has one (45.39): another
+ * workspace's number of projects is not this one's. */
+export function workspaceProjectHref(workspace: string, path: string, project: string): string {
+	const href = workspaceHrefIn(workspace, path);
+	if (project === "") {
+		return href;
+	}
+	const [base = href, hash = ""] = href.split("#");
+	const query = `?project=${encodeURIComponent(project)}`;
+	const joined = `${base}${base.includes("?") ? "&" : "?"}${query.slice(1)}`;
+	return hash === "" ? joined : `${joined}#${hash}`;
+}

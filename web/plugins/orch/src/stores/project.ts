@@ -8,6 +8,7 @@ import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { openWorkspace, scopedKey } from "../workspace";
+import { onChanges } from "./once";
 
 /** Where the chosen project is kept, per workspace. */
 const KEY = "udl.orch.project";
@@ -273,11 +274,16 @@ function attachProjectList(ctx: UIContext): () => void {
 		});
 	}
 	if (listEventStop === null) {
-		listEventStop = ctx.events.subscribe("orch.project.changed", () => {
-			if (listCtx !== null) {
-				void loadProjectList(listCtx, true);
-			}
-		});
+		listEventStop = onChanges(
+			ctx,
+			["orch_project", "orch_project_member"],
+			() => "",
+			() => {
+				if (listCtx !== null) {
+					void loadProjectList(listCtx, true);
+				}
+			},
+		);
 	}
 	if (first) {
 		// (A first reader draws the shared list it finds and reads again behind it.)

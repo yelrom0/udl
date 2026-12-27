@@ -17,14 +17,17 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
 from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
@@ -45,6 +48,7 @@ from udl.core.operations import (
     UISpec,
     project_resource,
 )
+from udl.db.changes import ChangeKind
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -90,6 +94,7 @@ from udl.plugins.apps.orch import model_activity as models_seen
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch import resources as res
 from udl.plugins.apps.orch import suggest as suggested
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import (
@@ -177,6 +182,7 @@ from udl.plugins.apps.orch.links import (
     canonical,
     event_url,
     pull_ref,
+    pull_state_of,
 )
 from udl.plugins.apps.orch.managers import in_subtree, managers_of
 from udl.plugins.apps.orch.merge import TASK_MERGED, TaskMerged, after_close, after_merge, order
@@ -312,6 +318,10 @@ from udl.plugins.apps.orch.models import (
     Readiness,
     ReadinessRequest,
     ReadyRequest,
+    Reference,
+    ReferenceKind,
+    References,
+    ReferencesRequest,
     RemoveGuardRequest,
     RemoveLinkRequest,
     ReorderQueueRequest,
@@ -359,6 +369,22 @@ from udl.plugins.apps.orch.records import (
     UsageAlert,
     UsageAlertRecords,
     scan_links,
+)
+from udl.plugins.apps.orch.references import (
+    BranchAnswer,
+    CommitAnswer,
+    GitHubAddress,
+    IssueAnswer,
+    PathsAnswer,
+    PullAnswer,
+    canonical_udl,
+    github_address,
+    parse_branch,
+    parse_commit,
+    parse_file,
+    parse_key,
+    parse_number,
+    plain_summary,
 )
 from udl.plugins.apps.orch.reporting import Reporting
 from udl.plugins.apps.orch.sessions import (
@@ -585,6 +611,85 @@ class OrchContext(Protocol):
         ...
 
 
+_REF_CACHE_SECONDS: Final = 300.0
+"""How long a GitHub answer for a reference is kept (45.22)."""
+
+_REF_CACHE_MAX: Final = 256
+"""How many GitHub answers for references are kept at most."""
+
+_REF_GITHUB_TIMEOUT: Final = 1.5
+"""How long one GitHub answer may take while resolving references."""
+
+_REF_GITHUB_DEADLINE: Final = 2.5
+"""How long all GitHub answers of one references call may take together."""
+
+_REF_GITHUB_BUDGET: Final = 16
+"""How many GitHub requests one references call may spend (a pull costs 8, others 1)."""
+
+_LINK_REFERENCE_KINDS: Final[dict[str, ReferenceKind]] = {
+    "pull": "pull",
+    "issue": "issue",
+    "commit": "commit",
+    "branch": "branch",
+    "file": "file",
+}
+"""The stored link kinds a reference can point at."""
+
+
+def _link_key(kind: ReferenceKind, url: str) -> str:
+    """The key a stored GitHub link names: a number, a sha, a branch or a path."""
+    if kind in ("pull", "issue", "commit"):
+        return url.rsplit("/", 1)[-1]
+    if kind == "branch":
+        return url.split("/tree/", 1)[-1]
+    if kind == "file":
+        return url.split("/blob/", 1)[-1]
+    return url
+
+
+@dataclass
+class _ProjectReferences:
+    """Everything of one project that references may resolve against, read once."""
+
+    features: dict[str, stored.Feature]
+    tasks: dict[str, stored.Task]
+    questions: dict[str, stored.Question]
+    actions: dict[str, stored.HumanAction]
+    links: list[stored.Link]
+
+
+@dataclass
+class _WantedReferences:
+    """What the texts of one project name, read in one query each."""
+
+    tasks: set[str] = field(default_factory=set[str])
+    features: set[str] = field(default_factory=set[str])
+    questions: set[str] = field(default_factory=set[str])
+    actions: set[str] = field(default_factory=set[str])
+    links: set[str] = field(default_factory=set[str])
+
+
+@dataclass
+class _ReferenceState:
+    """What one references call keeps while it resolves the refs it was asked for."""
+
+    project: str
+    repo: stored.Repo | None
+    read: ResourceFilter
+    service: UDLService | None
+    workspace: str
+    wanted: dict[str, _WantedReferences]
+    projects: dict[str, _ProjectReferences]
+    links: dict[str, list[stored.Link]]
+    resources: dict[tuple[str, str], str]
+    accounts: dict[tuple[str, str], str | None]
+    github_budget: int
+    github_deadline: float
+    agents_all: dict[str, stored.Agent] | None
+    agent_refs: dict[str, Reference]
+    deferred: set[str] = field(default_factory=set[str])
+
+
 class _Key(BaseModel):
     """A connection's options as udl reads its key (the rest of them is the provider's)."""
 
@@ -737,7 +842,7 @@ async def _visibility_for(
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
     read_filter = ResourceFilter(statements, "orch.read")
-    visible = frozenset(one.name for one in projects if read_filter.may_see(f"project:{one.name}"))
+    visible = frozenset(one.name for one in projects if read_filter.may_see(res.project(one.name)))
     return _Visibility(False, statements, visible, read_filter)
 
 
@@ -784,7 +889,7 @@ def _visibility_from(read: ResourceFilter, projects: Sequence[stored.Project]) -
     )
     if full:
         return _Visibility(True, statements, frozenset())
-    visible = frozenset(one.name for one in projects if read.may_see(f"project:{one.name}"))
+    visible = frozenset(one.name for one in projects if read.may_see(res.project(one.name)))
     return _Visibility(False, statements, visible, read)
 
 
@@ -847,7 +952,7 @@ class _OwnRule:
         return (
             evaluate(self.visibility.statements, permission, WORKSPACE).allowed
             or evaluate(
-                self.visibility.statements, permission, f"project:{escape_glob(project)}"
+                self.visibility.statements, permission, res.project(escape_glob(project))
             ).allowed
         )
 
@@ -927,14 +1032,14 @@ def _redact_agent_list(
             if read_filter is not None and read_filter.permission == "sessions.read"
             else ResourceFilter(statements, "sessions.read")
         )
-        if session is not None and not (project and sessions_filter.may_see(f"project:{project}")):
+        if session is not None and not (project and sessions_filter.may_see(res.project(project))):
             session = None
         projects = (
             [
                 name
                 for name in one.agent.projects
                 if (read_filter or ResourceFilter(statements, "orch.read")).may_see(
-                    f"project:{name}"
+                    res.project(name)
                 )
             ]
             if one.agent.projects
@@ -958,7 +1063,7 @@ def _redact_agent_list(
                         for entry in one.queue
                         if entry.project
                         and (read_filter or ResourceFilter(statements, "orch.read")).may_see(
-                            f"project:{entry.project}"
+                            res.project(entry.project)
                         )
                     ],
                     "open": [
@@ -968,7 +1073,7 @@ def _redact_agent_list(
                         and evaluate(
                             statements,
                             "orch.read",
-                            f"project:{escape_glob(task.project)}",
+                            res.project(escape_glob(task.project)),
                         ).allowed
                     ],
                     "reports": [name for name in one.reports if name in names],
@@ -1000,7 +1105,7 @@ async def _project_resource(service: PermissionService, request: BaseModel) -> s
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
     name = await _resolve_project(service, getattr(request, "project", None))
-    return f"project:{name}" if name else WORKSPACE
+    return res.project(name) if name else WORKSPACE
 
 
 async def _project_resource_exists(service: PermissionService, request: BaseModel) -> bool:
@@ -1012,7 +1117,7 @@ async def _project_resource_exists(service: PermissionService, request: BaseMode
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A project named by the request (`get_project`, `delete_project`)."""
     name = getattr(request, "name", None)
-    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+    return res.project(name) if isinstance(name, str) and name else WORKSPACE
 
 
 async def _named_project_exists(service: PermissionService, request: BaseModel) -> bool:
@@ -1035,7 +1140,7 @@ async def _set_project_resource(service: PermissionService, request: BaseModel) 
     found = await AppRecords(service.db).list(
         stored.Project, RecordQuery(where={"name": name}, limit=1)
     )
-    return f"project:{name}" if found else WORKSPACE
+    return res.project(name) if found else WORKSPACE
 
 
 async def _task_lookup(service: PermissionService, project: str, key: str) -> stored.Task | None:
@@ -1046,11 +1151,11 @@ async def _task_lookup(service: PermissionService, project: str, key: str) -> st
 
 
 def _task_resource_of(task: stored.Task) -> str:
-    return f"feature:{task.project}/{task.feature}/{task.key}"
+    return res.task(task.project, task.feature, task.key)
 
 
 def _feature_resource_of(project: str, key: str) -> str:
-    return f"feature:{project}/{key}"
+    return res.feature(project, key)
 
 
 def _task_resource_or_project(
@@ -1058,7 +1163,7 @@ def _task_resource_or_project(
 ) -> str:
     if key and (project, key) in resources:
         return resources[(project, key)]
-    return f"project:{project}"
+    return res.project(project)
 
 
 def _readable_task(
@@ -1078,7 +1183,7 @@ def _link_resource(link: stored.Link, resources: dict[tuple[str, str], str]) -> 
         return _task_resource_or_project(link.project, link.owner, resources)
     if link.owner_kind == OwnerKind.FEATURE:
         return _feature_resource_of(link.project, link.owner)
-    return f"project:{link.project}"
+    return res.project(link.project)
 
 
 async def _task_resource_for(service: PermissionService, project: object, key: object) -> str:
@@ -1091,7 +1196,7 @@ async def _task_resource_for(service: PermissionService, project: object, key: o
         task = await _task_lookup(service, name, key)
         if task is not None:
             return _task_resource_of(task)
-    return MissingResource(f"project:{name}")
+    return MissingResource(res.project(name))
 
 
 async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1113,8 +1218,8 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     if not name:
         return WORKSPACE
     if isinstance(key, str) and key:
-        return f"feature:{name}/{key}"
-    return f"project:{name}"
+        return res.feature(name, key)
+    return res.project(name)
 
 
 async def _feature_exists_for(service: PermissionService, project: object, key: object) -> bool:
@@ -1157,13 +1262,13 @@ async def _set_task_resource(service: PermissionService, request: BaseModel) -> 
     if isinstance(feature, str) and feature:
         if existing is not None:
             if existing.feature != feature:
-                resources.append(f"feature:{name}/{feature}")
+                resources.append(res.feature(name, feature))
         elif isinstance(key, str) and key:
-            resources.append(f"feature:{name}/{feature}/{key}")
+            resources.append(res.task(name, feature, key))
         else:
-            resources.append(f"feature:{name}/{feature}")
+            resources.append(res.feature(name, feature))
     if not resources:
-        resources.append(f"project:{name}")
+        resources.append(res.project(name))
     return Touches(on=tuple(resources))
 
 
@@ -1177,10 +1282,10 @@ async def _question_resource_for(service: PermissionService, project: object, ke
             stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
         if not found:
-            return MissingResource(f"project:{name}")
+            return MissingResource(res.project(name))
         if found[0].task:
             return await _task_resource_for(service, name, found[0].task)
-    return f"project:{name}"
+    return res.project(name)
 
 
 async def _question_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1206,12 +1311,12 @@ async def _action_resource_for(service: PermissionService, project: object, key:
             stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
         if not found:
-            return MissingResource(f"project:{name}")
+            return MissingResource(res.project(name))
         action = found[0]
         task = action.task or action.after
         if task:
             return await _task_resource_for(service, name, task)
-    return f"project:{name}"
+    return res.project(name)
 
 
 async def _action_by_key_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1237,16 +1342,16 @@ async def _owner_resource(service: PermissionService, request: BaseModel) -> str
     if not project:
         return WORKSPACE
     if not isinstance(owner, str) or not owner:
-        return f"project:{project}"
+        return res.project(project)
     if value == OwnerKind.FEATURE.value:
-        return f"feature:{project}/{owner}"
+        return res.feature(project, owner)
     if value == OwnerKind.TASK.value:
         return await _task_resource_for(service, project, owner)
     if value == OwnerKind.QUESTION.value:
         return await _question_resource_for(service, project, owner)
     if value == OwnerKind.ACTION.value:
         return await _action_resource_for(service, project, owner)
-    return f"project:{project}"
+    return res.project(project)
 
 
 async def _promote_resource(service: PermissionService, request: BaseModel) -> Touches:
@@ -1279,14 +1384,14 @@ async def _reorder_queue_resource(service: PermissionService, request: BaseModel
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=tuple(resources), beside=tuple(beside))
 
 
 def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
     name = getattr(request, field, None)
     if isinstance(name, str) and name and not name.startswith("user:"):
-        return f"agent:{name}"
+        return res.agent(name)
     return WORKSPACE
 
 
@@ -1323,7 +1428,7 @@ async def _agent_field_exists(service: PermissionService, request: BaseModel) ->
 async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        return f"host:{host}"
+        return res.host(host)
     return WORKSPACE
 
 
@@ -1331,13 +1436,13 @@ async def _gates_resource(service: PermissionService, request: BaseModel) -> Tou
     resources: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        resources.append(f"host:{host}")
+        resources.append(res.host(host))
     task = getattr(request, "task", None)
     project = getattr(request, "project", None)
     if isinstance(task, str) and task:
         resources.append(await _task_resource_for(service, project, task))
     elif isinstance(project, str) and project:
-        resources.append(f"project:{project}")
+        resources.append(res.project(project))
     if not resources:
         return ANYWHERE
     return Touches(on=tuple(resources))
@@ -1352,7 +1457,7 @@ async def _project_and_agent_resource(service: PermissionService, request: BaseM
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1370,7 +1475,7 @@ async def _task_and_agent_resource(service: PermissionService, request: BaseMode
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1379,7 +1484,7 @@ def _set_agent_resource(request: BaseModel) -> Touches:
     beside: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        beside.append(f"host:{host}")
+        beside.append(res.host(host))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1392,7 +1497,7 @@ async def _login_host_resource(service: PermissionService, request: BaseModel) -
         if isinstance(app, Orch):
             host = app.harnesses.attempt_host(id_)
             if host:
-                return f"host:{host}"
+                return res.host(host)
     return WORKSPACE
 
 
@@ -1403,8 +1508,8 @@ async def _session_resource(service: PermissionService, request: BaseModel) -> T
     if isinstance(session_id, UUID):
         session = await AppRecords(service.db).get(stored.AgentSession, session_id)
         if session is not None:
-            on = (f"project:{session.project}",) if session.project else (WORKSPACE,)
-            beside = (f"agent:{session.agent}",) if session.agent else ()
+            on = (res.project(session.project),) if session.project else (WORKSPACE,)
+            beside = (res.agent(session.agent),) if session.agent else ()
             return Touches(on=on, beside=beside)
     return Touches(on=(WORKSPACE,))
 
@@ -1438,7 +1543,7 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
     if isinstance(job_id, UUID):
         job = await AppRecords(service.db).get(stored.GateJob, job_id)
         if job is not None and job.project:
-            return f"project:{job.project}"
+            return res.project(job.project)
     return WORKSPACE
 
 
@@ -1449,7 +1554,7 @@ async def _report_resource(service: PermissionService, request: BaseModel) -> st
     if isinstance(report_id, UUID):
         found = await AppRecords(service.db).get(stored.AgentReport, report_id)
         if found is not None and found.project:
-            return f"project:{found.project}"
+            return res.project(found.project)
     return ANYWHERE
 
 
@@ -1459,7 +1564,7 @@ async def _found_test_resource(service: PermissionService, request: BaseModel) -
     if isinstance(test_id, UUID):
         found = await AppRecords(service.db).get(stored.FoundTest, test_id)
         if found is not None and found.project:
-            return f"project:{found.project}"
+            return res.project(found.project)
     return WORKSPACE
 
 
@@ -1469,7 +1574,7 @@ async def _mention_run_resource(service: PermissionService, request: BaseModel) 
     if isinstance(run_id, UUID):
         run = await AppRecords(service.db).get(stored.MentionRun, run_id)
         if run is not None and run.project:
-            return f"project:{run.project}"
+            return res.project(run.project)
     return WORKSPACE
 
 
@@ -1477,7 +1582,7 @@ async def _filtered_project_resource(service: PermissionService, request: BaseMo
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
     if isinstance(project, str) and project:
-        return f"project:{project}"
+        return res.project(project)
     return ANYWHERE
 
 
@@ -1644,6 +1749,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
     "find_links": _anywhere_resource,
+    "references": _filtered_project_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
 
@@ -1836,7 +1942,7 @@ class Orch(AppPlugin[OrchSettings]):
                             resources=statement.resources,
                         )
                     )
-            resource = f"project:{project.name}"
+            resource = res.project(project.name)
             for kind, permission in decisions.items():
                 if member.role in project.decisions.get(kind, []):
                     statements.append(
@@ -1900,6 +2006,13 @@ class Orch(AppPlugin[OrchSettings]):
         return IssueTokenResponse(agent=found.name, token=await issue(service, found.name))
 
     @classmethod
+    def change_kinds(cls) -> Sequence[ChangeKind]:
+        """The orch record kinds its pages draw, for the live change stream (45.30)."""
+        from udl.plugins.apps.orch.changes import change_kinds
+
+        return change_kinds()
+
+    @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:
         """The events orch publishes (28.5): its links' changes (26.4), its tasks' — a move, a
         ready pull, a block, a merge — its questions' (28.1), its people's actions (28.2), its
@@ -1958,6 +2071,10 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
+        self._reference_cache: OrderedDict[tuple[str, str, str], tuple[float, BaseModel | None]] = (
+            OrderedDict()
+        )
+        """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
         self._making_lock = asyncio.Lock()
         """One lock for making agents in this plugin instance: two agents made at the same
         moment still obey `agents_per_maker`. (One udl process serves a workspace, so one lock
@@ -2311,7 +2428,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "progress",
                 title="A project's progress: its burn-up, pace and forecast",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "progress"), arguments=("project",)),
             ),
             cls.operation(
@@ -2378,6 +2495,12 @@ class Orch(AppPlugin[OrchSettings]):
                 title="What hangs on a URL",
                 hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_LINKS, "find")),
+            ),
+            cls.operation(
+                "references",
+                title="What the references in a text point at",
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
+                cli=CLISpec(path=("orch", "references")),
             ),
             cls.operation(
                 "add_note",
@@ -2748,7 +2871,7 @@ class Orch(AppPlugin[OrchSettings]):
                     f"There is no project called {request.project!r}",
                     hint="List the projects you may read.",
                 )
-            if not read.may_see(f"project:{request.project}"):
+            if not read.may_see(res.project(request.project)):
                 raise DoesNotExist(
                     f"There is no project called {request.project!r}",
                     hint="List the projects you may read.",
@@ -2916,10 +3039,10 @@ class Orch(AppPlugin[OrchSettings]):
         for value in sorted(missing):
             ref = models_seen.model_ref(value)
             found_sessions: list[stored.AgentSession] = []
-            for field in ("model", "switched_from"):
+            for field_name in ("model", "switched_from"):
                 found_sessions.extend(
                     await self.records.list(
-                        stored.AgentSession, RecordQuery(where={field: value}, limit=50)
+                        stored.AgentSession, RecordQuery(where={field_name: value}, limit=50)
                     )
                 )
             new_keys = {one.task for one in found_sessions if one.task} - known_keys
@@ -3081,7 +3204,7 @@ class Orch(AppPlugin[OrchSettings]):
             if visibility.full:
                 return True
             if visibility.read_filter is not None:
-                return visibility.read_filter.allows(f"project:{project}")
+                return visibility.read_filter.allows(res.project(project))
             return visibility.reads(project)
 
         async def task_resource_ok(project: str, key: str) -> bool:
@@ -3573,7 +3696,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None:
             return None
         if who.kind is principals.PrincipalKind.AGENT:
-            return f"agent:{who.name}"
+            return res.agent(who.name)
         if who.kind is principals.PrincipalKind.CHAT:
             return f"chat:{who.chat if who.chat is not None else who.name}"
         if who.kind is principals.PrincipalKind.SYSTEM or (
@@ -3752,7 +3875,7 @@ class Orch(AppPlugin[OrchSettings]):
         parents: Mapping[str, str | None] | None = None,
     ) -> bool:
         if agent_maker is not None:
-            if example.name == agent_maker or example.made_by == f"agent:{agent_maker}":
+            if example.name == agent_maker or example.made_by == res.agent(agent_maker):
                 return True
             if parents is not None:
                 return _has_above(parents, agent_maker, example.name)
@@ -4294,7 +4417,7 @@ class Orch(AppPlugin[OrchSettings]):
         write = await readable_for(service, "orch.write")
         if explicit:
             if projects:
-                if any(not write.allows(f"project:{project}") for project in projects):
+                if any(not write.allows(res.project(project)) for project in projects):
                     raise NotAllowed(
                         "You cannot give an agent a project you may not write in",
                         hint="Choose projects you may write in.",
@@ -4307,7 +4430,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             return []
         if projects:
-            narrowed = [project for project in projects if write.allows(f"project:{project}")]
+            narrowed = [project for project in projects if write.allows(res.project(project))]
             if not narrowed:
                 raise NotAllowed(
                     "You cannot give an agent a project you may not write in",
@@ -4317,7 +4440,7 @@ class Orch(AppPlugin[OrchSettings]):
         if write.allows(WORKSPACE):
             return []
         existing = await stored.ProjectRecords(self.records).projects()
-        allowed = [one.name for one in existing if write.allows(f"project:{one.name}")]
+        allowed = [one.name for one in existing if write.allows(res.project(one.name))]
         if not allowed:
             raise NotAllowed(
                 "You cannot give an agent every project",
@@ -4355,7 +4478,7 @@ class Orch(AppPlugin[OrchSettings]):
     async def _remove_agent_from_groups(self, name: str) -> None:
         """Take a deleted agent out of its workspace's groups (57.1), as part of its deletion."""
         if self.service is not None:
-            await self.service.groups().remove_member_everywhere(f"agent:{name}")
+            await self.service.groups().remove_member_everywhere(res.agent(name))
 
     async def pause_agent(self, request: PauseAgentRequest) -> Agent:
         """Pause an agent: nothing is dispatched to it until it is resumed, and its running
@@ -4538,7 +4661,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who.is_agent:
             if who.name == agent.name:
                 return False
-            if agent.made_by == f"agent:{who.name}":
+            if agent.made_by == res.agent(who.name):
                 maker = by_name.get(who.name)
                 if maker is not None and agent.owner == maker.owner:
                     return True
@@ -4567,7 +4690,7 @@ class Orch(AppPlugin[OrchSettings]):
             if who.name == agent.name:
                 return
             agents = stored.AgentRecords(self.records)
-            if agent.made_by == f"agent:{who.name}":
+            if agent.made_by == res.agent(who.name):
                 maker = await agents.agent(who.name)
                 if maker is not None and agent.owner == maker.owner:
                     return
@@ -4929,7 +5052,7 @@ class Orch(AppPlugin[OrchSettings]):
         """The project a list is of, or DoesNotExist when the caller may not read it."""
         if project is None:
             return await self._project(None)
-        if not read.may_see(f"project:{project}"):
+        if not read.may_see(res.project(project)):
             raise DoesNotExist(
                 f"There is no project called {project!r}",
                 hint="List the projects you may read.",
@@ -4950,7 +5073,7 @@ class Orch(AppPlugin[OrchSettings]):
         found = [
             one
             for one in await stored.ProjectRecords(self.records).projects()
-            if read.may_see(f"project:{one.name}")
+            if read.may_see(res.project(one.name))
         ]
         return Projects(projects=[as_shape(Project, one) for one in found])
 
@@ -5202,7 +5325,7 @@ class Orch(AppPlugin[OrchSettings]):
         if service is None:
             return self._caller_is_admin_or_owner()
         found = await readable_for(service, "orch.admin")
-        return found.allows(f"project:{project}")
+        return found.allows(res.project(project))
 
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
@@ -5414,8 +5537,18 @@ class Orch(AppPlugin[OrchSettings]):
     async def progress(self, request: ProgressRequest) -> Progress:
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
+        read = await self._read_filter()
+        if not read.may_see(res.project(request.project)):
+            raise DoesNotExist(
+                f"There is no project called {request.project!r}",
+                hint="List the projects you may read.",
+                hidden=True,
+            )
         return await Reporting(self.records, now=self.clock.now()).progress(
-            request.project, since=request.since, all_days=request.all
+            request.project,
+            since=request.since,
+            all_days=request.all,
+            read=read,
         )
 
     async def progress_day(self, request: ProgressDayRequest) -> DayProgress:
@@ -5642,7 +5775,7 @@ class Orch(AppPlugin[OrchSettings]):
                 raise NotAllowed("The orch app is not running on a service")
             needed = "decide.done" if request.to == DONE else "decide.merge"
             await require_permission(
-                self.service, needed, f"project:{project}", narrow="orch.review_all"
+                self.service, needed, res.project(project), narrow="orch.review_all"
             )
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
@@ -5791,6 +5924,847 @@ class Orch(AppPlugin[OrchSettings]):
         )
         found = [one for one in all_links if read.allows(_link_resource(one, resources))]
         return Links(url=canonical(request.url), links=[as_shape(Link, one) for one in found])
+
+    # -- what a text names (45.22) -------------------------------------------------------------
+
+    async def references(self, request: ReferencesRequest) -> References:
+        """What the references in a text point at (45.22): each one resolved against udl and
+        GitHub, in the order asked; one that is missing is left out. Records are read once for
+        the whole call, GitHub's answers are cached for a few minutes and a call spends only a
+        few requests, and a caller who may read only part of a project sees only what hangs on
+        a task they may read."""
+        read = await self._read_filter()
+        service = self.service
+        repo = await self._reference_repo(request.project, request.repo)
+        state = _ReferenceState(
+            project=request.project,
+            repo=repo,
+            read=read,
+            service=service,
+            workspace=str(service.workspace or "") if service is not None else "",
+            wanted={},
+            projects={},
+            links={},
+            resources={},
+            accounts={},
+            github_budget=_REF_GITHUB_BUDGET,
+            github_deadline=time.monotonic() + _REF_GITHUB_DEADLINE,
+            agents_all=None,
+            agent_refs={},
+        )
+        self._collect_wanted(state, request.refs)
+        await self._project_data(state, request.project)
+        found: list[Reference] = []
+        later: list[str] = []
+        for text in request.refs:
+            one = await self._resolve_reference(text, state)
+            if one is not None:
+                found.append(one)
+            elif text.strip() in state.deferred:
+                later.append(text.strip())
+        return References(project=request.project, refs=found, later=later)
+
+    def _collect_wanted(self, state: _ReferenceState, refs: Sequence[str]) -> None:
+        """Note what each reference asks for, so each project's records are read by key."""
+        for text in refs:
+            ref = text.strip()
+            if not ref:
+                continue
+            udl = canonical_udl(ref)
+            if udl is not None:
+                kind, named, key = udl
+                where = named or state.project
+                if not where:
+                    continue
+                wanted = state.wanted.setdefault(where, _WantedReferences())
+                self._want_udl(wanted, kind, key)
+                continue
+            address = github_address(ref)
+            if address is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                if address.kind == "pull" and address.number is not None:
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/pull/{address.number}")
+                    )
+                elif address.kind == "issue" and address.number is not None:
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/issues/{address.number}")
+                    )
+                elif address.kind == "commit":
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
+                    )
+                elif address.kind == "branch":
+                    branch = quote(address.rest, safe="/")
+                    wanted.links.add(canonical(f"https://github.com/{address.slug}/tree/{branch}"))
+                elif address.kind == "file":
+                    wanted.links.add(canonical(ref))
+                continue
+            number = parse_number(ref)
+            if number is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(canonical(f"https://github.com/{state.repo.github}/pull/{number}"))
+                wanted.links.add(
+                    canonical(f"https://github.com/{state.repo.github}/issues/{number}")
+                )
+                continue
+            key = parse_key(ref)
+            if key is not None:
+                kind, name = key
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                self._want_udl(wanted, kind, name)
+                continue
+            branch = parse_branch(ref)
+            if branch is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(
+                        f"https://github.com/{state.repo.github}/tree/{quote(branch, safe='/')}"
+                    )
+                )
+                continue
+            commit = parse_commit(ref)
+            if commit is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(f"https://github.com/{state.repo.github}/commit/{commit}")
+                )
+                continue
+            parsed = parse_file(ref)
+            if parsed is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(
+                        f"https://github.com/{state.repo.github}/blob/"
+                        f"{quote(state.repo.base_branch, safe='/')}/{quote(parsed.path, safe='/')}"
+                    )
+                )
+
+    @staticmethod
+    def _want_udl(wanted: _WantedReferences, kind: str, key: str) -> None:
+        if kind == "task":
+            wanted.tasks.add(key)
+        elif kind == "feature":
+            wanted.features.add(key)
+        elif kind == "question":
+            wanted.questions.add(key)
+        elif kind == "action":
+            wanted.actions.add(key)
+
+    async def _reference_repo(self, project: str, name: str | None) -> stored.Repo | None:
+        """The repo a text is in: `name` (its own name or GitHub slug), or the project's only
+        repo when it has one."""
+        repos = stored.RepoRecords(self.records)
+        if name:
+            found = await repos.repo(project, name)
+            if found is not None:
+                return found
+            for one in await repos.repos(project):
+                if one.github.lower() == name.lower():
+                    return one
+            return None
+        every = await repos.repos(project)
+        return every[0] if len(every) == 1 else None
+
+    async def _project_data(self, state: _ReferenceState, project: str) -> _ProjectReferences:
+        """What the texts name in `project`, read once for the whole call: only the records
+        asked for, and in one more query the tasks a found link or question hangs on."""
+        known = state.projects.get(project)
+        if known is not None:
+            return known
+        wanted = state.wanted.get(project, _WantedReferences())
+        features = {
+            one.key: one
+            for one in await self.records.list(
+                stored.Feature,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.features)}),
+            )
+        }
+        tasks = {
+            one.key: one
+            for one in await self.records.list(
+                stored.Task,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.tasks)}),
+            )
+        }
+        questions = {
+            one.key: one
+            for one in await self.records.list(
+                stored.Question,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.questions)}),
+            )
+        }
+        actions = {
+            one.key: one
+            for one in await self.records.list(
+                stored.HumanAction,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.actions)}),
+            )
+        }
+        links = list(
+            await self.records.list(
+                stored.Link,
+                RecordQuery(where={"project": project}, among={"url": frozenset(wanted.links)}),
+            )
+        )
+        links.sort(key=lambda link: link.url)
+        extra: set[str] = set()
+        for link in links:
+            if link.owner_kind == OwnerKind.TASK:
+                extra.add(link.owner)
+        for question in questions.values():
+            if question.task:
+                extra.add(question.task)
+        for action in actions.values():
+            if action.task:
+                extra.add(action.task)
+            if action.after:
+                extra.add(action.after)
+        extra -= set(tasks)
+        for one in await self.records.list(
+            stored.Task,
+            RecordQuery(where={"project": project}, among={"key": frozenset(extra)}),
+        ):
+            tasks[one.key] = one
+        data = _ProjectReferences(
+            features=features, tasks=tasks, questions=questions, actions=actions, links=links
+        )
+        state.projects[project] = data
+        for task in tasks.values():
+            state.resources[(project, task.key)] = _task_resource_of(task)
+        for link in links:
+            state.links.setdefault(link.url, []).append(link)
+        return data
+
+    async def _reference_account(
+        self, state: _ReferenceState, project: str, github: str
+    ) -> str | None:
+        """The account of `project`'s repo for `github`, read once per call."""
+        key = (project, github)
+        if key not in state.accounts:
+            state.accounts[key] = await self._repo_account(state.service, project, github)
+        return state.accounts[key]
+
+    def _remember_github(
+        self, key: tuple[str, str, str], now: float, value: BaseModel | None
+    ) -> None:
+        """Keep one GitHub answer for a few minutes, bounded to the newest answers."""
+        cache = self._reference_cache
+        cache[key] = (now + _REF_CACHE_SECONDS, value)
+        cache.move_to_end(key)
+        while len(cache) > _REF_CACHE_MAX:
+            cache.popitem(last=False)
+
+    async def _github_answer(
+        self,
+        state: _ReferenceState,
+        name: str,
+        request: dict[str, object],
+        *,
+        ref: str = "",
+        answer_on_refusal: bool = False,
+    ) -> BaseModel | None:
+        """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
+        has spent its few requests. A successful answer (or a missing one) is cached for a few
+        minutes; a timeout or failure is not, so the next call may try again, and the ref is
+        named in `later`."""
+        service = state.service
+        if service is None:
+            return None
+        now = time.monotonic()
+        if now >= state.github_deadline:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        key = (state.workspace, name, repr(sorted(request.items())))
+        cached = self._reference_cache.get(key)
+        if cached is not None:
+            expires, value = cached
+            if expires > now:
+                self._reference_cache.move_to_end(key)
+                return value
+            del self._reference_cache[key]
+        cost = 8 if name == "github_get_pull" else 1
+        if state.github_budget < cost:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        remaining = state.github_deadline - now
+        if remaining <= 0:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        state.github_budget -= cost
+        # (udl reads GitHub on its own behalf once the caller's rights to the reference are
+        # checked: a guest who may read the task it hangs on is not given GitHub's operations.)
+        from udl.people.principals import current_principal
+
+        calling = current_principal.set(None)
+        try:
+            answer = await asyncio.wait_for(
+                service.call(name, request),
+                timeout=min(_REF_GITHUB_TIMEOUT, remaining),
+            )
+        except TimeoutError:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        except DoesNotExist:
+            self._remember_github(key, now, None)
+            return None
+        except NotAllowed:
+            if answer_on_refusal:
+                self._remember_github(key, now, None)
+                return None
+            if ref:
+                state.deferred.add(ref)
+            return None
+        except PluginError, UDLError:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        finally:
+            current_principal.reset(calling)
+        self._remember_github(key, now, answer)
+        return answer
+
+    def _link_reference(
+        self, ref: str, link: stored.Link, state: _ReferenceState
+    ) -> Reference | None:
+        """A stored link as a reference: its title, state and, for a pull, checks and review."""
+        kind = _LINK_REFERENCE_KINDS.get(link.link_kind)
+        if kind is None:
+            return None
+        owner = None
+        data = state.projects.get(link.project)
+        if data is not None and link.owner_kind == OwnerKind.TASK:
+            owner = data.tasks.get(link.owner)
+        return Reference(
+            ref=ref,
+            kind=kind,
+            key=_link_key(kind, link.url),
+            title=link.title,
+            state=link.state.state,
+            url=link.url,
+            project=link.project,
+            assignee=owner.assignee if owner is not None else None,
+            size=owner.size if owner is not None else None,
+            updated_at=link.updated_at,
+            checks=link.state.checks if kind == "pull" else None,
+            review=link.state.review if kind == "pull" else None,
+        )
+
+    def _stored_reference_for(
+        self,
+        ref: str,
+        urls: Sequence[str],
+        state: _ReferenceState,
+        kinds: tuple[str, ...],
+    ) -> tuple[Reference | None, bool]:
+        """A readable stored link to one of `urls`, and whether any matching link was stored."""
+        had = False
+        for url in urls:
+            for link in state.links.get(canonical(url), []):
+                if link.link_kind not in kinds:
+                    continue
+                if _LINK_REFERENCE_KINDS.get(link.link_kind) is None:
+                    continue
+                had = True
+                if state.read.allows(_link_resource(link, state.resources)):
+                    found = self._link_reference(ref, link, state)
+                    if found is not None:
+                        return found, True
+        return None, had
+
+    def _may_read_github(self, state: _ReferenceState, url: str) -> bool:
+        """Whether the caller may see a GitHub thing at `url`: the whole project, or a task
+        they may read that the thing hangs on."""
+        if state.read.allows(res.project(state.project)):
+            return True
+        for link in state.links.get(canonical(url), []):
+            if link.owner_kind != OwnerKind.TASK:
+                continue
+            if state.read.allows(_link_resource(link, state.resources)):
+                return True
+        return False
+
+    async def _resolve_reference(self, text: str, state: _ReferenceState) -> Reference | None:
+        """One reference text, resolved to what it points at, or None when it is missing."""
+        ref = text.strip()
+        if not ref:
+            return None
+        udl = canonical_udl(ref)
+        if udl is not None:
+            return await self._udl_reference(ref, udl, state)
+        address = github_address(ref)
+        if address is not None:
+            return await self._github_address_reference(ref, address, state)
+        number = parse_number(ref)
+        if number is not None:
+            if state.repo is None:
+                return None
+            return await self._github_number_reference(ref, state.repo, number, state)
+        key = parse_key(ref)
+        if key is not None:
+            kind, name = key
+            return await self._udl_reference(ref, (kind, state.project, name), state)
+        branch = parse_branch(ref)
+        if branch is not None:
+            if state.repo is None:
+                return None
+            url = f"https://github.com/{state.repo.github}/tree/{quote(branch, safe='/')}"
+            stored, had = self._stored_reference_for(ref, [url], state, ("branch",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
+                return None
+            account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
+            return await self._github_branch_reference(
+                ref, state.repo.github, branch, account=account, state=state
+            )
+        commit = parse_commit(ref)
+        if commit is not None:
+            if state.repo is None:
+                return None
+            url = f"https://github.com/{state.repo.github}/commit/{commit}"
+            stored, had = self._stored_reference_for(ref, [url], state, ("commit",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
+                return None
+            account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
+            return await self._github_commit_reference(
+                ref, state.repo.github, commit, account=account, state=state
+            )
+        parsed = parse_file(ref)
+        if parsed is not None:
+            if state.repo is None:
+                return None
+            url = (
+                f"https://github.com/{state.repo.github}/blob/"
+                f"{quote(state.repo.base_branch, safe='/')}/{quote(parsed.path, safe='/')}"
+            )
+            stored, had = self._stored_reference_for(ref, [url], state, ("file",))
+            if stored is not None:
+                if parsed.fragment:
+                    return stored.model_copy(
+                        update={"url": f"{stored.url.partition('#')[0]}#{parsed.fragment}"}
+                    )
+                return stored
+            if had or not self._may_read_github(state, url):
+                return None
+            account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
+            return await self._github_file_at(
+                ref,
+                state.repo.github,
+                state.repo.base_branch,
+                parsed.path,
+                parsed.fragment,
+                account=account,
+                state=state,
+            )
+        return None
+
+    async def _udl_reference(
+        self, ref: str, udl: tuple[str, str, str], state: _ReferenceState
+    ) -> Reference | None:
+        """A `udl:` URL or a task key, resolved to its record, when the caller may read it."""
+        kind, named, key = udl
+        where = named or state.project
+        if where and not state.read.may_see(res.project(where)):
+            return None
+        if kind == "agent":
+            return await self._agent_reference(ref, key, state)
+        data = await self._project_data(state, where)
+        if kind == "task":
+            task = data.tasks.get(key)
+            if task is None or not state.read.allows(_task_resource_of(task)):
+                return None
+            return Reference(
+                ref=ref,
+                kind="task",
+                key=key,
+                title=task.title,
+                state=task.state,
+                url=f"udl:task/{where}/{key}",
+                project=where,
+                summary=plain_summary(task.spec),
+                assignee=task.assignee,
+                size=task.size,
+                updated_at=task.updated_at,
+            )
+        if kind == "feature":
+            feature = data.features.get(key)
+            if feature is None or not state.read.may_see(_feature_resource_of(where, key)):
+                return None
+            return Reference(
+                ref=ref,
+                kind="feature",
+                key=key,
+                title=feature.title,
+                state=feature.status,
+                url=f"udl:feature/{where}/{key}",
+                project=where,
+                summary=plain_summary(feature.spec),
+                updated_at=feature.updated_at,
+            )
+        if kind == "question":
+            question = data.questions.get(key)
+            if question is None:
+                return None
+            resource = _task_resource_or_project(where, question.task, state.resources)
+            if not state.read.allows(resource):
+                return None
+            return Reference(
+                ref=ref,
+                kind="question",
+                key=key,
+                title=question.title,
+                state=question.state.value,
+                url=f"udl:question/{where}/{key}",
+                project=where,
+                summary=plain_summary(question.text),
+                updated_at=question.updated_at,
+            )
+        if kind == "action":
+            action = data.actions.get(key)
+            if action is None:
+                return None
+            resource = _task_resource_or_project(
+                where, action.task or action.after, state.resources
+            )
+            if not state.read.allows(resource):
+                return None
+            return Reference(
+                ref=ref,
+                kind="action",
+                key=key,
+                title=action.title,
+                state=action.state.value,
+                url=f"udl:action/{where}/{key}",
+                project=where,
+                summary=plain_summary(action.text),
+                assignee=action.assignee,
+                updated_at=action.updated_at,
+            )
+        return None
+
+    async def _agent_reference(
+        self, ref: str, name: str, state: _ReferenceState
+    ) -> Reference | None:
+        """An agent reference, when the caller may read the project it is shown in."""
+        if not state.read.allows(res.project(state.project)):
+            return None
+        if state.agents_all is None:
+            state.agents_all = {
+                one.name: one for one in await stored.AgentRecords(self.records).agents()
+            }
+        agent = state.agents_all.get(name)
+        if agent is None:
+            return None
+        cached = state.agent_refs.get(name)
+        if cached is not None:
+            return cached.model_copy(update={"ref": ref})
+        info = await self._agent_info(agent)
+        one = Reference(
+            ref=ref,
+            kind="agent",
+            key=agent.name,
+            title=agent.title,
+            state=info.status.value,
+            url=f"udl:agent/{agent.name}",
+            summary=plain_summary(agent.brief),
+            updated_at=agent.updated_at,
+        )
+        state.agent_refs[name] = one
+        return one
+
+    async def _github_address_reference(
+        self, ref: str, address: GitHubAddress, state: _ReferenceState
+    ) -> Reference | None:
+        """A GitHub URL, resolved by what part of GitHub it names."""
+        url: str | None = None
+        kinds: tuple[str, ...] = ()
+        number: int | None = None
+        if address.kind == "pull":
+            number = address.number
+            if number is None:
+                return None
+            url = canonical(f"https://github.com/{address.slug}/pull/{number}")
+            kinds = ("pull",)
+        elif address.kind == "issue":
+            number = address.number
+            if number is None:
+                return None
+            url = canonical(f"https://github.com/{address.slug}/issues/{number}")
+            kinds = ("issue",)
+        elif address.kind == "commit":
+            url = canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
+            kinds = ("commit",)
+        elif address.kind == "branch":
+            branch = quote(address.rest, safe="/")
+            url = canonical(f"https://github.com/{address.slug}/tree/{branch}")
+            kinds = ("branch",)
+        elif address.kind == "file":
+            url = canonical(ref)
+            kinds = ("file",)
+        if url is None:
+            return None
+        stored, had = self._stored_reference_for(ref, [url], state, kinds)
+        if stored is not None:
+            if address.kind == "file" and address.fragment:
+                return stored.model_copy(
+                    update={"url": f"{stored.url.partition('#')[0]}#{address.fragment}"}
+                )
+            return stored
+        if had or not self._may_read_github(state, url):
+            return None
+        account = await self._reference_account(state, state.project, address.slug)
+        if account is None:
+            return None
+        if address.kind == "pull":
+            if number is None:
+                return None
+            return await self._github_pull_reference(
+                ref, address.slug, number, account=account, state=state
+            )
+        if address.kind == "issue":
+            if number is None:
+                return None
+            return await self._github_issue_reference(
+                ref, address.slug, number, account=account, state=state
+            )
+        if address.kind == "commit":
+            return await self._github_commit_reference(
+                ref, address.slug, address.sha, account=account, state=state
+            )
+        if address.kind == "branch":
+            return await self._github_branch_reference(
+                ref, address.slug, address.rest, account=account, state=state
+            )
+        pieces = [piece for piece in address.rest.split("/") if piece]
+        for index in range(len(pieces) - 1, 0, -1):
+            branch = "/".join(pieces[:index])
+            found = await self._github_answer(
+                state,
+                "github_get_branch",
+                self._with_account({"repo": address.slug, "branch": branch}, account),
+                ref=ref,
+            )
+            if found is None:
+                continue
+            path = "/".join(pieces[index:])
+            return await self._github_file_at(
+                ref,
+                address.slug,
+                branch,
+                path,
+                address.fragment,
+                account=account,
+                state=state,
+            )
+        return None
+
+    def _with_account(self, request: dict[str, object], account: str | None) -> dict[str, object]:
+        """`request` with `account` when there is one."""
+        if account is not None:
+            return {**request, "account": account}
+        return request
+
+    async def _github_pull_reference(
+        self,
+        ref: str,
+        slug: str,
+        number: int,
+        *,
+        account: str | None,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """A pull, resolved through `github_get_pull`."""
+        detail = await self._github_answer(
+            state,
+            "github_get_pull",
+            self._with_account({"repo": slug, "number": number}, account),
+            ref=ref,
+        )
+        if detail is None:
+            return None
+        answer = PullAnswer.model_validate(detail)
+        state_word = pull_state_of(detail)
+        return Reference(
+            ref=ref,
+            kind="pull",
+            key=str(number),
+            title=answer.title,
+            state=state_word.state,
+            url=f"https://github.com/{slug}/pull/{number}",
+            summary=plain_summary(answer.body),
+            updated_at=answer.updated_at,
+            checks=state_word.checks,
+            review=state_word.review,
+        )
+
+    async def _github_issue_reference(
+        self,
+        ref: str,
+        slug: str,
+        number: int,
+        *,
+        account: str | None,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """An issue, resolved through `github_get_issue`."""
+        detail = await self._github_answer(
+            state,
+            "github_get_issue",
+            self._with_account({"repo": slug, "number": number}, account),
+            ref=ref,
+            answer_on_refusal=True,
+        )
+        if detail is None:
+            return None
+        answer = IssueAnswer.model_validate(detail)
+        return Reference(
+            ref=ref,
+            kind="issue",
+            key=str(number),
+            title=answer.title,
+            state=answer.state,
+            url=f"https://github.com/{slug}/issues/{number}",
+            summary=plain_summary(answer.body),
+            updated_at=answer.updated_at,
+        )
+
+    async def _github_number_reference(
+        self,
+        ref: str,
+        repo: stored.Repo,
+        number: int,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """A bare `#254`: a stored link first, else the repo's pull with that number, else its
+        issue."""
+        pull_url = canonical(f"https://github.com/{repo.github}/pull/{number}")
+        issue_url = canonical(f"https://github.com/{repo.github}/issues/{number}")
+        stored, had = self._stored_reference_for(
+            ref, [pull_url, issue_url], state, ("pull", "issue")
+        )
+        if stored is not None:
+            return stored
+        if had:
+            return None
+        if not self._may_read_github(state, pull_url) and not self._may_read_github(
+            state, issue_url
+        ):
+            return None
+        account = await self._reference_account(state, repo.project, repo.github)
+        if account is None:
+            return None
+        found = await self._github_pull_reference(
+            ref, repo.github, number, account=account, state=state
+        )
+        if found is not None:
+            return found
+        return await self._github_issue_reference(
+            ref, repo.github, number, account=account, state=state
+        )
+
+    async def _github_commit_reference(
+        self,
+        ref: str,
+        slug: str,
+        sha: str,
+        *,
+        account: str | None = None,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """A commit, resolved through `github_get_commit`."""
+        detail = await self._github_answer(
+            state,
+            "github_get_commit",
+            self._with_account({"repo": slug, "sha": sha}, account),
+            ref=ref,
+        )
+        if detail is None:
+            return None
+        answer = CommitAnswer.model_validate(detail)
+        return Reference(
+            ref=ref,
+            kind="commit",
+            key=sha,
+            title=answer.title,
+            url=f"https://github.com/{slug}/commit/{sha}",
+            summary=plain_summary(answer.message),
+            updated_at=answer.committed_at,
+        )
+
+    async def _github_branch_reference(
+        self,
+        ref: str,
+        slug: str,
+        branch: str,
+        *,
+        account: str | None = None,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """A branch, resolved through `github_get_branch`."""
+        detail = await self._github_answer(
+            state,
+            "github_get_branch",
+            self._with_account({"repo": slug, "branch": branch}, account),
+            ref=ref,
+        )
+        if detail is None:
+            return None
+        answer = BranchAnswer.model_validate(detail)
+        name = answer.name or branch
+        return Reference(
+            ref=ref,
+            kind="branch",
+            key=name,
+            title=name,
+            url=f"https://github.com/{slug}/tree/{quote(name, safe='/')}",
+        )
+
+    async def _github_file_at(
+        self,
+        ref: str,
+        slug: str,
+        branch: str,
+        path: str,
+        fragment: str,
+        *,
+        account: str | None,
+        state: _ReferenceState,
+    ) -> Reference | None:
+        """A file, checked against `github_list_paths` (a truncated listing leaves it out)."""
+        detail = await self._github_answer(
+            state,
+            "github_list_paths",
+            self._with_account({"repo": slug, "ref": branch}, account),
+            ref=ref,
+        )
+        if detail is None:
+            return None
+        answer = PathsAnswer.model_validate(detail)
+        if answer.truncated or path not in answer.paths:
+            return None
+        url = f"https://github.com/{slug}/blob/{quote(branch, safe='/')}/{quote(path, safe='/')}"
+        if fragment:
+            url = f"{url}#{fragment}"
+        return Reference(
+            ref=ref,
+            kind="file",
+            key=path,
+            title=path,
+            url=url,
+        )
 
     async def import_plan(self, request: ImportPlanRequest) -> ImportReport:
         """Read plan files into udl: their features and their tasks, by key (26.7).
@@ -6039,7 +7013,7 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
         read = await self._read_filter()
-        if not read.allows(f"project:{found.project}"):
+        if not read.allows(res.project(found.project)):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if self._mentions is not None:
             stopped = await self._mentions.stop(found)
@@ -6061,7 +7035,7 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
         read = await self._read_filter()
-        if not read.allows(f"project:{found.project}"):
+        if not read.allows(res.project(found.project)):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if _by(_caller()).who != found.asked_by:
             raise NotAllowed("Only the person who asked may try a mention again")
@@ -6069,7 +7043,7 @@ class Orch(AppPlugin[OrchSettings]):
             self.service, self.records, found
         ):
             if not await reading.may(
-                self.service, self.records, found.asked_by, "orch.read", f"project:{found.project}"
+                self.service, self.records, found.asked_by, "orch.read", res.project(found.project)
             ):
                 raise NotAllowed("The person who asked can no longer read this project")
             raise NotAllowed("The person who asked can no longer use harnesses here")
@@ -6256,7 +7230,7 @@ class Orch(AppPlugin[OrchSettings]):
         known = await stored.ProjectRecords(self.records).projects()
         if request.project is not None:
             if request.project not in {one.name for one in known} or not read.allows(
-                f"project:{request.project}"
+                res.project(request.project)
             ):
                 raise DoesNotExist(
                     f"There is no project called {request.project!r}",
@@ -6264,7 +7238,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             projects = frozenset({request.project})
         else:
-            projects = frozenset(one.name for one in known if read.allows(f"project:{one.name}"))
+            projects = frozenset(one.name for one in known if read.allows(res.project(one.name)))
         reports = stored.ReportRecords(self.records)
         total = await reports.count(projects=projects)
         filtered = (
@@ -6300,7 +7274,7 @@ class Orch(AppPlugin[OrchSettings]):
         may_write = False
         if self.service is not None:
             write = await readable_for(self.service, "orch.write")
-            may_write = write.allows(f"project:{found.project}")
+            may_write = write.allows(res.project(found.project))
         if author != found.author and not may_write:
             raise NotAllowed(
                 "Only the report's author or somebody who may write to its project may delete it",
@@ -7256,7 +8230,7 @@ class Orch(AppPlugin[OrchSettings]):
         now = self.clock.now()
         projects = await self.records.list(stored.Project, RecordQuery())
         visibility = _visibility_from(read, projects)
-        visible = {one.name for one in projects if read.may_see(f"project:{one.name}")}
+        visible = {one.name for one in projects if read.may_see(res.project(one.name))}
         if not visible or (policy_checked and not read.statements):
             return Waiting(lines=[], updated_at=now)
         rule = _OwnRule(service, principal, visibility, policy_checked)

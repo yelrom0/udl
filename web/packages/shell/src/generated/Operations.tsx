@@ -15,6 +15,7 @@
 import type { UdlApi } from "@udl/api";
 import { fieldsOf, type JsonObject, type JsonValue } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { changesOf } from "../plugins/changes";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -45,6 +46,8 @@ export interface OperationsTabProps {
 	readonly groupOrder?: readonly string[];
 	/** Where the contributions are (a test's own; the shell's when none is given). */
 	readonly registry?: Registry;
+	/** The record kinds the page follows live. */
+	readonly kinds?: readonly string[];
 }
 
 /** The operations, in their groups (the ungrouped ones first). */
@@ -53,7 +56,9 @@ export function OperationsTab({
 	api,
 	groupOrder = [],
 	registry = shellRegistry,
+	kinds,
 }: OperationsTabProps) {
+	const liveKinds = kinds ?? plugin.kinds ?? [];
 	const groups = groupsOf(plugin, groupOrder);
 	return (
 		<div className="flex flex-col gap-6">
@@ -67,6 +72,7 @@ export function OperationsTab({
 								operation={operation}
 								api={api}
 								registry={registry}
+								kinds={liveKinds}
 							/>
 						))}
 					</div>
@@ -97,10 +103,12 @@ export function OperationCard({
 	operation,
 	api,
 	registry = shellRegistry,
+	kinds = [],
 }: {
 	readonly operation: GeneratedOperation;
 	readonly api: UdlApi;
 	readonly registry?: Registry;
+	readonly kinds?: readonly string[];
 }) {
 	// (A list runs as it opens: its fields are disabled from the first frame, not enabled
 	// until the effect that starts the run has drawn — a field typed into in that frame loses
@@ -131,7 +139,9 @@ export function OperationCard({
 	const run = useCallback(async () => {
 		const mine = ++sequence.current;
 		setBusy(true);
-		setAnswer(null);
+		if (!isList) {
+			setAnswer(null);
+		}
 		try {
 			const value = await call(values);
 			if (live.current && mine === sequence.current) {
@@ -149,7 +159,7 @@ export function OperationCard({
 				setBusy(false);
 			}
 		}
-	}, [call, values]);
+	}, [call, values, isList]);
 
 	// (A list is what its page opens with: the operation runs itself, and its button runs it
 	// again. A ref, so a field's value changing does not run it a second time.)
@@ -160,6 +170,15 @@ export function OperationCard({
 			void latest.current();
 		}
 	}, [isList]);
+
+	useEffect(() => {
+		if (!isList || kinds.length === 0) {
+			return;
+		}
+		return changesOf()(kinds, () => {
+			void latest.current();
+		});
+	}, [isList, kinds]);
 
 	const fields = fieldsOf(operation.request_schema).map((field) => field.name);
 	const confirm =

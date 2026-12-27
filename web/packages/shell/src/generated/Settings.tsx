@@ -14,6 +14,7 @@
 import type { UdlApi } from "@udl/api";
 import type { JsonObject } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useChanges } from "../plugins/changes";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -63,6 +64,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	const [answered, setAnswered] = useState<JsonObject | null>(null);
 	const [values, setValues] = useState<JsonObject>({});
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
+	const [readSaid, setReadSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [saved, setSaved] = useState(false);
 	// (The form is drawn again after a save: a secret's box keeps what was typed in it, and what
 	// was saved is not the page's to keep on screen.)
@@ -71,6 +73,8 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	// back as the mask udl gave it.)
 	const seed = useRef<JsonObject>({});
 	const [busy, setBusy] = useState(false);
+	const [elsewhere, setElsewhere] = useState(false);
+	const [reloadTick, setReloadTick] = useState(0);
 	const live = useRef(true);
 	// (Every render, before any return: a hook after one would change the count.)
 	const widgets = useFieldWidgets(registry);
@@ -82,7 +86,19 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 		};
 	}, []);
 
+	const unsaved = (): boolean =>
+		Object.keys({ ...seed.current, ...values }).some((key) => values[key] !== seed.current[key]);
+
+	useChanges(["plugin_settings"], () => {
+		if (unsaved()) {
+			setElsewhere(true);
+			return;
+		}
+		setReloadTick((was) => was + 1);
+	});
+
 	useEffect(() => {
+		void reloadTick;
 		void (async () => {
 			try {
 				const said = await api.call("get_plugin_settings", undefined, {
@@ -99,14 +115,15 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 					// (The form starts with what udl runs with, not only the schema's defaults.)
 					seed.current = jsonObject(said.values);
 					setValues(seed.current);
+					setReadSaid(null);
 				}
 			} catch (error) {
 				if (live.current) {
-					setSaid(saidBy(error));
+					setReadSaid(saidBy(error));
 				}
 			}
 		})();
-	}, [api, plugin.name]);
+	}, [api, plugin.name, reloadTick]);
 
 	const save = useCallback(async () => {
 		setBusy(true);
@@ -128,6 +145,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 				// (What is saved is not drawn back: a secret's value is never the page's to keep.)
 				seed.current = jsonObject(answered.values);
 				setValues(seed.current);
+				setElsewhere(false);
 				setRound((times) => times + 1);
 				setSaved(true);
 			}
@@ -142,10 +160,10 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 		}
 	}, [api, info, plugin.name, values]);
 
-	if (said !== null && info === null) {
+	if (readSaid !== null && info === null) {
 		return (
 			<div role="alert" className="alert alert-error">
-				<span>{said.message}</span>
+				<span>{readSaid.message}</span>
 			</div>
 		);
 	}
@@ -194,6 +212,21 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 					widgets={widgets}
 				/>
 			)}
+			{elsewhere && (
+				<output className="alert alert-warning">
+					<span>Changed elsewhere</span>
+					<button
+						type="button"
+						className="btn btn-xs"
+						onClick={() => {
+							setElsewhere(false);
+							setReloadTick((was) => was + 1);
+						}}
+					>
+						Load it
+					</button>
+				</output>
+			)}
 			<div className="card-actions items-center">
 				<button
 					type="button"
@@ -205,6 +238,11 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 				</button>
 				{saved && <output className="text-sm text-success">Saved</output>}
 			</div>
+			{readSaid !== null && info !== null && (
+				<div role="alert" className="alert alert-error">
+					<span>{readSaid.message}</span>
+				</div>
+			)}
 			{said !== null && info !== null && (
 				<div role="alert" className="alert alert-error">
 					<span>

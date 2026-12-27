@@ -49,7 +49,7 @@ describe("pages kept while the tab is open", () => {
 		first.unmount();
 		const before = fake.calls.length;
 
-		fake.emit("orch.task.changed", { task: "29.2" });
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 		expect(fake.calls).toHaveLength(before);
 		const second = renderHook(() => useBoard(fake.ctx, "udl"));

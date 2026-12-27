@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
 import { type Fake, fakeCtx, settle } from "./testing/fake";
+import { refreshWaitingNow } from "./waiting";
 
 interface Line {
 	readonly kind: string;
@@ -113,12 +114,12 @@ describe("the bell across workspaces", () => {
 		const links = screen.getAllByRole("link");
 		expect(links[0]?.textContent).toContain("Beta blocker");
 		expect(links[0]?.textContent).toContain("beta › p3");
-		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2?project=p3");
 		expect(links[1]?.textContent).toContain("Alpha due");
 		expect(links[1]?.textContent).toContain("alpha › p2");
-		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions#A-1");
+		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions?project=p2#A-1");
 		const merge = links.find((one) => one.textContent?.includes("Beta pull"));
-		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge#merge-1.1");
+		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge?project=p4#merge-1.1");
 
 		fireEvent.click(links[0] as HTMLAnchorElement);
 		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p3");
@@ -266,7 +267,7 @@ describe("the bell across workspaces", () => {
 			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
 		});
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "default");
 			await settle();
 		});
 		await waitFor(() => {
@@ -319,9 +320,100 @@ describe("the bell across workspaces", () => {
 		});
 		fireEvent.click(screen.getByLabelText("2 things wait on you"));
 		const taskLink = screen.getByRole("link", { name: /29\.1/ });
-		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
+		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1?project=udl");
 		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
-		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
+		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1?project=udl");
+	});
+});
+
+describe("the bell follows changes in every workspace", () => {
+	it("reads a changed workspace that is not the open one, and ignores unknown workspaces", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "beta");
+			await settle();
+		});
+		expect(fake.calls.slice(before).map((one) => one.workspace)).toEqual(["beta"]);
+
+		const afterBeta = fake.calls.length;
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "gamma");
+			await settle();
+		});
+		expect(fake.calls.length).toBe(afterBeta);
+	});
+
+	it("reads all workspaces on a workspace wildcard or a kind wildcard", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "*");
+			await settle();
+		});
+		expect(fake.calls.length - before).toBe(2);
+
+		const beforeReload = fake.calls.length;
+		await act(async () => {
+			fake.emitChange("*", "workspace", "*");
+			await settle();
+		});
+		expect(fake.calls.length - beforeReload).toBe(2);
+	});
+
+	it("reads again after a person finishes something locally", async () => {
+		const fake = withWorkspaces(["alpha"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(1);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			refreshWaitingNow();
+			await settle();
+		});
+		expect(fake.calls.length).toBeGreaterThan(before);
+	});
+
+	it("reads all workspaces again when the tab becomes visible, not when it hides", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		const original = document.visibilityState;
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		try {
+			Object.defineProperty(document, "visibilityState", {
+				value: "hidden",
+				configurable: true,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+			const before = fake.calls.length;
+			Object.defineProperty(document, "visibilityState", {
+				value: "visible",
+				configurable: true,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+			expect(fake.calls.length).toBeGreaterThan(before);
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+		}
 	});
 });
 
@@ -406,7 +498,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(links.some((one) => one.textContent?.includes("An action"))).toBe(false);
 		expect(links[0]?.textContent).toContain("Blocking question");
 		expect(links[1]?.textContent).toContain("Newest question");
-		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-block");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-block?project=p3");
 		expect(links[0]?.textContent).toContain("p3");
 		expect(screen.getByRole("link", { name: "All questions" }).getAttribute("href")).toBe(
 			"/ui/w/default/p/orch/questions?project=p3",

@@ -8,6 +8,7 @@
  * the connection state the navbar shows.
  */
 
+import { publishChange, publishChangeReload } from "../plugins/changes";
 import { publishEvent } from "../plugins/events";
 import { clear, pushEvent, setConnection, setJob, setRun } from "../stores/live";
 import { withWorkspaceQuery } from "../workspace";
@@ -30,7 +31,7 @@ export const JOB_TYPES = [
 ] as const;
 
 /** What udl sends on its own stream. */
-export const EVENT_TYPES = ["event", "run", "lagged"] as const;
+export const EVENT_TYPES = ["event", "run", "lagged", "udl.changed"] as const;
 
 /** A download's job events that end it: its stream is over, so the page stops following it. */
 export const JOB_ENDS: readonly string[] = ["finished", "failed", "cancelled"];
@@ -172,6 +173,7 @@ export class LiveConnection {
 		}
 		if (again) {
 			// (A stream is live only: what it missed while it was away has to be asked for again.)
+			publishChangeReload();
 			this.#reload();
 		}
 	}
@@ -258,7 +260,12 @@ export function startLive(options: LiveOptions = {}): Live {
 			connectionReload(options);
 			return;
 		}
+		if (name === "udl.changed") {
+			publishChange(data);
+			return;
+		}
 		// (Lagged: this client fell behind, so what it shows may be missing changes.)
+		publishChangeReload();
 		connectionReload(options);
 	});
 

@@ -1,7 +1,7 @@
 /**
  * What waits on the person across every workspace they may open (45.17): the bell's own read.
  * Each workspace answers for itself (`orch_waiting`) with its own `X-UDL-Workspace`; the open
- * one is read again on its live events, the others every 60 seconds while the tab is visible
+ * one is read again on its live events, the others every ten minutes while the tab is visible
  * and when it becomes visible again. A workspace without the orchestrator is left out; one
  * that fails says "couldn't be read" and the others still count.
  */
@@ -9,8 +9,8 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
-import { coalesced, on, whenLiveBack } from "./stores/once";
-import { openWorkspace, workspaceHrefIn } from "./workspace";
+import { coalesced } from "./stores/once";
+import { openWorkspace, workspaceProjectHref } from "./workspace";
 
 export { openWorkspace };
 
@@ -44,24 +44,70 @@ export const NO_WAITING: WaitingState = {
 };
 
 /** What changes what waits on a person (the inbox's own list, 28.4/28.5). */
-const WATCHED: readonly string[] = [
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.project.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	"orch.question.asked",
-	"orch.question.answered",
-	"orch.question.closed",
-	"orch.action.needed",
-	"orch.action.finished",
-	"orch.action.dropped",
-	"orch.agent.idle",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+	"orch_message",
+	"orch_note",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_state_change",
+	"orch_wait",
 ];
+
+const localListeners = new Set<() => void>();
+const localStateListeners = new Set<() => void>();
+
+/** Lines a page's own successful action took away, before the next read confirms it. */
+const hidden = new Set<string>();
+
+function hiddenKey(workspace: string, kind: string, project: string, key: string): string {
+	return `${workspace}\u0000${kind}\u0000${project}\u0000${key}`;
+}
+
+function notifyHidden(): void {
+	for (const listener of [...localStateListeners]) {
+		listener();
+	}
+}
+
+/** Take a line away at once (a question just answered, a to-do just finished); a refusal calls
+ * `showWaiting` to put it back with its reason. */
+export function hideWaiting(
+	kind: string,
+	key: string,
+	project: string,
+	workspace = openWorkspace(),
+): void {
+	if (localStateListeners.size === 0) {
+		return;
+	}
+	hidden.add(hiddenKey(workspace, kind, project, key));
+	notifyHidden();
+}
+
+/** Put back a line hidden optimistically: the operation was refused. */
+export function showWaiting(
+	kind: string,
+	key: string,
+	project: string,
+	workspace = openWorkspace(),
+): void {
+	hidden.delete(hiddenKey(workspace, kind, project, key));
+	notifyHidden();
+}
+
+/** A page whose own action just finished asks the bell to read again at once, without waiting
+ * for the change notice. */
+export function refreshWaitingNow(): void {
+	for (const listener of [...localListeners]) {
+		listener();
+	}
+}
 
 /** The lines `orch_waiting` answered for `workspace`. */
 export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine[] {
@@ -130,7 +176,7 @@ async function readWorkspaceList(): Promise<string[] | null> {
 /** Where a line of the bell goes: its page in its workspace; the click chooses its project
  * (45.12's store of the workspace it goes to). */
 export function waitingHref(line: WaitingLine): string {
-	const base = (path: string): string => workspaceHrefIn(line.workspace, path);
+	const base = (path: string): string => workspaceProjectHref(line.workspace, path, line.project);
 	if (line.kind === "question") {
 		return base(`/p/orch/questions/${encodeURIComponent(line.key)}`);
 	}
@@ -177,8 +223,13 @@ export function waitingHref(line: WaitingLine): string {
  */
 export function useWaiting(ctx: UIContext): WaitingState {
 	const [state, setState] = useState<WaitingState>(NO_WAITING);
+	const [hiddenTick, setHiddenTick] = useState(0);
 	useEffect(() => {
 		let stopped = false;
+		const bump = (): void => {
+			setHiddenTick((was) => was + 1);
+		};
+		localStateListeners.add(bump);
 		let known: string[] | null = null;
 		const kept = new Map<string, WaitingLine[]>();
 		let failed: string[] = [];
@@ -231,6 +282,18 @@ export function useWaiting(ctx: UIContext): WaitingState {
 				}
 			}
 			const lines = sortWaiting([...kept.values()].flat());
+			const readNow = new Set(
+				results.filter((one) => one.lines !== null).map((one) => one.workspace),
+			);
+			const present = new Set(
+				lines.map((one) => hiddenKey(one.workspace, one.kind, one.project, one.key)),
+			);
+			for (const one of [...hidden]) {
+				const workspace = one.split("\u0000")[0] ?? "";
+				if (readNow.has(workspace) && !present.has(one)) {
+					hidden.delete(one);
+				}
+			}
 			setState({
 				lines,
 				failed: [...failed],
@@ -259,44 +322,86 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			await read(known);
 		};
 
-		const allReads = coalesced(readAllNow);
-		const openReads = coalesced(async () => {
-			if (known === null) {
-				await allReads.ask();
-				return;
-			}
-			if (!known.includes(open)) {
-				return;
-			}
-			await read([open]);
-		});
+		const allReads = coalesced(readAllNow, undefined, true);
+		const openReads = coalesced(
+			async () => {
+				if (known === null) {
+					await allReads.ask();
+					return;
+				}
+				if (!known.includes(open)) {
+					return;
+				}
+				await read([open]);
+			},
+			undefined,
+			true,
+		);
+		const pending = new Set<string>();
+		const changeReads = coalesced(
+			async () => {
+				const targets = [...pending].filter((name) => known === null || known.includes(name));
+				pending.clear();
+				if (targets.length > 0) {
+					await read(targets);
+				}
+			},
+			undefined,
+			true,
+		);
 
 		void allReads.ask();
-		const unsubscribes = [
-			...on(ctx, WATCHED, () => {
-				void openReads.ask();
-			}),
-			whenLiveBack(ctx, () => {
+		const unsubscribe = ctx.changes(KINDS, (change) => {
+			if (change.kind === "*") {
+				pending.clear();
 				void allReads.ask();
-			}),
-		];
+				void openReads.ask();
+				return;
+			}
+			const workspace = change.workspace;
+			if (workspace === "*") {
+				void allReads.ask();
+				return;
+			}
+			if (workspace === open) {
+				void openReads.ask();
+				return;
+			}
+			if (known === null || known.includes(workspace)) {
+				pending.add(workspace);
+				void changeReads.ask();
+			}
+		});
+		const local = (): void => {
+			void allReads.ask();
+			void openReads.ask();
+		};
+		localListeners.add(local);
 		const visible = (): void => {
 			if (document.visibilityState === "visible") {
 				void allReads.ask();
 			}
 		};
-		const timer = setInterval(visible, 60_000);
+		const timer = setInterval(visible, 600_000);
 		document.addEventListener("visibilitychange", visible);
 		return () => {
 			stopped = true;
 			allReads.stop();
 			openReads.stop();
+			changeReads.stop();
+			localListeners.delete(local);
+			localStateListeners.delete(bump);
+			if (localStateListeners.size === 0) {
+				hidden.clear();
+			}
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", visible);
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		};
 	}, [ctx]);
-	return state;
+	void hiddenTick;
+	const lines = state.lines.filter(
+		(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.project, one.key)),
+	);
+	return lines.length === state.lines.length ? state : { ...state, lines };
 }

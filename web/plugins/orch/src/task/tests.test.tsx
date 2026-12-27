@@ -142,7 +142,7 @@ describe("TestsHere", () => {
 		render(<TestsHere ctx={fake.ctx} project="udl" repo="udl" task="1" />);
 		await waitFor(() => expect(spy).toHaveBeenCalled());
 		const before = spy.mock.calls.length;
-		fake.emit("orch.gate.ended", {});
+		fake.emitChange("orch_gate_job", "project:udl");
 		await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(before));
 	});
 

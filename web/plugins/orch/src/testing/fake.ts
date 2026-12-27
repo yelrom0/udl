@@ -1,4 +1,5 @@
-import type { JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
+import type { ChangeNotice, JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
+import { flushReadDelay } from "../stores/once";
 
 /** What a fake call answers: the operation's name and request, and what udl would say. */
 export type Answer = (name: string, request: JsonObject) => JsonValue | Promise<JsonValue>;
@@ -7,6 +8,12 @@ export type Answer = (name: string, request: JsonObject) => JsonValue | Promise<
 interface Listener {
 	readonly filter: string | JsonObject;
 	readonly heard: (event: JsonObject) => void;
+}
+
+/** A listener the fake change source keeps. */
+interface ChangeListener {
+	readonly kinds: readonly string[];
+	readonly heard: (change: ChangeNotice) => void;
 }
 
 /** A fake `UIContext`: its calls recorded, and its events publishable, for a store's tests. */
@@ -27,7 +34,9 @@ export interface Fake {
 	openedPanels: string[];
 	closedPanels: string[];
 	emit(type: string, data?: JsonObject): void;
+	emitChange(kind: string, resource?: string, workspace?: string): void;
 	listeners(): number;
+	changeListeners(): number;
 	/** Where the page's live connection is now (`live`, `connecting`, `offline`). */
 	setConnection(connection: string): void;
 }
@@ -65,7 +74,9 @@ export function matches(filter: string | JsonObject, event: JsonObject): boolean
 export function fakeCtx(answer: Answer): Fake {
 	const calls: { name: string; request: JsonObject; workspace?: string }[] = [];
 	const kept = new Set<Listener>();
+	const changed = new Set<ChangeListener>();
 	let liveState: { connection: string } = { connection: "live" };
+	let away = false;
 	const liveListeners = new Set<(state: { connection: string }) => void>();
 	const fake: Fake = {
 		// (Filled in below, so the context's own callbacks can push onto these.)
@@ -87,7 +98,36 @@ export function fakeCtx(answer: Answer): Fake {
 			}
 		},
 		listeners: () => kept.size,
+		emitChange(kind, resource = "project:udl", workspace = "default") {
+			const notice: ChangeNotice = { workspace, kind, resource };
+			for (const listener of [...changed]) {
+				if (
+					kind === "*" ||
+					workspace === "*" ||
+					listener.kinds.includes(kind) ||
+					listener.kinds.includes("*")
+				) {
+					listener.heard(notice);
+				}
+			}
+		},
+		changeListeners: () => changed.size,
 		setConnection(connection) {
+			if (connection === "live") {
+				const back = away;
+				away = false;
+				liveState = { connection };
+				for (const listener of [...liveListeners]) {
+					listener(liveState);
+				}
+				if (back) {
+					fake.emitChange("*", "*", "*");
+				}
+				return;
+			}
+			if (liveState.connection === "live") {
+				away = true;
+			}
 			liveState = { connection };
 			for (const listener of [...liveListeners]) {
 				listener(liveState);
@@ -127,6 +167,13 @@ export function fakeCtx(answer: Answer): Fake {
 					kept.delete(listener);
 				};
 			},
+		},
+		changes: (kinds, callback) => {
+			const listener: ChangeListener = { kinds, heard: callback };
+			changed.add(listener);
+			return () => {
+				changed.delete(listener);
+			};
 		},
 		theme: { mode: "light", name: "light", tokens: {}, onChange: () => () => {} },
 		stores: {
@@ -170,5 +217,10 @@ export function fakeCtx(answer: Answer): Fake {
 
 /** Wait for the promises a store started to settle (its load is not awaited by its maker). */
 export async function settle(): Promise<void> {
+	const timer = setTimeout as unknown as { clock?: unknown };
+	await new Promise((done) => setTimeout(done, 0));
+	if (timer.clock === undefined) {
+		flushReadDelay();
+	}
 	await new Promise((done) => setTimeout(done, 0));
 }

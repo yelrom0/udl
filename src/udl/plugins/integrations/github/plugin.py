@@ -73,6 +73,8 @@ from udl.plugins.integrations.github.client import (
     GitHubClient,
     MergeMethod,
     PullStateFilter,
+    check_reference,
+    check_sha,
     new_client,
     repo_name,
     web_base,
@@ -88,12 +90,16 @@ from udl.plugins.integrations.github.events import (
     PullUpdated,
 )
 from udl.plugins.integrations.github.models import (
+    GhBranch,
     GhCheckRun,
     GhComment,
     GhCommit,
+    GhIssue,
     GhPull,
     GhRepo,
+    GhReview,
     GhReviewComment,
+    GhTree,
 )
 
 from . import signing
@@ -422,6 +428,31 @@ class ReviewCommentInfo(CommentInfo):
         return cls(**CommentInfo.of(comment).model_dump(), path=comment.path, line=comment.line)
 
 
+class ReviewInfo(_Model):
+    """A review of a pull request."""
+
+    id: int = 0
+    """Its number."""
+    state: str = ""
+    """Its verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or PENDING."""
+    author: str = ""
+    """Who wrote it."""
+    body: str | None = None
+    """What they said."""
+    submitted_at: AwareDatetime | None = None
+    """When they submitted it."""
+
+    @classmethod
+    def of(cls, review: GhReview) -> ReviewInfo:
+        return cls(
+            id=review.id,
+            state=review.state,
+            author=review.user.login if review.user is not None else "",
+            body=review.body,
+            submitted_at=review.submitted_at,
+        )
+
+
 class PullDetail(PullInfo):
     """A pull request, with what its page shows."""
 
@@ -443,6 +474,116 @@ class PullDetail(PullInfo):
     """The comments on its conversation."""
     review_comments: list[ReviewCommentInfo] = Field(default_factory=list[ReviewCommentInfo])
     """The comments on its diff."""
+    reviews: list[ReviewInfo] = Field(default_factory=list[ReviewInfo])
+    """Its reviews."""
+
+
+class IssueInfo(_Model):
+    """An issue (or a pull request as an issue), as udl shows it."""
+
+    repo: str
+    """The repository (owner/name)."""
+    number: int
+    """Its number."""
+    title: str
+    """Its title."""
+    state: str
+    """Whether it is open or closed."""
+    body: str | None = None
+    """What it says (None: nothing)."""
+    author: str = ""
+    """Who opened it."""
+    html_url: str = ""
+    """Its page on GitHub."""
+    updated_at: AwareDatetime | None = None
+    """When GitHub last said it changed."""
+    is_pull: bool = False
+    """Whether it is a pull request."""
+
+    @classmethod
+    def of(cls, repo: str, issue: GhIssue) -> IssueInfo:
+        return cls(
+            repo=repo,
+            number=issue.number,
+            title=issue.title,
+            state=issue.state,
+            body=issue.body,
+            author=issue.user.login,
+            html_url=issue.html_url,
+            updated_at=issue.updated_at,
+            is_pull=issue.pull_request is not None,
+        )
+
+
+class CommitInfo(_Model):
+    """A commit, as udl shows it."""
+
+    repo: str
+    """The repository (owner/name)."""
+    sha: str
+    """Its sha."""
+    title: str
+    """The first line of its message."""
+    message: str = ""
+    """Its whole message."""
+    author: str = ""
+    """Who wrote it."""
+    committed_at: AwareDatetime | None = None
+    """When it was committed."""
+    html_url: str = ""
+    """Its page on GitHub."""
+
+    @classmethod
+    def of(cls, repo: str, sha: str, commit: GhCommit) -> CommitInfo:
+        message = commit.commit.message
+        author = commit.commit.author
+        committed = commit.commit.committer
+        return cls(
+            repo=repo,
+            sha=commit.sha or sha,
+            title=message.splitlines()[0] if message else "",
+            message=message,
+            author=author.name if author is not None else "",
+            committed_at=committed.date if committed is not None else None,
+            html_url=commit.html_url,
+        )
+
+
+class BranchInfo(_Model):
+    """A branch, as udl shows it."""
+
+    repo: str
+    """The repository (owner/name)."""
+    name: str
+    """Its name."""
+    sha: str
+    """The commit at its head."""
+
+    @classmethod
+    def of(cls, repo: str, branch: GhBranch) -> BranchInfo:
+        return cls(repo=repo, name=branch.name, sha=branch.commit.sha)
+
+
+class RepoPaths(_Model):
+    """A branch's files, as udl shows them."""
+
+    repo: str
+    """The repository (owner/name)."""
+    ref: str
+    """The branch or commit the files are of."""
+    paths: list[str] = Field(default_factory=list[str])
+    """The files' paths."""
+    truncated: bool = False
+    """Whether GitHub left files out."""
+
+    @classmethod
+    def of(cls, repo: str, ref: str, tree: GhTree) -> RepoPaths:
+        return cls(
+            repo=repo,
+            ref=ref,
+            paths=[entry.path for entry in tree.tree if entry.type == "blob"],
+            truncated=tree.truncated,
+        )
 
 
 class Rerun(_Model):
@@ -492,6 +633,42 @@ class GetPullRequest(_Model):
     """The repository (owner/name), one of the account's."""
     number: int = Field(ge=1)
     """Its number."""
+
+
+class GetIssueRequest(_Model):
+    """Read one issue."""
+
+    repo: str
+    """The repository (owner/name), one of the account's."""
+    number: int = Field(ge=1)
+    """Its number."""
+
+
+class GetCommitRequest(_Model):
+    """Read one commit."""
+
+    repo: str
+    """The repository (owner/name), one of the account's."""
+    sha: str
+    """Its sha."""
+
+
+class GetBranchRequest(_Model):
+    """Read one branch."""
+
+    repo: str
+    """The repository (owner/name), one of the account's."""
+    branch: str
+    """Its name."""
+
+
+class ListPathsRequest(_Model):
+    """List the files of a branch or commit."""
+
+    repo: str
+    """The repository (owner/name), one of the account's."""
+    ref: str = ""
+    """The branch or commit (empty: the repository's default branch)."""
 
 
 class OpenPullRequest(_Model):
@@ -1060,6 +1237,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         checks = await client.list_check_runs(repo, pull.head.sha)
         comments = await client.list_comments(repo, request.number)
         review = await client.list_review_comments(repo, request.number)
+        reviews = await client.list_reviews(repo, request.number)
         annotations = await asyncio.gather(*(_annotations(client, repo, run) for run in checks))
         return PullDetail(
             **PullInfo.of(repo, pull).model_dump(),
@@ -1074,7 +1252,81 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             ],
             comments=[CommentInfo.of(note) for note in comments],
             review_comments=[ReviewCommentInfo.on_a_line(note) for note in review],
+            reviews=[ReviewInfo.of(one) for one in reviews],
         )
+
+    @integration_operation(
+        "get_issue",
+        title="Read an issue",
+        hints=OperationHints(
+            read_only=True, idempotent=True, open_world=True, resource=account_resource
+        ),
+        ui=UISpec(group="Issues", order=0),
+    )
+    async def get_issue(
+        self, account: AccountHandle[GitHubOptions], request: GetIssueRequest
+    ) -> IssueInfo:
+        """Read one issue (or a pull request as an issue)."""
+        client = await self._client(account)
+        repo = _wanted(account.options, request.repo)
+        return IssueInfo.of(repo, await client.get_issue(repo, request.number))
+
+    @integration_operation(
+        "get_commit",
+        title="Read a commit",
+        hints=OperationHints(
+            read_only=True, idempotent=True, open_world=True, resource=account_resource
+        ),
+        ui=UISpec(group="Commits", order=0),
+    )
+    async def get_commit(
+        self, account: AccountHandle[GitHubOptions], request: GetCommitRequest
+    ) -> CommitInfo:
+        """Read one commit: its message, its author and when it was committed."""
+        check_sha(request.sha)
+        client = await self._client(account)
+        repo = _wanted(account.options, request.repo)
+        return CommitInfo.of(repo, request.sha, await client.get_commit(repo, request.sha))
+
+    @integration_operation(
+        "get_branch",
+        title="Read a branch",
+        hints=OperationHints(
+            read_only=True, idempotent=True, open_world=True, resource=account_resource
+        ),
+        ui=UISpec(group="Branches", order=0),
+    )
+    async def get_branch(
+        self, account: AccountHandle[GitHubOptions], request: GetBranchRequest
+    ) -> BranchInfo:
+        """Read one branch: the commit at its head."""
+        check_reference(request.branch)
+        client = await self._client(account)
+        repo = _wanted(account.options, request.repo)
+        return BranchInfo.of(repo, await client.get_branch(repo, request.branch))
+
+    @integration_operation(
+        "list_paths",
+        title="List the files of a branch or commit",
+        hints=OperationHints(
+            read_only=True, idempotent=True, open_world=True, resource=account_resource
+        ),
+        ui=UISpec(group="Branches", order=1),
+    )
+    async def list_paths(
+        self, account: AccountHandle[GitHubOptions], request: ListPathsRequest
+    ) -> RepoPaths:
+        """List the files of a branch or commit (the repository's default branch when none is
+        named)."""
+        client = await self._client(account)
+        repo = _wanted(account.options, request.repo)
+        ref = request.ref
+        if ref:
+            check_reference(ref, "ref")
+        if not ref:
+            owner, _, name = repo.partition("/")
+            ref = (await client.get_repo(owner, name)).default_branch
+        return RepoPaths.of(repo, ref, await client.list_paths(repo, ref))
 
     @integration_operation(
         "open_pull",

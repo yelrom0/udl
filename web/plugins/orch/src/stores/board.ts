@@ -12,7 +12,7 @@ import {
 	type Task,
 } from "../model";
 import type { Loaded } from "./inbox";
-import { coalesced, on } from "./once";
+import { coalesced, onChanges } from "./once";
 
 /** What the board store holds: a project's features, tasks, agents and suggestions. */
 export interface BoardState extends Board {
@@ -45,17 +45,19 @@ export const NO_PART_ARRIVED: Readonly<Record<BoardPart, boolean>> = {
  * from. `orch.session.event` is a line a runner streamed, not a status change. (28.5's
  * `orch.task.changed` is watched by 29.4's board, where a task's state is drawn.)
  */
-const WATCHED: readonly string[] = [
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	"orch.task.changed",
-	"orch.task.blocked",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_agent",
+	"orch_state_change",
+	"orch_wait",
+	"orch_review",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_gate_job",
 ];
 
 /** The board's four lists (29.4), read when the store is made and again when any of them moves. */
@@ -199,53 +201,62 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 				say(name, error);
 			},
 		);
-	const reads = coalesced(async () => {
-		refusedInRead = false;
-		store.setState((was) =>
-			was.refused
-				? {
-						...was,
-						error: null,
-						refused: false,
-						refusedParts: [],
-						partErrors: {},
-						arrived: NO_PART_ARRIVED,
-					}
-				: was,
-		);
-		// (With the project known, everything is asked together. Without it, the features name
-		// the project first: every other read is asked for that project.)
-		if (wanted !== "") {
+	const reads = coalesced(
+		async () => {
+			refusedInRead = false;
+			store.setState((was) =>
+				was.refused
+					? {
+							...was,
+							error: null,
+							refused: false,
+							refusedParts: [],
+							partErrors: {},
+							arrived: NO_PART_ARRIVED,
+						}
+					: was,
+			);
+			// (With the project known, everything is asked together. Without it, the features name
+			// the project first: every other read is asked for that project.)
+			if (wanted !== "") {
+				await Promise.all([
+					part("features", ctx.call("orch_list_features", { project: wanted, brief: true })),
+					part("tasks", ctx.call("orch_list_tasks", { project: wanted, brief: true })),
+					part("agents", ctx.call("orch_list_agents", { project: wanted })),
+					part("suggestions", ctx.call("orch_suggest", { project: wanted })),
+					part("merge", ctx.call("orch_merge_list", { project: wanted })),
+					part("progress", ctx.call("orch_progress", { project: wanted })),
+				]);
+				return;
+			}
+			let features: JsonValue;
+			try {
+				features = await ctx.call("orch_list_features", { brief: true });
+			} catch (error) {
+				say("features", error);
+				return;
+			}
+			got("features", features);
+			const project = asText(asObject(features).project);
 			await Promise.all([
-				part("features", ctx.call("orch_list_features", { project: wanted, brief: true })),
-				part("tasks", ctx.call("orch_list_tasks", { project: wanted, brief: true })),
-				part("agents", ctx.call("orch_list_agents", { project: wanted })),
-				part("suggestions", ctx.call("orch_suggest", { project: wanted })),
-				part("merge", ctx.call("orch_merge_list", { project: wanted })),
-				part("progress", ctx.call("orch_progress", { project: wanted })),
+				part("tasks", ctx.call("orch_list_tasks", { project, brief: true })),
+				part("agents", ctx.call("orch_list_agents", { project })),
+				part("suggestions", ctx.call("orch_suggest", { project })),
+				part("merge", ctx.call("orch_merge_list", { project })),
+				part("progress", ctx.call("orch_progress", { project })),
 			]);
-			return;
-		}
-		let features: JsonValue;
-		try {
-			features = await ctx.call("orch_list_features", { brief: true });
-		} catch (error) {
-			say("features", error);
-			return;
-		}
-		got("features", features);
-		const project = asText(asObject(features).project);
-		await Promise.all([
-			part("tasks", ctx.call("orch_list_tasks", { project, brief: true })),
-			part("agents", ctx.call("orch_list_agents", { project })),
-			part("suggestions", ctx.call("orch_suggest", { project })),
-			part("merge", ctx.call("orch_merge_list", { project })),
-			part("progress", ctx.call("orch_progress", { project })),
-		]);
-	});
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+		},
+		undefined,
+		true,
+	);
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => wanted || store.getState().project,
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -253,9 +264,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

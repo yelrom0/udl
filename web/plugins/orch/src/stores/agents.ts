@@ -16,7 +16,7 @@ import {
 	usagesOf,
 } from "../model";
 import type { Loaded } from "./inbox";
-import { coalesced, on, orNone } from "./once";
+import { coalesced, onChanges, orNone } from "./once";
 
 /** What the agents' page holds: every agent, and whether the read came back. */
 export interface AgentsState {
@@ -38,20 +38,16 @@ export interface AgentsState {
  * change, so another tab's edit is this page's news), a session starting or ending, and an agent
  * going idle or running out of quota (what each is doing).
  */
-const WATCHED: readonly string[] = [
-	"orch.agent.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.idle",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	// (A key or allowance that crosses into low or out is the line's news: it is what colours it.)
-	"orch.usage.low",
-	"orch.usage.out",
-	"orch.gate.started",
-	"orch.gate.ended",
-	"orch.task.changed",
+const KINDS: readonly string[] = [
+	"orch_agent",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_gate_job",
+	"orch_task",
+	"orch_link",
+	"orch_project",
+	"orch_feature",
 ];
 
 /** The agents' page (29.6): the tree, read when the store is made and again when any of the
@@ -114,10 +110,16 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => "",
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -125,9 +127,7 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }
@@ -151,23 +151,22 @@ export interface AgentState {
 
 /** What changes an agent's page: the agent itself, its session starting or ending (each line of
  * a running one is the session's own store's business), and the tasks on its queue. */
-const ONE_WATCHED: readonly string[] = [
-	"orch.agent.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.idle",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	"orch.task.changed",
-	"orch.task.blocked",
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.usage.low",
-	"orch.usage.out",
-	"orch.gate.started",
-	"orch.gate.ended",
+const ONE_KINDS: readonly string[] = [
+	"orch_agent",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_gate_job",
+	"orch_task",
+	"orch_link",
+	"orch_project",
+	"orch_feature",
+	"orch_action",
+	"orch_question",
+	"orch_note",
+	"orch_review",
+	"orch_state_change",
+	"orch_wait",
 ];
 
 /**
@@ -263,10 +262,16 @@ export function agentStore(ctx: UIContext, name: string, start?: AgentState): Lo
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, ONE_WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		ONE_KINDS,
+		() => "",
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -274,9 +279,7 @@ export function agentStore(ctx: UIContext, name: string, start?: AgentState): Lo
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

@@ -76,6 +76,7 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_add_link": ("orch", "links", "add"),
     "orch_remove_link": ("orch", "links", "rm"),
     "orch_find_links": ("orch", "links", "find"),
+    "orch_references": ("orch", "references"),
     "orch_add_note": ("orch", "note"),
     "orch_import_plan": ("orch", "import"),
     "orch_list_agents": ("orch", "agents"),

@@ -392,6 +392,28 @@ describe("the chat's panel", () => {
 		expect(await screen.findByText("the network is down")).toBeTruthy();
 	});
 
+	it("keeps what an action said when the chat is read again", async () => {
+		const { fake, props } = panel((name, request) => {
+			if (name === "orch_chat_send") {
+				throw new Error("the harness refused it");
+			}
+			return answered()(name);
+		});
+		render(<ChatPanel {...props} />);
+		const box = await screen.findByLabelText("Message");
+		fireEvent.change(box, { target: { value: "hello" } });
+		fireEvent.keyDown(box, { key: "Enter" });
+		expect(await screen.findByText("the harness refused it")).toBeTruthy();
+		const before = fake.calls.filter((one) => one.name === "orch_chat_get").length;
+		fake.emit("orch.chat.event", { chat: "c-1" });
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_chat_get").length).toBeGreaterThan(
+				before,
+			);
+		});
+		expect(screen.getByText("the harness refused it")).toBeTruthy();
+	});
+
 	it("offers no completions for plain words, and ignores Enter on an empty box", async () => {
 		const { props, fake } = panel(answered());
 		render(<ChatPanel {...props} />);
@@ -487,6 +509,9 @@ describe("the chat's pop-out and return (66.4)", () => {
 		);
 		render(<ChatPanel {...second.props} />);
 		await screen.findByLabelText("Transcript");
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Pop the chat out" }));
 		expect(second.popOut).toHaveBeenCalledOnce();
 		// (The window claims its place once it is open; a blocked pop-up leaves it in the panel.)
@@ -548,7 +573,9 @@ describe("a chat's item and attaching it (66.4)", () => {
 				item: "task:udl:26.1",
 			});
 		});
-		expect(fake.toasts.some((one) => one.message.includes("task 26.1"))).toBe(true);
+		await waitFor(() => {
+			expect(fake.toasts.some((one) => one.message.includes("task 26.1"))).toBe(true);
+		});
 	});
 });
 

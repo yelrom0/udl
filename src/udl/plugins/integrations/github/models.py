@@ -14,15 +14,19 @@ another shape, Pydantic refuses (the client raises it as a PluginError).
 from enum import StrEnum
 
 # Package Imports
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 __all__ = [
+    "GhBranch",
     "GhCheckRun",
     "GhComment",
+    "GhIssue",
     "GhMerge",
     "GhPull",
     "GhRepo",
+    "GhReview",
     "GhReviewComment",
+    "GhTree",
     "GhUser",
     "PullState",
 ]
@@ -92,6 +96,8 @@ class GhCommit(GhModel):
     """Its sha."""
     commit: GhCommit.Details
     """What it is: who wrote and committed it, and when."""
+    html_url: str = ""
+    """Its page on github.com."""
 
     class Verification(GhModel):
         """Whether GitHub verified a commit's signature, and why not."""
@@ -104,6 +110,8 @@ class GhCommit(GhModel):
     class Details(GhModel):
         """A commit's own details."""
 
+        message: str = ""
+        """Its message."""
         committer: GhCommit.When | None = None
         """Who committed it, and when (None: GitHub did not say)."""
         author: GhCommit.When | None = None
@@ -208,6 +216,21 @@ class GhComment(GhModel):
     """Its page on github.com."""
 
 
+class GhReview(GhModel):
+    """A review of a pull request."""
+
+    id: int = 0
+    """Its number."""
+    state: str = ""
+    """Its verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or PENDING."""
+    user: GhUser | None = None
+    """Who wrote it."""
+    body: str | None = None
+    """What they said."""
+    submitted_at: AwareDatetime | None = None
+    """When they submitted it."""
+
+
 class GhReviewComment(GhComment):
     """A comment on a line of a pull request's diff."""
 
@@ -230,6 +253,61 @@ class GhMerge(GhModel):
     """The merge commit (when it was)."""
     message: str = ""
     """What GitHub says (why not, when it was not)."""
+
+
+class GhIssue(GhModel):
+    """An issue, as GitHub sends it."""
+
+    number: int
+    """Its number, unique in its repository."""
+    title: str
+    """Its title."""
+    state: str
+    """Whether it is open or closed."""
+    html_url: str
+    """Its page on github.com."""
+    user: GhUser
+    """Who opened it."""
+    body: str | None = None
+    """What it says (None: nothing)."""
+    updated_at: AwareDatetime | None = None
+    """When it was last changed."""
+    pull_request: dict[str, object] | None = None
+    """Present when this issue is a pull request."""
+
+
+class GhBranch(GhModel):
+    """A branch, as GitHub sends it."""
+
+    name: str
+    """Its name."""
+    commit: GhBranch.Commit
+    """The commit at its head."""
+
+    class Commit(GhModel):
+        """The commit at the head of a branch."""
+
+        sha: str
+        """Its sha."""
+
+
+class GhTree(GhModel):
+    """A git tree (a branch's files), as GitHub sends it."""
+
+    class Entry(GhModel):
+        """One entry of a tree."""
+
+        path: str
+        """Its path in the repository."""
+        type: str = "blob"
+        """blob, tree or commit."""
+
+    sha: str = ""
+    """Its sha."""
+    tree: list[Entry] = Field(default_factory=list[Entry])
+    """Its entries."""
+    truncated: bool = False
+    """Whether GitHub left entries out."""
 
 
 GhRepo.model_rebuild()

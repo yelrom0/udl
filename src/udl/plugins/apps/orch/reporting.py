@@ -21,7 +21,9 @@ from uuid import UUID
 # Local Imports
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist
+from udl.people.grants import ResourceFilter
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import resources
 from udl.plugins.apps.orch.estimates import (
     DEFAULT,
     Rate,
@@ -37,6 +39,7 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
     POINTS,
+    STATE,
     DayProgress,
     DayTask,
     Estimate,
@@ -47,6 +50,8 @@ from udl.plugins.apps.orch.models import (
     RateInfo,
     RecentTask,
     SeriesPoint,
+    State,
+    TaskCounts,
     Totals,
     as_shape,
 )
@@ -94,6 +99,16 @@ type Spreads = Mapping[str | None, tuple[float, float]]
 """How far the actual hours fell from a rate, by model: its 25th and 75th percentile."""
 
 
+def _task_resource(task: Task) -> str:
+    """The resource a task hangs on (as orch's own filter names it)."""
+    return resources.task(task.project, task.feature, task.key)
+
+
+def _feature_resource(feature: Feature) -> str:
+    """The resource a feature hangs on."""
+    return resources.feature(feature.project, feature.key)
+
+
 class Reporting:
     """A project's progress, gathered from its records."""
 
@@ -107,10 +122,13 @@ class Reporting:
         *,
         since: datetime | None = None,
         all_days: bool = False,
+        read: ResourceFilter | None = None,
     ) -> Progress:
         """The project's burn-up, pace, forecast, features, models and recent tasks."""
         await ProjectRecords(self._records).require(project)
         tasks = await TaskRecords(self._records).tasks(project)
+        if read is not None:
+            tasks = [task for task in tasks if read.allows(_task_resource(task))]
         history, rests = await self._histories(task.id for task in tasks)
         agents = {agent.name: agent for agent in await AgentRecords(self._records).agents()}
         samples = self._samples(tasks, history, rests, agents)
@@ -155,8 +173,14 @@ class Reporting:
             start = since or self._now - timedelta(days=SPAN)
         points = series(cards, since=start, now=self._now)
         features = await FeatureRecords(self._records).features(project)
+        if read is not None:
+            features = [feature for feature in features if read.may_see(_feature_resource(feature))]
+        counts: dict[State, int] = dict.fromkeys(STATE, 0)
+        for task in tasks:
+            counts[task.state] += 1
         return Progress(
             project=project,
+            tasks=TaskCounts(total=len(tasks), by_state=counts),
             series=[
                 SeriesPoint(day=one.day, points=one.points, merged=one.merged) for one in points
             ],

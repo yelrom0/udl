@@ -126,7 +126,7 @@ describe("a feature's store (29.5)", () => {
 		await settle();
 		const before = fake.calls.filter((one) => one.name === "orch_get_feature").length;
 
-		fake.emit("orch.task.changed");
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 
 		expect(fake.calls.filter((one) => one.name === "orch_get_feature").length).toBe(before + 1);
@@ -140,7 +140,7 @@ describe("a feature's store (29.5)", () => {
 		loaded.stop();
 		const before = fake.calls.length;
 
-		fake.emit("orch.task.changed");
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 
 		expect(fake.calls.length).toBe(before);
@@ -162,6 +162,31 @@ describe("a feature's store's reads beside the feature (29.5)", () => {
 		expect(state.info?.feature.key).toBe("29");
 		expect(state.points.points).toBe(0);
 		expect(state.error).toBeNull();
+		loaded.stop();
+	});
+
+	it("reads again only for its own project, workspace and wildcards", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const loaded = featureStore(fake.ctx, "29");
+		await settle();
+		const count = (): number => fake.calls.filter((one) => one.name === "orch_get_feature").length;
+		const before = count();
+
+		fake.emitChange("orch_task", "feature:other/1");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29", "other");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29");
+		await settle();
+		expect(count()).toBe(before + 1);
+		fake.emitChange("orch_task", "feature:udl/29", "*");
+		await settle();
+		expect(count()).toBe(before + 2);
+		fake.emitChange("*", "workspace", "*");
+		await settle();
+		expect(count()).toBe(before + 3);
 		loaded.stop();
 	});
 });

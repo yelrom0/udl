@@ -3,7 +3,7 @@ import { createStore } from "zustand/vanilla";
 import { isRefusal, messageOf } from "../json";
 import { type ProgressReport, progressReportOf } from "../model";
 import type { Loaded } from "./inbox";
-import { coalesced, on } from "./once";
+import { coalesced, onChanges } from "./once";
 
 /** What the progress page holds: the project it shows and its report. */
 export interface ProgressState {
@@ -21,16 +21,19 @@ export interface ProgressState {
  * refreshed, and an agent's session starting, ending or failing or running out of quota — a
  * merge is what a burn-up counts, and a session's end is when its task's working time is known.
  */
-const WATCHED: readonly string[] = [
-	"orch.task.changed",
-	"orch.task.blocked",
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.limited",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_review",
+	"orch_gate_job",
+	"orch_state_change",
+	"orch_wait",
 ];
 
 /** The days a named range starts before today (`all` asks udl for the earliest day). */
@@ -99,10 +102,16 @@ export function progressStore(
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => project,
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -110,9 +119,7 @@ export function progressStore(
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

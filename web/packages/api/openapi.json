@@ -3375,6 +3375,34 @@
         "title": "BlockRequest",
         "type": "object"
       },
+      "BranchInfo": {
+        "additionalProperties": false,
+        "description": "A branch, as udl shows it.",
+        "properties": {
+          "name": {
+            "description": "Its name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository (owner/name).",
+            "title": "Repo",
+            "type": "string"
+          },
+          "sha": {
+            "description": "The commit at its head.",
+            "title": "Sha",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "name",
+          "sha"
+        ],
+        "title": "BranchInfo",
+        "type": "object"
+      },
       "BrowserInfo": {
         "additionalProperties": false,
         "properties": {
@@ -4339,6 +4367,65 @@
           "body"
         ],
         "title": "CommentInfo",
+        "type": "object"
+      },
+      "CommitInfo": {
+        "additionalProperties": false,
+        "description": "A commit, as udl shows it.",
+        "properties": {
+          "author": {
+            "default": "",
+            "description": "Who wrote it.",
+            "title": "Author",
+            "type": "string"
+          },
+          "committed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was committed.",
+            "title": "Committed At"
+          },
+          "html_url": {
+            "default": "",
+            "description": "Its page on GitHub.",
+            "title": "Html Url",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "description": "Its whole message.",
+            "title": "Message",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository (owner/name).",
+            "title": "Repo",
+            "type": "string"
+          },
+          "sha": {
+            "description": "Its sha.",
+            "title": "Sha",
+            "type": "string"
+          },
+          "title": {
+            "description": "The first line of its message.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "sha",
+          "title"
+        ],
+        "title": "CommitInfo",
         "type": "object"
       },
       "Condition": {
@@ -8465,6 +8552,109 @@
         "title": "GithubCommentRequest",
         "type": "object"
       },
+      "GithubGetBranchRequest": {
+        "additionalProperties": false,
+        "description": "Read one branch.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "branch": {
+            "description": "Its name.",
+            "title": "Branch",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository (owner/name), one of the account's.",
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "branch"
+        ],
+        "title": "GithubGetBranchRequest",
+        "type": "object"
+      },
+      "GithubGetCommitRequest": {
+        "additionalProperties": false,
+        "description": "Read one commit.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "repo": {
+            "description": "The repository (owner/name), one of the account's.",
+            "title": "Repo",
+            "type": "string"
+          },
+          "sha": {
+            "description": "Its sha.",
+            "title": "Sha",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "sha"
+        ],
+        "title": "GithubGetCommitRequest",
+        "type": "object"
+      },
+      "GithubGetIssueRequest": {
+        "additionalProperties": false,
+        "description": "Read one issue.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "number": {
+            "description": "Its number.",
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "description": "The repository (owner/name), one of the account's.",
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number"
+        ],
+        "title": "GithubGetIssueRequest",
+        "type": "object"
+      },
       "GithubGetPullRequest": {
         "additionalProperties": false,
         "description": "Read one pull request, with its checks and comments.",
@@ -8518,6 +8708,40 @@
           }
         },
         "title": "GithubInstallationsRequest",
+        "type": "object"
+      },
+      "GithubListPathsRequest": {
+        "additionalProperties": false,
+        "description": "List the files of a branch or commit.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "ref": {
+            "default": "",
+            "description": "The branch or commit (empty: the repository's default branch).",
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository (owner/name), one of the account's.",
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "title": "GithubListPathsRequest",
         "type": "object"
       },
       "GithubListPullsRequest": {
@@ -10642,6 +10866,83 @@
           "email"
         ],
         "title": "InviteUserRequest",
+        "type": "object"
+      },
+      "IssueInfo": {
+        "additionalProperties": false,
+        "description": "An issue (or a pull request as an issue), as udl shows it.",
+        "properties": {
+          "author": {
+            "default": "",
+            "description": "Who opened it.",
+            "title": "Author",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it says (None: nothing).",
+            "title": "Body"
+          },
+          "html_url": {
+            "default": "",
+            "description": "Its page on GitHub.",
+            "title": "Html Url",
+            "type": "string"
+          },
+          "is_pull": {
+            "default": false,
+            "description": "Whether it is a pull request.",
+            "title": "Is Pull",
+            "type": "boolean"
+          },
+          "number": {
+            "description": "Its number.",
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "description": "The repository (owner/name).",
+            "title": "Repo",
+            "type": "string"
+          },
+          "state": {
+            "description": "Whether it is open or closed.",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "description": "Its title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When GitHub last said it changed.",
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "state"
+        ],
+        "title": "IssueInfo",
         "type": "object"
       },
       "IssueTokenRequest": {
@@ -14600,6 +14901,10 @@
             },
             "title": "Series",
             "type": "array"
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/TaskCounts",
+            "description": "How many tasks it has, in all and in each state."
           }
         },
         "required": [
@@ -15138,6 +15443,14 @@
               "$ref": "#/components/schemas/ReviewCommentInfo"
             },
             "title": "Review Comments",
+            "type": "array"
+          },
+          "reviews": {
+            "description": "Its reviews.",
+            "items": {
+              "$ref": "#/components/schemas/ReviewInfo"
+            },
+            "title": "Reviews",
             "type": "array"
           },
           "state": {
@@ -16045,6 +16358,229 @@
         "title": "RecentTask",
         "type": "object"
       },
+      "Reference": {
+        "additionalProperties": false,
+        "description": "One reference found in a text: what it is, where it is and what is known of it (45.22).",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is assigned to, when known.",
+            "title": "Assignee"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "pending",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How its pull's checks are, when it has one.",
+            "title": "Checks"
+          },
+          "key": {
+            "description": "Its own key or name: a task's key, a branch's name, a commit's sha, a file's path.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What it points at.",
+            "enum": [
+              "task",
+              "feature",
+              "question",
+              "action",
+              "agent",
+              "pull",
+              "issue",
+              "commit",
+              "branch",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "project": {
+            "default": "",
+            "description": "The project it belongs to, when it is udl's own.",
+            "title": "Project",
+            "type": "string"
+          },
+          "ref": {
+            "description": "The text as it was found (a key, `#254`, a commit, a branch, a path).",
+            "title": "Ref",
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "changes",
+                  "pending",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How its pull's review is, when known.",
+            "title": "Review"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How big it is, when sized.",
+            "title": "Size"
+          },
+          "state": {
+            "default": "",
+            "description": "Where it is, when known (a task's state, a pull's state, an agent's status).",
+            "title": "State",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first 200 characters of its spec or text, as plain text.",
+            "title": "Summary"
+          },
+          "title": {
+            "default": "",
+            "description": "What it is called, when known.",
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed, when known.",
+            "title": "Updated At"
+          },
+          "url": {
+            "description": "Where it is: a `udl:` URL for udl's own, a GitHub URL for GitHub's.",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "kind",
+          "key",
+          "url"
+        ],
+        "title": "Reference",
+        "type": "object"
+      },
+      "References": {
+        "additionalProperties": false,
+        "description": "What the references in a text point at (45.22).",
+        "properties": {
+          "later": {
+            "description": "The references not looked up this time (the budget, the time or a failure): they may be\nasked again.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Later",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the text is in."
+          },
+          "refs": {
+            "description": "The references found, in the order they were asked for (missing ones are left out).",
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "title": "Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "References",
+        "type": "object"
+      },
+      "ReferencesRequest": {
+        "additionalProperties": false,
+        "description": "Asking what the references in a text point at.",
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the text is in."
+          },
+          "refs": {
+            "description": "The reference texts found in the text, in order.",
+            "items": {
+              "maxLength": 500,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Refs",
+            "type": "array"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo of the project the text is in (None: its only repo).",
+            "title": "Repo"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "ReferencesRequest",
+        "type": "object"
+      },
       "RegexStep": {
         "additionalProperties": false,
         "description": "The matches of a regex in each value: its first group, if it has groups, else the whole\nmatch.",
@@ -16392,6 +16928,42 @@
           "account"
         ],
         "title": "Repo",
+        "type": "object"
+      },
+      "RepoPaths": {
+        "additionalProperties": false,
+        "description": "A branch's files, as udl shows them.",
+        "properties": {
+          "paths": {
+            "description": "The files' paths.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "ref": {
+            "description": "The branch or commit the files are of.",
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository (owner/name).",
+            "title": "Repo",
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "description": "Whether GitHub left files out.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "ref"
+        ],
+        "title": "RepoPaths",
         "type": "object"
       },
       "ReportRequest": {
@@ -16850,6 +17422,57 @@
           "body"
         ],
         "title": "ReviewCommentInfo",
+        "type": "object"
+      },
+      "ReviewInfo": {
+        "additionalProperties": false,
+        "description": "A review of a pull request.",
+        "properties": {
+          "author": {
+            "default": "",
+            "description": "Who wrote it.",
+            "title": "Author",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What they said.",
+            "title": "Body"
+          },
+          "id": {
+            "default": 0,
+            "description": "Its number.",
+            "title": "Id",
+            "type": "integer"
+          },
+          "state": {
+            "default": "",
+            "description": "Its verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or PENDING.",
+            "title": "State",
+            "type": "string"
+          },
+          "submitted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When they submitted it.",
+            "title": "Submitted At"
+          }
+        },
+        "title": "ReviewInfo",
         "type": "object"
       },
       "ReviewItem": {
@@ -23109,6 +23732,33 @@
         "title": "Task",
         "type": "object"
       },
+      "TaskCounts": {
+        "additionalProperties": false,
+        "description": "How many tasks a project has, in all and in each state (45.24).",
+        "properties": {
+          "by_state": {
+            "additionalProperties": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "The count of each state, every state present, in the order the states follow each other.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/State"
+            },
+            "title": "By State",
+            "type": "object"
+          },
+          "total": {
+            "default": 0,
+            "description": "Every task the caller may read, cancelled ones too.",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "TaskCounts",
+        "type": "object"
+      },
       "TaskInfo": {
         "additionalProperties": false,
         "description": "A task, with what hangs on it.",
@@ -28018,7 +28668,7 @@
     },
     "/events/stream": {
       "get": {
-        "description": "Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.",
+        "description": "Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, `udl.changed` (a change notice: workspace, kind, resource) when a drawn record changes, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.",
         "operationId": "events_stream",
         "parameters": [
           {
@@ -34080,6 +34730,297 @@
         ]
       }
     },
+    "/integrations/github/get_branch": {
+      "post": {
+        "description": "Read one branch: the commit at its head.",
+        "operationId": "github_get_branch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubGetBranchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Read one branch: the commit at its head.",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/get_commit": {
+      "post": {
+        "description": "Read one commit: its message, its author and when it was committed.",
+        "operationId": "github_get_commit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubGetCommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Read one commit: its message, its author and when it was committed.",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/get_issue": {
+      "post": {
+        "description": "Read one issue (or a pull request as an issue).",
+        "operationId": "github_get_issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubGetIssueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Read one issue (or a pull request as an issue).",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/get_pull": {
       "post": {
         "description": "Read one pull request: where it is, whether it may be merged, its checks, and the\ncomments on its conversation and on its diff.",
@@ -34269,6 +35210,103 @@
           }
         ],
         "summary": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/list_paths": {
+      "post": {
+        "description": "List the files of a branch or commit (the repository's default branch when none is\nnamed).",
+        "operationId": "github_list_paths",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubListPathsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoPaths"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the files of a branch or commit (the repository's default branch when none is",
         "tags": [
           "github"
         ]
@@ -41465,6 +42503,103 @@
           }
         ],
         "summary": "Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/references": {
+      "post": {
+        "description": "What the references in a text point at (45.22): each one resolved against udl and\nGitHub, in the order asked; one that is missing is left out. Records are read once for\nthe whole call, GitHub's answers are cached for a few minutes and a call spends only a\nfew requests, and a caller who may read only part of a project sees only what hangs on\na task they may read.",
+        "operationId": "orch_references",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/References"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "What the references in a text point at (45.22): each one resolved against udl and",
         "tags": [
           "orch"
         ]

@@ -12,7 +12,7 @@ import {
 	taskInfoOf,
 } from "../model";
 import type { Loaded } from "./inbox";
-import { coalesced, on, orNone } from "./once";
+import { coalesced, onChanges, orNone } from "./once";
 
 /** What a task's page holds: the task, what it takes, whether its pull may merge, and its
  * session. */
@@ -31,20 +31,24 @@ export interface TaskState {
  * What changes a task's page: its state (a move), its pull's checks and the bot's review, a
  * note, a question asked or answered, and a session starting or ending (its link).
  */
-const WATCHED: readonly string[] = [
-	"orch.task.changed",
-	"orch.task.blocked",
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.question.asked",
-	"orch.question.answered",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.note.added",
-	"orch.mention.changed",
-	"orch.gate.started",
-	"orch.gate.ended",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+	"orch_message",
+	"orch_note",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_state_change",
+	"orch_wait",
+	"orch_review",
+	"orch_gate_job",
+	"orch_host_issue",
+	"orch_model_outage",
+	"orch_usage_alert",
 ];
 
 /** A task's page (29.5), read when the store is made and again when any of the above moves. */
@@ -62,6 +66,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 			},
 	);
 	let stopped = false;
+	let knownProject = "";
 	const reads = coalesced(
 		async () => {
 			const info = await ctx.call("orch_get_task", { key });
@@ -78,6 +83,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 				orNone(ctx.call("orch_list_tasks", { project, brief: true })),
 			]);
 			if (!stopped) {
+				knownProject = project;
 				store.setState({
 					info: taskInfoOf(info, unblocksOf(tasks, key)),
 					estimate: estimate === undefined ? null : estimateOf(estimate),
@@ -106,10 +112,16 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => knownProject,
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -117,9 +129,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

@@ -550,9 +550,9 @@ describe("the machines view (29.9)", () => {
 		const run = vi.fn(async () => answer);
 		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
 		await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-		fake.emit("orch.gate.started", {});
-		fake.emit("orch.gate.ended", {});
-		fake.emit("orch.host.healthy", {});
+		fake.emitChange("orch_gate_job");
+		fake.emitChange("orch_gate_job");
+		fake.emitChange("orch_host_issue");
 		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
 		expect(run).toHaveBeenCalledTimes(2);
 	});

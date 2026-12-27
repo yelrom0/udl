@@ -176,6 +176,10 @@ __all__ = [
     "QueueRequest",
     "RateInfo",
     "RecentTask",
+    "Reference",
+    "ReferenceKind",
+    "References",
+    "ReferencesRequest",
     "RemoveLinkRequest",
     "ReorderQueueRequest",
     "ReplyRequest",
@@ -203,6 +207,7 @@ __all__ = [
     "Suggestion",
     "Suggestions",
     "Task",
+    "TaskCounts",
     "TaskInfo",
     "TaskKind",
     "TaskQueue",
@@ -3098,6 +3103,15 @@ class DayProgress(_Model):
     """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
 
 
+class TaskCounts(_Model):
+    """How many tasks a project has, in all and in each state (45.24)."""
+
+    total: NonNegativeInt = 0
+    """Every task the caller may read, cancelled ones too."""
+    by_state: dict[State, NonNegativeInt] = Field(default_factory=dict[State, NonNegativeInt])
+    """The count of each state, every state present, in the order the states follow each other."""
+
+
 class Progress(_Model):
     """A project's progress (27.10): its burn-up, its pace, its forecast, its features, its
     models and the tasks merged lately."""
@@ -3114,6 +3128,8 @@ class Progress(_Model):
     """The points merged a day over the last seven."""
     forecast: ForecastInfo | None = None
     """When the open, sized work is done (None: nothing is left, or nobody works on it)."""
+    tasks: TaskCounts = Field(default_factory=TaskCounts)
+    """How many tasks it has, in all and in each state."""
     features: list[FeatureProgress] = Field(default_factory=list[FeatureProgress])
     """Each feature's points and its own forecast."""
     models: list[ModelRow] = Field(default_factory=list[ModelRow])
@@ -3497,6 +3513,84 @@ class ModelsInUse(_Model):
 
     models: list[ModelInUse] = Field(default_factory=list[ModelInUse])
     """The models, in a stable order."""
+
+
+ReferenceKind = Literal[
+    "task",
+    "feature",
+    "question",
+    "action",
+    "agent",
+    "pull",
+    "issue",
+    "commit",
+    "branch",
+    "file",
+]
+"""What a reference in a text points at (45.22)."""
+
+
+ReferenceText = Annotated[str, StringConstraints(max_length=500)]
+"""One reference text found in a text: short enough to be a key, address, sha, branch or path."""
+
+REFERENCES_MAX: Final = 200
+"""The most references one request may name."""
+
+
+class ReferencesRequest(_Model):
+    """Asking what the references in a text point at."""
+
+    project: Name
+    """The project the text is in."""
+    repo: str | None = None
+    """The repo of the project the text is in (None: its only repo)."""
+    refs: list[ReferenceText] = Field(
+        default_factory=list[ReferenceText], max_length=REFERENCES_MAX
+    )
+    """The reference texts found in the text, in order."""
+
+
+class Reference(_Model):
+    """One reference found in a text: what it is, where it is and what is known of it (45.22)."""
+
+    ref: str
+    """The text as it was found (a key, `#254`, a commit, a branch, a path)."""
+    kind: ReferenceKind
+    """What it points at."""
+    key: str
+    """Its own key or name: a task's key, a branch's name, a commit's sha, a file's path."""
+    title: str = ""
+    """What it is called, when known."""
+    state: str = ""
+    """Where it is, when known (a task's state, a pull's state, an agent's status)."""
+    url: str
+    """Where it is: a `udl:` URL for udl's own, a GitHub URL for GitHub's."""
+    project: str = ""
+    """The project it belongs to, when it is udl's own."""
+    summary: str | None = None
+    """The first 200 characters of its spec or text, as plain text."""
+    assignee: str | None = None
+    """Who it is assigned to, when known."""
+    size: Size | None = None
+    """How big it is, when sized."""
+    updated_at: AwareDatetime | None = None
+    """When it last changed, when known."""
+    checks: PullChecksWord | None = None
+    """How its pull's checks are, when it has one."""
+    review: PullReviewWord | None = None
+    """How its pull's review is, when known."""
+
+
+class References(_Model):
+    """What the references in a text point at (45.22)."""
+
+    project: Name
+    """The project the text is in."""
+    refs: list[Reference] = Field(default_factory=list[Reference])
+    """The references found, in the order they were asked for (missing ones are left out)."""
+    later: list[str] = Field(default_factory=list[str])
+    """The references not looked up this time (the budget, the time or a failure): they may be
+    asked again."""
 
 
 class MarkAnswersSeenRequest(_Model):

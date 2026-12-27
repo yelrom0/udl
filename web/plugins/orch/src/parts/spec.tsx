@@ -1,3 +1,4 @@
+import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import { messageOf } from "../json";
 import { Markdown } from "../markdown";
@@ -13,13 +14,17 @@ export interface SpecCardProps {
 	readonly id?: string | undefined;
 	/** The page it is a section of, which remembers what was folded (29.14). */
 	readonly page?: string | undefined;
+	/** Where the spec is drawn, for links in its text (45.22). */
+	readonly ctx?: UIContext | undefined;
+	readonly project?: string | undefined;
+	readonly repo?: string | undefined;
 }
 
 /**
  * A feature's or a task's spec (29.5): markdown, and — when it is the reader's to change — an
  * Edit that turns it into a box. A save that udl refuses says why and keeps what was typed.
  */
-export function SpecCard({ title, spec, onSave, id, page }: SpecCardProps) {
+export function SpecCard({ title, spec, onSave, id, page, ctx, project, repo }: SpecCardProps) {
 	const [editing, setEditing] = useState(false);
 	const [text, setText] = useState(spec);
 	const [busy, setBusy] = useState(false);
@@ -95,7 +100,13 @@ export function SpecCard({ title, spec, onSave, id, page }: SpecCardProps) {
 				<p className="text-sm opacity-70">No spec yet.</p>
 			) : (
 				// (Its ###s are anchored, so the page's contents can link to them: 29.14.)
-				<Markdown prefix={id === "spec" ? "spec" : undefined} text={spec} />
+				<Markdown
+					ctx={ctx}
+					prefix={id === "spec" ? "spec" : undefined}
+					project={project}
+					repo={repo}
+					text={spec}
+				/>
 			)}
 		</Section>
 	);
