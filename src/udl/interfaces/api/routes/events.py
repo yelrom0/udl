@@ -118,6 +118,7 @@ async def events_stream(
     runs: Annotated[bool, Query(description="Send the runs' changes too.")] = True,
 ) -> AsyncIterable[ServerSentEvent]:
     bus_found = service.bus.notices(types=types, runs=runs)
+    changes_found = service.db.changes.notices()
 
     async def events_and_runs() -> AsyncGenerator[ServerSentEvent]:
         async with aclosing(bus_found) as found:
@@ -127,7 +128,7 @@ async def events_stream(
     cache: dict[tuple[str, str], tuple[float, ResourceFilter]] = {}
 
     async def changes() -> AsyncGenerator[ServerSentEvent]:
-        async with aclosing(service.db.changes.notices()) as found:
+        async with aclosing(changes_found) as found:
             async for notice in found:
                 if notice.workspace == "*" and notice.kind == "*" and notice.resource == "*":
                     yield ServerSentEvent(event="lagged", data={"lagged": True})
@@ -233,21 +234,17 @@ async def _may_hear(
         hub = service.hub_db
         if hub is None:
             found = await readable(who, kind.permission, service=service)
-        elif who is None or who.is_owner or who.is_hub_admin:
-            return True
-        else:
+        return bool(who is None or who.is_owner or who.is_hub_admin)
+    target = service
+    if notice.workspace != current:
+        workspaces = getattr(request.app.state, "workspace_services", None)
+        if workspaces is None:
             return False
-    else:
-        target = service
-        if notice.workspace != current:
-            workspaces = getattr(request.app.state, "workspace_services", None)
-            if workspaces is None:
-                return False
-            cached = workspaces.cached(notice.workspace)
-            if cached is None:
-                return False
-            target = cached
-        found = await readable(who, kind.permission, service=target)
+        cached = workspaces.cached(notice.workspace)
+        if cached is None:
+            return False
+        target = cached
+    found = await readable(who, kind.permission, service=target)
     if cache is not None:
         cache[key] = (now + RIGHTS_CACHE_SECONDS, found)
     return found.allows(notice.resource)
@@ -274,10 +271,6 @@ async def _merged(*sources: AsyncGenerator[ServerSentEvent]) -> AsyncGenerator[S
                 await queue.put(None)
 
     tasks = [asyncio.create_task(pump(source)) for source in sources]
-    # (Let the sources start and register their subscriptions before the response's headers go
-    # out: a test reads the bus's listener count as soon as the stream opens.)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
     try:
         done = 0
         while done < len(tasks):

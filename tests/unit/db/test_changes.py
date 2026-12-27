@@ -403,3 +403,14 @@ async def test_pruning_more_than_two_thousand_old_records_sends_one_workspace_no
 
     assert pruned == 2001
     assert heard == [ChangeNotice(workspace="default", kind="orch_task", resource="workspace")]
+
+
+async def test_a_notice_is_heard_when_the_listener_is_registered_at_the_call() -> None:
+    feed = ChangeFeed(coalesce=0.01)
+    stream = feed.notices()
+    feed.publish(ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F"))
+    first = await asyncio.wait_for(anext(stream), 1)
+    feed.close()
+    await stream.aclose()
+
+    assert first == ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")

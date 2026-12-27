@@ -404,8 +404,9 @@ class ChangeFeed:
             listener.waiting[notice] = at
             listener.queue.put_nowait(notice)
 
-    async def notices(self) -> AsyncGenerator[ChangeNotice]:
-        """Every notice published after this listener started."""
+    def notices(self) -> AsyncGenerator[ChangeNotice]:
+        """Every notice published after this listener started: the listener is registered at
+        the call, so nothing published after it returns is missed before the first read."""
         started = asyncio.get_running_loop().time()
         listener = _Listener(
             asyncio.Queue(maxsize=LISTENER_LIMIT),
@@ -413,20 +414,24 @@ class ChangeFeed:
             started,
         )
         self._queues.add(listener)
-        try:
-            while True:
-                if listener.queue.empty() and listener.lagged:
-                    listener.lagged = False
-                    yield ChangeNotice(workspace="*", kind="*", resource="*")
-                    continue
-                item = await listener.queue.get()
-                if item is None:
-                    break
-                at = listener.waiting.pop(item, None)
-                if at is not None and at >= started:
-                    yield item
-        finally:
-            self._queues.discard(listener)
+
+        async def found() -> AsyncGenerator[ChangeNotice]:
+            try:
+                while True:
+                    if listener.queue.empty() and listener.lagged:
+                        listener.lagged = False
+                        yield ChangeNotice(workspace="*", kind="*", resource="*")
+                        continue
+                    item = await listener.queue.get()
+                    if item is None:
+                        break
+                    at = listener.waiting.pop(item, None)
+                    if at is not None and at >= started:
+                        yield item
+            finally:
+                self._queues.discard(listener)
+
+        return found()
 
     @property
     def is_closed(self) -> bool:
