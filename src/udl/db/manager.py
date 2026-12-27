@@ -635,11 +635,27 @@ class DBManager:
             )
         change = self.change_kind(kind.kind)
         old: list[Record] = []
+        more = False
         if change is not None and not change.workspace_only:
-            old = await self.list_records(kind, RecordQuery(until=before))
+            offset = 0
+            while len(old) < 2000:
+                page = await self.list_records(
+                    kind, RecordQuery(until=before, limit=500, offset=offset)
+                )
+                old.extend(page)
+                offset += len(page)
+                if len(page) < 500:
+                    break
+            if len(old) >= 2000:
+                extra = await self.list_records(
+                    kind, RecordQuery(until=before, limit=1, offset=2000)
+                )
+                more = bool(extra)
         deleted = await self._record_write(kind, lambda db: db.prune_records(kind, before))
         if deleted and change is not None:
             if change.workspace_only:
+                self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
+            elif more:
                 self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
             else:
                 for record in old:

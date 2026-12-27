@@ -8,7 +8,7 @@ The change feed: coalesced notices, closed listeners and what a written record m
 
 # System Imports
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 # Package Imports
@@ -374,3 +374,32 @@ async def test_twenty_pages_do_not_slow_two_hundred_saves() -> None:
 
     assert reads["n"] <= 40, reads
     assert with_pages < max(without * 5, 0.5), (without, with_pages)
+
+
+async def test_pruning_more_than_two_thousand_old_records_sends_one_workspace_notice() -> None:
+    manager = make_manager()
+    await manager.connect()
+    t0 = datetime(2026, 1, 2, tzinfo=UTC)
+    await manager.upsert_records(
+        [
+            Task(project="P", feature="F", key=f"T{index}", title="Task", created_at=t0)
+            for index in range(2001)
+        ]
+    )
+    await asyncio.sleep(0.25)
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    pruned = await manager.prune_records(Task, t0 + timedelta(seconds=1))
+    await asyncio.sleep(0.25)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert pruned == 2001
+    assert heard == [ChangeNotice(workspace="default", kind="orch_task", resource="workspace")]
