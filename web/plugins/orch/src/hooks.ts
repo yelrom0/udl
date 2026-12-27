@@ -660,7 +660,13 @@ export function useKeys(ctx: UIContext): readonly string[] {
 }
 
 /** The chat before it is read. */
-const NO_CHAT: ChatState = { chats: [], chat: null, loaded: false, error: null };
+const NO_CHAT: ChatState = {
+	chats: [],
+	chat: null,
+	loaded: false,
+	error: null,
+	readError: null,
+};
 
 /** What a chat's panel is given: the state, and every write a person makes. */
 export type ChatView = ChatState & {

@@ -172,6 +172,7 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 				</div>
 			)}
 			{chat.error !== null && <p className="px-3 py-2 text-sm text-error">{chat.error}</p>}
+			{chat.readError !== null && <p className="px-3 py-2 text-sm text-error">{chat.readError}</p>}
 			{said !== null && place === "box" && (
 				<output className="flex flex-wrap items-center gap-1 px-3 py-2 text-sm opacity-70">
 					<span>This chat is open in the comment box.</span>

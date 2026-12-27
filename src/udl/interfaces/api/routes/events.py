@@ -119,29 +119,30 @@ async def events_stream(
 ) -> AsyncIterable[ServerSentEvent]:
     bus_found = service.bus.notices(types=types, runs=runs)
     changes_found = service.db.changes.notices()
+    async with aclosing(bus_found), aclosing(changes_found):
 
-    async def events_and_runs() -> AsyncGenerator[ServerSentEvent]:
-        async with aclosing(bus_found) as found:
-            async for notice in found:
-                yield _sent(notice)
+        async def events_and_runs() -> AsyncGenerator[ServerSentEvent]:
+            async with aclosing(bus_found) as found:
+                async for notice in found:
+                    yield _sent(notice)
 
-    cache: dict[tuple[str, str], tuple[float, ResourceFilter]] = {}
+        cache: dict[tuple[str, str], tuple[float, ResourceFilter]] = {}
 
-    async def changes() -> AsyncGenerator[ServerSentEvent]:
-        async with aclosing(changes_found) as found:
-            async for notice in found:
-                if notice.workspace == "*" and notice.kind == "*" and notice.resource == "*":
-                    yield ServerSentEvent(event="lagged", data={"lagged": True})
-                    continue
-                if await _may_hear(request, service, notice, cache):
-                    yield ServerSentEvent(event="udl.changed", data=notice)
+        async def changes() -> AsyncGenerator[ServerSentEvent]:
+            async with aclosing(changes_found) as found:
+                async for notice in found:
+                    if notice.workspace == "*" and notice.kind == "*" and notice.resource == "*":
+                        yield ServerSentEvent(event="lagged", data={"lagged": True})
+                        continue
+                    if await _may_hear(request, service, notice, cache):
+                        yield ServerSentEvent(event="udl.changed", data=notice)
 
-    async def notices() -> AsyncGenerator[ServerSentEvent]:
-        async for sent in _merged(events_and_runs(), changes()):
+        async def notices() -> AsyncGenerator[ServerSentEvent]:
+            async for sent in _merged(events_and_runs(), changes()):
+                yield sent
+
+        async for sent in guarded_stream(request, service, "events.read", notices()):
             yield sent
-
-    async for sent in guarded_stream(request, service, "events.read", notices()):
-        yield sent
 
 
 @router.get(

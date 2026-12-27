@@ -25,7 +25,10 @@ export interface ChatState {
 	readonly chat: Chat | null;
 	/** Whether the list has been read (a page drawn before it has shows nothing, not "no chats"). */
 	readonly loaded: boolean;
+	/** What an action (sending, starting, ending) said failed. */
 	readonly error: string | null;
+	/** What reading the chats or the chat on show failed with. */
+	readonly readError: string | null;
 }
 
 /** What starts a chat: the person's harness, their folder, their model, and where. */
@@ -121,6 +124,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 		chat: null,
 		loaded: false,
 		error: null,
+		readError: null,
 	}));
 	let stopped = false;
 	/** The chat the panel is showing (what the stream's events are about). */
@@ -152,7 +156,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 				}
 			}
 			if (showing === null) {
-				store.setState({ chats, loaded: true, error: null });
+				store.setState({ chats, loaded: true, readError: null });
 				return;
 			}
 			// (The chat this read is for: a person may ask for a new one while it is in flight,
@@ -170,7 +174,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 					showing = null;
 				}
 				if (!stopped) {
-					store.setState({ chats, loaded: true, error: messageOf(error) });
+					store.setState({ chats, loaded: true, readError: messageOf(error) });
 				}
 				return;
 			}
@@ -179,14 +183,14 @@ export function chatStore(ctx: UIContext): ChatStore {
 				// the person is looking at.)
 				store.setState(
 					showing === wanted
-						? { chats, chat, loaded: true, error: null }
-						: { chats, loaded: true, error: null },
+						? { chats, chat, loaded: true, readError: null }
+						: { chats, loaded: true, readError: null },
 				);
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(error) });
+				store.setState({ loaded: true, readError: messageOf(error) });
 			}
 		},
 	);
@@ -200,6 +204,9 @@ export function chatStore(ctx: UIContext): ChatStore {
 				store.setState({ error: messageOf(error) });
 			}
 			return;
+		}
+		if (!stopped) {
+			store.setState({ error: null });
 		}
 		await reads.ask();
 	};

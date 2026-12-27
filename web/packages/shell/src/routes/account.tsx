@@ -101,6 +101,7 @@ function AccountPage() {
 	const [grantsProblem, setGrantsProblem] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [problem, setProblem] = useState<string | null>(null);
+	const [readProblem, setReadProblem] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 
 	const loadGrants = useCallback(async () => {
@@ -124,7 +125,7 @@ function AccountPage() {
 		const loadAccount = getAccount()
 			.then((fresh) => {
 				setAccount(fresh);
-				setProblem(null);
+				setReadProblem(null);
 			})
 			.catch((error: unknown) => {
 				if (
@@ -137,7 +138,7 @@ function AccountPage() {
 					session.setState({ state: "signed-out" });
 					return;
 				}
-				setProblem(said(error));
+				setReadProblem(said(error));
 			});
 		await Promise.all([loadAccount, loadGrants()]);
 	}, [loadGrants]);
@@ -186,7 +187,7 @@ function AccountPage() {
 			<div className="mx-auto w-full max-w-3xl p-4">
 				<h1 className="mb-3 text-2xl font-bold">Account</h1>
 				<div role="alert" className="alert alert-error">
-					<span>{problem ?? "Your account could not be read."}</span>
+					<span>{readProblem ?? "Your account could not be read."}</span>
 				</div>
 				<button
 					type="button"
@@ -205,6 +206,11 @@ function AccountPage() {
 	return (
 		<div className="mx-auto w-full max-w-3xl min-w-0 space-y-4 p-4">
 			<h1 className="text-2xl font-bold">Account</h1>
+			{readProblem === null ? null : (
+				<p role="alert" className="alert alert-error text-sm">
+					{readProblem}
+				</p>
+			)}
 			{problem === null ? null : (
 				<p role="alert" className="alert alert-error text-sm">
 					{problem}

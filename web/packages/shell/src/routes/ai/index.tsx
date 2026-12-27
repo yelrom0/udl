@@ -107,7 +107,6 @@ function AIPage() {
 		if (firstLoad.current) {
 			setLoading(true);
 		}
-		setError(null);
 		void (async () => {
 			try {
 				const answer: unknown = await api.call("list_ai_models");
@@ -116,6 +115,7 @@ function AIPage() {
 				}
 				setModels(listedModels(answer));
 				setProblems(listedProblems(answer));
+				setError(null);
 			} catch (failure) {
 				if (live) {
 					setError(failure instanceof Error ? failure.message : String(failure));
