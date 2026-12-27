@@ -46,6 +46,7 @@ class ErrorCode(StrEnum):
     OWNER_MAY_NOT = "owner_may_not"
     UNAUTHORIZED = "unauthorized"
     SECRET_STORE_ERROR = "secret_store_error"  # noqa: S105 - (a code, not a secret)
+    MISSING_SECRET = "missing_secret"  # noqa: S105 - (a code, not a secret)
     TEMPLATE_FAILED = "template_failed"
     GATE_CAPPED = "gate_capped"
     REAUTH_REQUIRED = "reauth_required"
@@ -324,6 +325,8 @@ class SecretStoreError(UDLError):
 
 class MissingSecretError(SecretStoreError):
     """The secret store has no secret with that reference."""
+
+    code = ErrorCode.MISSING_SECRET
 
 
 class TemplateFailed(ConfigError):
