@@ -23,6 +23,7 @@ from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist
 from udl.people.grants import ResourceFilter
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import resources
 from udl.plugins.apps.orch.estimates import (
     DEFAULT,
     Rate,
@@ -100,12 +101,12 @@ type Spreads = Mapping[str | None, tuple[float, float]]
 
 def _task_resource(task: Task) -> str:
     """The resource a task hangs on (as orch's own filter names it)."""
-    return f"feature:{task.project}/{task.feature}/{task.key}"
+    return resources.task(task.project, task.feature, task.key)
 
 
 def _feature_resource(feature: Feature) -> str:
     """The resource a feature hangs on."""
-    return f"feature:{feature.project}/{feature.key}"
+    return resources.feature(feature.project, feature.key)
 
 
 class Reporting:

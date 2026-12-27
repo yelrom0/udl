@@ -14,6 +14,7 @@ from uuid import UUID
 # Local Imports
 from udl.db.changes import ChangeKind
 from udl.db.records import Record
+from udl.plugins.apps.orch import resources
 
 if TYPE_CHECKING:
     from udl.db.manager import DBManager
@@ -24,9 +25,9 @@ __all__ = ["change_kinds"]
 def _project(record: Record) -> str:
     name = getattr(record, "name", None)
     if isinstance(name, str) and name:
-        return f"project:{name}"
+        return resources.project(name)
     project = getattr(record, "project", "")
-    return f"project:{project}"
+    return resources.project(project)
 
 
 async def _project_of(_db: DBManager, record: Record) -> str:
@@ -34,7 +35,7 @@ async def _project_of(_db: DBManager, record: Record) -> str:
 
 
 async def _feature(record: Record) -> str:
-    return f"feature:{getattr(record, 'project', '')}/{getattr(record, 'key', '')}"
+    return resources.feature(getattr(record, "project", ""), getattr(record, "key", ""))
 
 
 async def _feature_of(_db: DBManager, record: Record) -> str:
@@ -45,16 +46,16 @@ async def _task_feature(_db: DBManager, record: Record) -> str:
     project = str(getattr(record, "project", ""))
     feature = str(getattr(record, "feature", ""))
     if feature:
-        return f"feature:{project}/{feature}"
-    return f"project:{project}"
+        return resources.feature(project, feature)
+    return resources.project(project)
 
 
 async def _agent(_db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'name', '')}"
+    return resources.agent(getattr(record, "name", ""))
 
 
 async def _project_named(_db: DBManager, record: Record) -> str:
-    return f"project:{getattr(record, 'project', '')}"
+    return resources.project(getattr(record, "project", ""))
 
 
 async def _task_lookup(db: DBManager, project: str, key: str) -> str:
@@ -67,8 +68,8 @@ async def _task_lookup(db: DBManager, project: str, key: str) -> str:
             Task, RecordQuery(where={"project": project, "key": key}, limit=1)
         )
         if found and found[0].feature:
-            return f"feature:{project}/{found[0].feature}"
-    return f"project:{project}"
+            return resources.feature(project, found[0].feature)
+    return resources.project(project)
 
 
 async def _task_by_id(db: DBManager, task_id: object) -> str | None:
@@ -86,10 +87,10 @@ async def _link(db: DBManager, record: Record) -> str:
     owner_kind = str(getattr(record, "owner_kind", ""))
     owner = str(getattr(record, "owner", ""))
     if owner_kind == "feature" and owner:
-        return f"feature:{project}/{owner}"
+        return resources.feature(project, owner)
     if owner_kind == "task" and owner:
         return await _task_lookup(db, project, owner)
-    return f"project:{project}"
+    return resources.project(project)
 
 
 async def _action(db: DBManager, record: Record) -> str:
@@ -97,7 +98,7 @@ async def _action(db: DBManager, record: Record) -> str:
     task = getattr(record, "task", None)
     if isinstance(task, str) and task:
         return await _task_lookup(db, project, task)
-    return f"project:{project}"
+    return resources.project(project)
 
 
 async def _question(db: DBManager, record: Record) -> str:
@@ -105,7 +106,7 @@ async def _question(db: DBManager, record: Record) -> str:
     task = getattr(record, "task", None)
     if isinstance(task, str) and task:
         return await _task_lookup(db, project, task)
-    return f"project:{project}"
+    return resources.project(project)
 
 
 async def _message(db: DBManager, record: Record) -> str | None:
@@ -156,7 +157,7 @@ async def _review(db: DBManager, record: Record) -> str:
     task = getattr(record, "task", None)
     if isinstance(task, str) and task:
         return await _task_lookup(db, project, task)
-    return f"project:{project}"
+    return resources.project(project)
 
 
 async def _gate_job(db: DBManager, record: Record) -> str:
@@ -169,23 +170,23 @@ async def _session(db: DBManager, record: Record) -> str:
     if project and isinstance(task, str) and task:
         return await _task_lookup(db, project, task)
     if project:
-        return f"project:{project}"
-    return f"agent:{getattr(record, 'agent', '')}"
+        return resources.project(project)
+    return resources.agent(getattr(record, "agent", ""))
 
 
 async def _host_issue(db: DBManager, record: Record) -> str:
     project = str(getattr(record, "project", ""))
     if project:
-        return f"project:{project}"
-    return f"host:{getattr(record, 'host', '')}"
+        return resources.project(project)
+    return resources.host(getattr(record, "host", ""))
 
 
 async def _model_outage(_db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'agent', '')}"
+    return resources.agent(getattr(record, "agent", ""))
 
 
 async def _usage_alert(_db: DBManager, record: Record) -> str:
-    return f"agent:{getattr(record, 'agent', '')}"
+    return resources.agent(getattr(record, "agent", ""))
 
 
 def change_kinds() -> tuple[ChangeKind, ...]:

@@ -94,6 +94,7 @@ from udl.plugins.apps.orch import model_activity as models_seen
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch import resources as res
 from udl.plugins.apps.orch import suggest as suggested
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import (
@@ -841,7 +842,7 @@ async def _visibility_for(
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
     read_filter = ResourceFilter(statements, "orch.read")
-    visible = frozenset(one.name for one in projects if read_filter.may_see(f"project:{one.name}"))
+    visible = frozenset(one.name for one in projects if read_filter.may_see(res.project(one.name)))
     return _Visibility(False, statements, visible, read_filter)
 
 
@@ -888,7 +889,7 @@ def _visibility_from(read: ResourceFilter, projects: Sequence[stored.Project]) -
     )
     if full:
         return _Visibility(True, statements, frozenset())
-    visible = frozenset(one.name for one in projects if read.may_see(f"project:{one.name}"))
+    visible = frozenset(one.name for one in projects if read.may_see(res.project(one.name)))
     return _Visibility(False, statements, visible, read)
 
 
@@ -951,7 +952,7 @@ class _OwnRule:
         return (
             evaluate(self.visibility.statements, permission, WORKSPACE).allowed
             or evaluate(
-                self.visibility.statements, permission, f"project:{escape_glob(project)}"
+                self.visibility.statements, permission, res.project(escape_glob(project))
             ).allowed
         )
 
@@ -1031,14 +1032,14 @@ def _redact_agent_list(
             if read_filter is not None and read_filter.permission == "sessions.read"
             else ResourceFilter(statements, "sessions.read")
         )
-        if session is not None and not (project and sessions_filter.may_see(f"project:{project}")):
+        if session is not None and not (project and sessions_filter.may_see(res.project(project))):
             session = None
         projects = (
             [
                 name
                 for name in one.agent.projects
                 if (read_filter or ResourceFilter(statements, "orch.read")).may_see(
-                    f"project:{name}"
+                    res.project(name)
                 )
             ]
             if one.agent.projects
@@ -1062,7 +1063,7 @@ def _redact_agent_list(
                         for entry in one.queue
                         if entry.project
                         and (read_filter or ResourceFilter(statements, "orch.read")).may_see(
-                            f"project:{entry.project}"
+                            res.project(entry.project)
                         )
                     ],
                     "open": [
@@ -1072,7 +1073,7 @@ def _redact_agent_list(
                         and evaluate(
                             statements,
                             "orch.read",
-                            f"project:{escape_glob(task.project)}",
+                            res.project(escape_glob(task.project)),
                         ).allowed
                     ],
                     "reports": [name for name in one.reports if name in names],
@@ -1104,7 +1105,7 @@ async def _project_resource(service: PermissionService, request: BaseModel) -> s
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
     name = await _resolve_project(service, getattr(request, "project", None))
-    return f"project:{name}" if name else WORKSPACE
+    return res.project(name) if name else WORKSPACE
 
 
 async def _project_resource_exists(service: PermissionService, request: BaseModel) -> bool:
@@ -1116,7 +1117,7 @@ async def _project_resource_exists(service: PermissionService, request: BaseMode
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A project named by the request (`get_project`, `delete_project`)."""
     name = getattr(request, "name", None)
-    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+    return res.project(name) if isinstance(name, str) and name else WORKSPACE
 
 
 async def _named_project_exists(service: PermissionService, request: BaseModel) -> bool:
@@ -1139,7 +1140,7 @@ async def _set_project_resource(service: PermissionService, request: BaseModel) 
     found = await AppRecords(service.db).list(
         stored.Project, RecordQuery(where={"name": name}, limit=1)
     )
-    return f"project:{name}" if found else WORKSPACE
+    return res.project(name) if found else WORKSPACE
 
 
 async def _task_lookup(service: PermissionService, project: str, key: str) -> stored.Task | None:
@@ -1150,11 +1151,11 @@ async def _task_lookup(service: PermissionService, project: str, key: str) -> st
 
 
 def _task_resource_of(task: stored.Task) -> str:
-    return f"feature:{task.project}/{task.feature}/{task.key}"
+    return res.task(task.project, task.feature, task.key)
 
 
 def _feature_resource_of(project: str, key: str) -> str:
-    return f"feature:{project}/{key}"
+    return res.feature(project, key)
 
 
 def _task_resource_or_project(
@@ -1162,7 +1163,7 @@ def _task_resource_or_project(
 ) -> str:
     if key and (project, key) in resources:
         return resources[(project, key)]
-    return f"project:{project}"
+    return res.project(project)
 
 
 def _readable_task(
@@ -1182,7 +1183,7 @@ def _link_resource(link: stored.Link, resources: dict[tuple[str, str], str]) -> 
         return _task_resource_or_project(link.project, link.owner, resources)
     if link.owner_kind == OwnerKind.FEATURE:
         return _feature_resource_of(link.project, link.owner)
-    return f"project:{link.project}"
+    return res.project(link.project)
 
 
 async def _task_resource_for(service: PermissionService, project: object, key: object) -> str:
@@ -1195,7 +1196,7 @@ async def _task_resource_for(service: PermissionService, project: object, key: o
         task = await _task_lookup(service, name, key)
         if task is not None:
             return _task_resource_of(task)
-    return MissingResource(f"project:{name}")
+    return MissingResource(res.project(name))
 
 
 async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1217,8 +1218,8 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     if not name:
         return WORKSPACE
     if isinstance(key, str) and key:
-        return f"feature:{name}/{key}"
-    return f"project:{name}"
+        return res.feature(name, key)
+    return res.project(name)
 
 
 async def _feature_exists_for(service: PermissionService, project: object, key: object) -> bool:
@@ -1261,13 +1262,13 @@ async def _set_task_resource(service: PermissionService, request: BaseModel) -> 
     if isinstance(feature, str) and feature:
         if existing is not None:
             if existing.feature != feature:
-                resources.append(f"feature:{name}/{feature}")
+                resources.append(res.feature(name, feature))
         elif isinstance(key, str) and key:
-            resources.append(f"feature:{name}/{feature}/{key}")
+            resources.append(res.task(name, feature, key))
         else:
-            resources.append(f"feature:{name}/{feature}")
+            resources.append(res.feature(name, feature))
     if not resources:
-        resources.append(f"project:{name}")
+        resources.append(res.project(name))
     return Touches(on=tuple(resources))
 
 
@@ -1281,10 +1282,10 @@ async def _question_resource_for(service: PermissionService, project: object, ke
             stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
         if not found:
-            return MissingResource(f"project:{name}")
+            return MissingResource(res.project(name))
         if found[0].task:
             return await _task_resource_for(service, name, found[0].task)
-    return f"project:{name}"
+    return res.project(name)
 
 
 async def _question_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1310,12 +1311,12 @@ async def _action_resource_for(service: PermissionService, project: object, key:
             stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
         if not found:
-            return MissingResource(f"project:{name}")
+            return MissingResource(res.project(name))
         action = found[0]
         task = action.task or action.after
         if task:
             return await _task_resource_for(service, name, task)
-    return f"project:{name}"
+    return res.project(name)
 
 
 async def _action_by_key_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1341,16 +1342,16 @@ async def _owner_resource(service: PermissionService, request: BaseModel) -> str
     if not project:
         return WORKSPACE
     if not isinstance(owner, str) or not owner:
-        return f"project:{project}"
+        return res.project(project)
     if value == OwnerKind.FEATURE.value:
-        return f"feature:{project}/{owner}"
+        return res.feature(project, owner)
     if value == OwnerKind.TASK.value:
         return await _task_resource_for(service, project, owner)
     if value == OwnerKind.QUESTION.value:
         return await _question_resource_for(service, project, owner)
     if value == OwnerKind.ACTION.value:
         return await _action_resource_for(service, project, owner)
-    return f"project:{project}"
+    return res.project(project)
 
 
 async def _promote_resource(service: PermissionService, request: BaseModel) -> Touches:
@@ -1383,14 +1384,14 @@ async def _reorder_queue_resource(service: PermissionService, request: BaseModel
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=tuple(resources), beside=tuple(beside))
 
 
 def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
     name = getattr(request, field, None)
     if isinstance(name, str) and name and not name.startswith("user:"):
-        return f"agent:{name}"
+        return res.agent(name)
     return WORKSPACE
 
 
@@ -1427,7 +1428,7 @@ async def _agent_field_exists(service: PermissionService, request: BaseModel) ->
 async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        return f"host:{host}"
+        return res.host(host)
     return WORKSPACE
 
 
@@ -1435,13 +1436,13 @@ async def _gates_resource(service: PermissionService, request: BaseModel) -> Tou
     resources: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        resources.append(f"host:{host}")
+        resources.append(res.host(host))
     task = getattr(request, "task", None)
     project = getattr(request, "project", None)
     if isinstance(task, str) and task:
         resources.append(await _task_resource_for(service, project, task))
     elif isinstance(project, str) and project:
-        resources.append(f"project:{project}")
+        resources.append(res.project(project))
     if not resources:
         return ANYWHERE
     return Touches(on=tuple(resources))
@@ -1456,7 +1457,7 @@ async def _project_and_agent_resource(service: PermissionService, request: BaseM
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1474,7 +1475,7 @@ async def _task_and_agent_resource(service: PermissionService, request: BaseMode
     beside: list[str] = []
     agent = getattr(request, "agent", None)
     if isinstance(agent, str) and agent and not agent.startswith("user:"):
-        beside.append(f"agent:{agent}")
+        beside.append(res.agent(agent))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1483,7 +1484,7 @@ def _set_agent_resource(request: BaseModel) -> Touches:
     beside: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        beside.append(f"host:{host}")
+        beside.append(res.host(host))
     return Touches(on=on, beside=tuple(beside))
 
 
@@ -1496,7 +1497,7 @@ async def _login_host_resource(service: PermissionService, request: BaseModel) -
         if isinstance(app, Orch):
             host = app.harnesses.attempt_host(id_)
             if host:
-                return f"host:{host}"
+                return res.host(host)
     return WORKSPACE
 
 
@@ -1507,8 +1508,8 @@ async def _session_resource(service: PermissionService, request: BaseModel) -> T
     if isinstance(session_id, UUID):
         session = await AppRecords(service.db).get(stored.AgentSession, session_id)
         if session is not None:
-            on = (f"project:{session.project}",) if session.project else (WORKSPACE,)
-            beside = (f"agent:{session.agent}",) if session.agent else ()
+            on = (res.project(session.project),) if session.project else (WORKSPACE,)
+            beside = (res.agent(session.agent),) if session.agent else ()
             return Touches(on=on, beside=beside)
     return Touches(on=(WORKSPACE,))
 
@@ -1542,7 +1543,7 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
     if isinstance(job_id, UUID):
         job = await AppRecords(service.db).get(stored.GateJob, job_id)
         if job is not None and job.project:
-            return f"project:{job.project}"
+            return res.project(job.project)
     return WORKSPACE
 
 
@@ -1553,7 +1554,7 @@ async def _report_resource(service: PermissionService, request: BaseModel) -> st
     if isinstance(report_id, UUID):
         found = await AppRecords(service.db).get(stored.AgentReport, report_id)
         if found is not None and found.project:
-            return f"project:{found.project}"
+            return res.project(found.project)
     return ANYWHERE
 
 
@@ -1563,7 +1564,7 @@ async def _found_test_resource(service: PermissionService, request: BaseModel) -
     if isinstance(test_id, UUID):
         found = await AppRecords(service.db).get(stored.FoundTest, test_id)
         if found is not None and found.project:
-            return f"project:{found.project}"
+            return res.project(found.project)
     return WORKSPACE
 
 
@@ -1573,7 +1574,7 @@ async def _mention_run_resource(service: PermissionService, request: BaseModel) 
     if isinstance(run_id, UUID):
         run = await AppRecords(service.db).get(stored.MentionRun, run_id)
         if run is not None and run.project:
-            return f"project:{run.project}"
+            return res.project(run.project)
     return WORKSPACE
 
 
@@ -1581,7 +1582,7 @@ async def _filtered_project_resource(service: PermissionService, request: BaseMo
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
     if isinstance(project, str) and project:
-        return f"project:{project}"
+        return res.project(project)
     return ANYWHERE
 
 
@@ -1941,7 +1942,7 @@ class Orch(AppPlugin[OrchSettings]):
                             resources=statement.resources,
                         )
                     )
-            resource = f"project:{project.name}"
+            resource = res.project(project.name)
             for kind, permission in decisions.items():
                 if member.role in project.decisions.get(kind, []):
                     statements.append(
@@ -2870,7 +2871,7 @@ class Orch(AppPlugin[OrchSettings]):
                     f"There is no project called {request.project!r}",
                     hint="List the projects you may read.",
                 )
-            if not read.may_see(f"project:{request.project}"):
+            if not read.may_see(res.project(request.project)):
                 raise DoesNotExist(
                     f"There is no project called {request.project!r}",
                     hint="List the projects you may read.",
@@ -3203,7 +3204,7 @@ class Orch(AppPlugin[OrchSettings]):
             if visibility.full:
                 return True
             if visibility.read_filter is not None:
-                return visibility.read_filter.allows(f"project:{project}")
+                return visibility.read_filter.allows(res.project(project))
             return visibility.reads(project)
 
         async def task_resource_ok(project: str, key: str) -> bool:
@@ -3695,7 +3696,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None:
             return None
         if who.kind is principals.PrincipalKind.AGENT:
-            return f"agent:{who.name}"
+            return res.agent(who.name)
         if who.kind is principals.PrincipalKind.CHAT:
             return f"chat:{who.chat if who.chat is not None else who.name}"
         if who.kind is principals.PrincipalKind.SYSTEM or (
@@ -3874,7 +3875,7 @@ class Orch(AppPlugin[OrchSettings]):
         parents: Mapping[str, str | None] | None = None,
     ) -> bool:
         if agent_maker is not None:
-            if example.name == agent_maker or example.made_by == f"agent:{agent_maker}":
+            if example.name == agent_maker or example.made_by == res.agent(agent_maker):
                 return True
             if parents is not None:
                 return _has_above(parents, agent_maker, example.name)
@@ -4416,7 +4417,7 @@ class Orch(AppPlugin[OrchSettings]):
         write = await readable_for(service, "orch.write")
         if explicit:
             if projects:
-                if any(not write.allows(f"project:{project}") for project in projects):
+                if any(not write.allows(res.project(project)) for project in projects):
                     raise NotAllowed(
                         "You cannot give an agent a project you may not write in",
                         hint="Choose projects you may write in.",
@@ -4429,7 +4430,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             return []
         if projects:
-            narrowed = [project for project in projects if write.allows(f"project:{project}")]
+            narrowed = [project for project in projects if write.allows(res.project(project))]
             if not narrowed:
                 raise NotAllowed(
                     "You cannot give an agent a project you may not write in",
@@ -4439,7 +4440,7 @@ class Orch(AppPlugin[OrchSettings]):
         if write.allows(WORKSPACE):
             return []
         existing = await stored.ProjectRecords(self.records).projects()
-        allowed = [one.name for one in existing if write.allows(f"project:{one.name}")]
+        allowed = [one.name for one in existing if write.allows(res.project(one.name))]
         if not allowed:
             raise NotAllowed(
                 "You cannot give an agent every project",
@@ -4477,7 +4478,7 @@ class Orch(AppPlugin[OrchSettings]):
     async def _remove_agent_from_groups(self, name: str) -> None:
         """Take a deleted agent out of its workspace's groups (57.1), as part of its deletion."""
         if self.service is not None:
-            await self.service.groups().remove_member_everywhere(f"agent:{name}")
+            await self.service.groups().remove_member_everywhere(res.agent(name))
 
     async def pause_agent(self, request: PauseAgentRequest) -> Agent:
         """Pause an agent: nothing is dispatched to it until it is resumed, and its running
@@ -4660,7 +4661,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who.is_agent:
             if who.name == agent.name:
                 return False
-            if agent.made_by == f"agent:{who.name}":
+            if agent.made_by == res.agent(who.name):
                 maker = by_name.get(who.name)
                 if maker is not None and agent.owner == maker.owner:
                     return True
@@ -4689,7 +4690,7 @@ class Orch(AppPlugin[OrchSettings]):
             if who.name == agent.name:
                 return
             agents = stored.AgentRecords(self.records)
-            if agent.made_by == f"agent:{who.name}":
+            if agent.made_by == res.agent(who.name):
                 maker = await agents.agent(who.name)
                 if maker is not None and agent.owner == maker.owner:
                     return
@@ -5051,7 +5052,7 @@ class Orch(AppPlugin[OrchSettings]):
         """The project a list is of, or DoesNotExist when the caller may not read it."""
         if project is None:
             return await self._project(None)
-        if not read.may_see(f"project:{project}"):
+        if not read.may_see(res.project(project)):
             raise DoesNotExist(
                 f"There is no project called {project!r}",
                 hint="List the projects you may read.",
@@ -5072,7 +5073,7 @@ class Orch(AppPlugin[OrchSettings]):
         found = [
             one
             for one in await stored.ProjectRecords(self.records).projects()
-            if read.may_see(f"project:{one.name}")
+            if read.may_see(res.project(one.name))
         ]
         return Projects(projects=[as_shape(Project, one) for one in found])
 
@@ -5324,7 +5325,7 @@ class Orch(AppPlugin[OrchSettings]):
         if service is None:
             return self._caller_is_admin_or_owner()
         found = await readable_for(service, "orch.admin")
-        return found.allows(f"project:{project}")
+        return found.allows(res.project(project))
 
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
@@ -5537,7 +5538,7 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
         read = await self._read_filter()
-        if not read.may_see(f"project:{request.project}"):
+        if not read.may_see(res.project(request.project)):
             raise DoesNotExist(
                 f"There is no project called {request.project!r}",
                 hint="List the projects you may read.",
@@ -5774,7 +5775,7 @@ class Orch(AppPlugin[OrchSettings]):
                 raise NotAllowed("The orch app is not running on a service")
             needed = "decide.done" if request.to == DONE else "decide.merge"
             await require_permission(
-                self.service, needed, f"project:{project}", narrow="orch.review_all"
+                self.service, needed, res.project(project), narrow="orch.review_all"
             )
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
@@ -6278,7 +6279,7 @@ class Orch(AppPlugin[OrchSettings]):
     def _may_read_github(self, state: _ReferenceState, url: str) -> bool:
         """Whether the caller may see a GitHub thing at `url`: the whole project, or a task
         they may read that the thing hangs on."""
-        if state.read.allows(f"project:{state.project}"):
+        if state.read.allows(res.project(state.project)):
             return True
         for link in state.links.get(canonical(url), []):
             if link.owner_kind != OwnerKind.TASK:
@@ -6376,7 +6377,7 @@ class Orch(AppPlugin[OrchSettings]):
         """A `udl:` URL or a task key, resolved to its record, when the caller may read it."""
         kind, named, key = udl
         where = named or state.project
-        if where and not state.read.may_see(f"project:{where}"):
+        if where and not state.read.may_see(res.project(where)):
             return None
         if kind == "agent":
             return await self._agent_reference(ref, key, state)
@@ -6458,7 +6459,7 @@ class Orch(AppPlugin[OrchSettings]):
         self, ref: str, name: str, state: _ReferenceState
     ) -> Reference | None:
         """An agent reference, when the caller may read the project it is shown in."""
-        if not state.read.allows(f"project:{state.project}"):
+        if not state.read.allows(res.project(state.project)):
             return None
         if state.agents_all is None:
             state.agents_all = {
@@ -7012,7 +7013,7 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
         read = await self._read_filter()
-        if not read.allows(f"project:{found.project}"):
+        if not read.allows(res.project(found.project)):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if self._mentions is not None:
             stopped = await self._mentions.stop(found)
@@ -7034,7 +7035,7 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
         read = await self._read_filter()
-        if not read.allows(f"project:{found.project}"):
+        if not read.allows(res.project(found.project)):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if _by(_caller()).who != found.asked_by:
             raise NotAllowed("Only the person who asked may try a mention again")
@@ -7042,7 +7043,7 @@ class Orch(AppPlugin[OrchSettings]):
             self.service, self.records, found
         ):
             if not await reading.may(
-                self.service, self.records, found.asked_by, "orch.read", f"project:{found.project}"
+                self.service, self.records, found.asked_by, "orch.read", res.project(found.project)
             ):
                 raise NotAllowed("The person who asked can no longer read this project")
             raise NotAllowed("The person who asked can no longer use harnesses here")
@@ -7229,7 +7230,7 @@ class Orch(AppPlugin[OrchSettings]):
         known = await stored.ProjectRecords(self.records).projects()
         if request.project is not None:
             if request.project not in {one.name for one in known} or not read.allows(
-                f"project:{request.project}"
+                res.project(request.project)
             ):
                 raise DoesNotExist(
                     f"There is no project called {request.project!r}",
@@ -7237,7 +7238,7 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             projects = frozenset({request.project})
         else:
-            projects = frozenset(one.name for one in known if read.allows(f"project:{one.name}"))
+            projects = frozenset(one.name for one in known if read.allows(res.project(one.name)))
         reports = stored.ReportRecords(self.records)
         total = await reports.count(projects=projects)
         filtered = (
@@ -7273,7 +7274,7 @@ class Orch(AppPlugin[OrchSettings]):
         may_write = False
         if self.service is not None:
             write = await readable_for(self.service, "orch.write")
-            may_write = write.allows(f"project:{found.project}")
+            may_write = write.allows(res.project(found.project))
         if author != found.author and not may_write:
             raise NotAllowed(
                 "Only the report's author or somebody who may write to its project may delete it",
@@ -8229,7 +8230,7 @@ class Orch(AppPlugin[OrchSettings]):
         now = self.clock.now()
         projects = await self.records.list(stored.Project, RecordQuery())
         visibility = _visibility_from(read, projects)
-        visible = {one.name for one in projects if read.may_see(f"project:{one.name}")}
+        visible = {one.name for one in projects if read.may_see(res.project(one.name))}
         if not visible or (policy_checked and not read.statements):
             return Waiting(lines=[], updated_at=now)
         rule = _OwnRule(service, principal, visibility, policy_checked)
