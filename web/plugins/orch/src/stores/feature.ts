@@ -59,6 +59,14 @@ const KINDS: readonly string[] = [
 	"orch_message",
 	"orch_note",
 	"orch_action",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_usage_alert",
+	"orch_model_outage",
+	"orch_review",
+	"orch_gate_job",
+	"orch_state_change",
+	"orch_wait",
 ];
 
 /** A feature's page (29.5), read when the store is made and again when any of the above moves. */

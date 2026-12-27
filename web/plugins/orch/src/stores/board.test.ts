@@ -111,8 +111,14 @@ describe("the board store", () => {
 		await settle();
 		fake.emitChange("orch_agent");
 		await settle();
+		fake.emitChange("orch_agent_session");
+		await settle();
+		fake.emitChange("orch_usage_alert");
+		await settle();
+		fake.emitChange("orch_model_outage");
+		await settle();
 
-		expect(fake.calls).toHaveLength(18);
+		expect(fake.calls).toHaveLength(36);
 		stop();
 	});
 

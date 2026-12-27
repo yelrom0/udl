@@ -32,6 +32,8 @@ const KINDS: readonly string[] = [
 	"orch_model_outage",
 	"orch_review",
 	"orch_gate_job",
+	"orch_state_change",
+	"orch_wait",
 ];
 
 /** The days a named range starts before today (`all` asks udl for the earliest day). */
