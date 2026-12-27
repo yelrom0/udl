@@ -580,7 +580,6 @@ async def test_events_stream_ended_before_its_first_item_leaves_no_listeners(
     for _ in range(100):
         request = Request(scope)
         stream = events_stream(request, service, types="*", runs=True)
-        assert await anext(stream, None) is None
-        await stream.aclose()
+        assert [item async for item in stream] == []
         assert service.bus.listener_count == 0
-        assert len(service.db.changes._queues) == 0
+        assert service.db.changes.listener_count == 0

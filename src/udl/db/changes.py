@@ -476,6 +476,11 @@ class ChangeFeed:
         return Listening(found(), forget)
 
     @property
+    def listener_count(self) -> int:
+        """How many `notices()` listeners are open now."""
+        return len(self._queues)
+
+    @property
     def is_closed(self) -> bool:
         """Whether this feed was closed."""
         return self._closed

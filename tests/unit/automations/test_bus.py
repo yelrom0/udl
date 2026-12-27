@@ -757,16 +757,16 @@ async def test_an_event_another_udl_published_sends_one_workspace_reload_hint(
 
 async def test_a_listener_made_and_closed_without_a_read_leaves_nothing(bus: EventBus) -> None:
     stream = bus.notices()
-    assert len(bus._listeners) == 1
+    assert bus.listener_count == 1
     await stream.aclose()
-    assert len(bus._listeners) == 0
+    assert bus.listener_count == 0
 
 
 async def test_closing_a_bus_listener_twice_does_no_harm(bus: EventBus) -> None:
     stream = bus.notices()
     await stream.aclose()
     await stream.aclose()
-    assert len(bus._listeners) == 0
+    assert bus.listener_count == 0
 
 
 async def test_a_cancelled_bus_read_removes_the_listener(bus: EventBus) -> None:

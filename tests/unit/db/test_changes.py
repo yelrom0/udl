@@ -419,9 +419,9 @@ async def test_a_notice_is_heard_when_the_listener_is_registered_at_the_call() -
 async def test_a_listener_made_and_closed_without_a_read_leaves_nothing() -> None:
     feed = ChangeFeed()
     stream = feed.notices()
-    assert len(feed._queues) == 1
+    assert feed.listener_count == 1
     await stream.aclose()
-    assert len(feed._queues) == 0
+    assert feed.listener_count == 0
 
 
 async def test_closing_a_change_listener_twice_does_no_harm() -> None:
@@ -429,7 +429,7 @@ async def test_closing_a_change_listener_twice_does_no_harm() -> None:
     stream = feed.notices()
     await stream.aclose()
     await stream.aclose()
-    assert len(feed._queues) == 0
+    assert feed.listener_count == 0
 
 
 async def test_a_cancelled_change_read_removes_the_listener() -> None:
@@ -440,5 +440,5 @@ async def test_a_cancelled_change_read_removes_the_listener() -> None:
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
-    assert len(feed._queues) == 0
+    assert feed.listener_count == 0
     await stream.aclose()
