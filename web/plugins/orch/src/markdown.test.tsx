@@ -785,4 +785,86 @@ describe("<Markdown> live references (45.30)", () => {
 			{ timeout: 1500 },
 		);
 	});
+
+	it("waits while the tab is hidden and asks once when it becomes visible", async () => {
+		let has = false;
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return {
+				project: "udl",
+				refs: refs
+					.filter((ref) => ref === "45.41" && has)
+					.map((ref) => ({
+						ref,
+						kind: "task",
+						key: String(ref),
+						title: "Hidden tab task",
+						state: "open",
+						url: `udl:task/udl/${String(ref)}`,
+						project: "udl",
+					})),
+			};
+		});
+		const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
+		Object.defineProperty(document, "visibilityState", {
+			configurable: true,
+			value: "hidden",
+		});
+		const removed = vi.spyOn(document, "removeEventListener");
+		const view = render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.41."} />);
+		try {
+			const calls = () => fake.calls.filter((call) => call.name === "orch_references").length;
+			await new Promise((resolve) => setTimeout(resolve, 120));
+			const before = calls();
+			has = true;
+			fake.emitChange("orch_task", "project:udl");
+			fake.emitChange("orch_task", "project:udl");
+			fake.emitChange("orch_task", "project:udl");
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			expect(calls()).toBe(before);
+
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value: "visible",
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			const link = await screen.findByRole("link", { name: "45.41" }, { timeout: 1500 });
+			expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/45.41");
+			expect(calls()).toBe(before + 1);
+
+			document.dispatchEvent(new Event("visibilitychange"));
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			expect(calls()).toBe(before + 1);
+
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value: "hidden",
+			});
+			has = false;
+			fake.emitChange("orch_task", "project:udl");
+			const removesBefore = removed.mock.calls.filter(
+				(call) => call[0] === "visibilitychange",
+			).length;
+			view.unmount();
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value: "visible",
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			expect(calls()).toBe(before + 1);
+			const removesAfter = removed.mock.calls.filter(
+				(call) => call[0] === "visibilitychange",
+			).length;
+			expect(removesAfter).toBeGreaterThan(removesBefore);
+		} finally {
+			removed.mockRestore();
+			if (original !== undefined) {
+				Object.defineProperty(document, "visibilityState", original);
+			}
+		}
+	});
 });
