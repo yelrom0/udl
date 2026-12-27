@@ -726,7 +726,7 @@ describe("checking for a newer image", () => {
 	it("hides the button from somebody who may not change the guard", async () => {
 		const containerGuard = guard({
 			run_in: "container",
-			image: "python@sha256:" + "a".repeat(64),
+			image: `python@sha256:${"a".repeat(64)}`,
 		});
 		await drawn({
 			orch_list_guards: (request: JsonObject) =>

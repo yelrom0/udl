@@ -211,7 +211,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 				/>
 			)}
 			{elsewhere && (
-				<div role="status" className="alert alert-warning">
+				<output className="alert alert-warning">
 					<span>Changed elsewhere</span>
 					<button
 						type="button"
@@ -223,7 +223,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 					>
 						Load it
 					</button>
-				</div>
+				</output>
 			)}
 			<div className="card-actions items-center">
 				<button
