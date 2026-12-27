@@ -15,6 +15,18 @@ async function call(page: Page, name: string, body: object): Promise<unknown> {
 	return await answer.json();
 }
 
+const madeProjects: string[] = [];
+
+test.afterEach(async ({ page }) => {
+	for (const name of madeProjects.splice(0)) {
+		try {
+			await call(page, "delete_project", { name });
+		} catch {
+			// (The page may already be gone when a test failed before seeding.)
+		}
+	}
+});
+
 function bell(page: Page) {
 	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
 }
@@ -41,6 +53,7 @@ async function seeded(
 	await gotoWorkspace(page, "/ui/");
 	const project = unique(`live${testInfo.project.name}`);
 	await call(page, "set_project", { name: project, title: `Live ${testInfo.project.name}` });
+	madeProjects.push(project);
 	const made = (await call(page, "set_action", {
 		project,
 		title: `Finish this (${testInfo.project.name})`,
@@ -125,8 +138,13 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 }, testInfo) => {
 	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
-	await call(page, "set_feature", { key: "45", title: "The web UI" });
-	await call(page, "set_task", { key: "45.17", feature: "45", title: "The header" });
+	await call(page, "set_feature", { project: "udl", key: "45", title: "The web UI" });
+	await call(page, "set_task", {
+		project: "udl",
+		key: "45.17",
+		feature: "45",
+		title: "The header",
+	});
 
 	const other = await page.context().newPage();
 	await gotoWorkspace(other, "/ui/");
@@ -141,6 +159,7 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 	expect(actionKey).toBeTruthy();
 	const title = `Answer me in another window (${testInfo.project.name})`;
 	const asked = (await call(page, "ask", {
+		project: "udl",
 		task: "45.17",
 		title,
 		text: "Pick one.",
