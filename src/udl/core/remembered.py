@@ -70,7 +70,7 @@ class Remembered:
         self._entries: dict[Key, _Entry[object]] = {}
         self._tasks: dict[Key, asyncio.Task[None]] = {}
         self._generations: dict[Key, int] = {}
-        self._keeps: dict[Key, int] = {}
+        self._keeps: dict[str, int] = {}
         self._closed = False
 
     async def read[T](
@@ -88,13 +88,10 @@ class Remembered:
         decides whether a new read may begin (otherwise the caller gets what is known now)."""
         if self._closed:
             return RememberedAnswer(None, False, "udl is closing")
-        if keep is None:
-            self._keeps.pop(key, None)
-        else:
-            self._keeps[key] = keep
         generation = self._generations.get(key, 0)
         entry = self._entries.get(key)
         if not fresh and entry is not None:
+            self._use_keep(key, keep)
             limit = FAILED_RETRY if entry.problem is not None else ttl
             stale = self._clock.now() - entry.at > limit
             if stale:
@@ -108,6 +105,7 @@ class Remembered:
             )
         running = self._tasks.get(key)
         if running is not None and not running.done():
+            self._use_keep(key, keep)
             task = running
         else:
             if may_start is not None and not may_start():
@@ -116,6 +114,7 @@ class Remembered:
                         cast(T, entry.value), renewing=False, problem=entry.problem
                     )
                 return RememberedAnswer(None, renewing=True, problem=None)
+            self._use_keep(key, keep)
             task = self._start(key, load, generation)
         if fresh:
             await asyncio.wait({task})
@@ -139,6 +138,16 @@ class Remembered:
             return RememberedAnswer(None, renewing=True, problem=None)
         return RememberedAnswer(cast(T, current.value), renewing=False, problem=current.problem)
 
+    def _use_keep(self, key: Key, keep: int | None) -> None:
+        if keep is None:
+            self._keeps.pop(key[0], None)
+        else:
+            self._keeps[key[0]] = keep
+
+    def running(self, family: str) -> int:
+        """How many reads of `family` are still running."""
+        return sum(1 for key, task in self._tasks.items() if key[0] == family and not task.done())
+
     def forget(self, *prefix: str) -> None:
         """Forget every key equal to or under `prefix`, and throw away reads still running."""
         for key in list(self._entries):
@@ -151,7 +160,6 @@ class Remembered:
     def _forget_key(self, key: Key) -> None:
         self._generations[key] = self._generations.get(key, 0) + 1
         self._entries.pop(key, None)
-        self._keeps.pop(key, None)
         task = self._tasks.pop(key, None)
         if task is not None and not task.done():
             task.cancel()
@@ -199,7 +207,7 @@ class Remembered:
         self._trim(key)
 
     def _trim(self, key: Key) -> None:
-        keep = self._keeps.get(key)
+        keep = self._keeps.get(key[0])
         if keep is None:
             return
         family = key[0]
@@ -208,7 +216,6 @@ class Remembered:
             oldest = same.pop(0)
             self._entries.pop(oldest, None)
             self._generations.pop(oldest, None)
-            self._keeps.pop(oldest, None)
 
     def _record_failure(self, key: Key, reason: str) -> None:
         old = self._entries.get(key)

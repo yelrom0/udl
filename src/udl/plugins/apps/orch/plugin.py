@@ -2165,8 +2165,6 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
-        self._reference_behind: int = 0
-        """GitHub reference look-ups running behind answers right now (45.22)."""
         self._provider_problems: dict[str, str] = {}
         """The last problem logged for each provider connection (27.17): the same problem is
         logged once, and again only after the provider was fine or the problem changed."""
@@ -6568,26 +6566,25 @@ class Orch(AppPlugin[OrchSettings]):
         from udl.people.principals import current_principal
 
         def may_start() -> bool:
-            if state.github_budget < 1 or self._reference_behind >= _REF_BEHIND_MAX:
+            if (
+                state.github_budget < 1
+                or service.memory.running("github-reference") >= _REF_BEHIND_MAX
+            ):
                 return False
             state.github_budget -= 1
-            self._reference_behind += 1
             return True
 
         async def load() -> RememberedFound[BaseModel | None]:
             try:
-                try:
-                    return RememberedFound(await service.call(name, request))
-                except DoesNotExist:
+                return RememberedFound(await service.call(name, request))
+            except DoesNotExist:
+                return RememberedFound(None)
+            except NotAllowed:
+                if answer_on_refusal:
                     return RememberedFound(None)
-                except NotAllowed:
-                    if answer_on_refusal:
-                        return RememberedFound(None)
-                    raise ReadFailed("not allowed") from None
-                except Exception as error:
-                    raise ReadFailed(type(error).__name__) from error
-            finally:
-                self._reference_behind -= 1
+                raise ReadFailed("not allowed") from None
+            except Exception as error:
+                raise ReadFailed(type(error).__name__) from error
 
         calling = current_principal.set(None)
         try:

@@ -291,6 +291,70 @@ async def test_keep_bounds_a_family_to_the_newest_entries_and_drops_their_genera
     await memory.close()
 
 
+async def test_keys_refused_by_may_start_leave_nothing_remembered() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        return "never"
+
+    def deny() -> bool:
+        return False
+
+    for index in range(1000):
+        await memory.read(("github-reference", str(index)), load, ttl=TTL, keep=256, may_start=deny)
+    assert memory._entries == {}  # pyright: ignore[reportPrivateUsage]
+    assert memory._tasks == {}  # pyright: ignore[reportPrivateUsage]
+    assert memory._generations == {}  # pyright: ignore[reportPrivateUsage]
+    assert memory._keeps == {}  # pyright: ignore[reportPrivateUsage]
+    await memory.close()
+
+
+async def test_a_read_forgotten_before_its_first_step_does_not_count_as_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        return "never"
+
+    def start(
+        key: tuple[str, ...], loader: Callable[[], Awaitable[str]], generation: int
+    ) -> asyncio.Task[None]:
+        task = Remembered._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
+        memory.forget(key[0])
+        return task
+
+    monkeypatch.setattr(memory, "_start", start)
+    answer = await memory.read(
+        ("github-reference", "early"), load, ttl=TTL, keep=256, may_start=lambda: True
+    )
+    assert memory.running("github-reference") == 0
+    assert (answer.value, answer.renewing, answer.problem) == (None, True, None)
+    await memory.close()
+
+
+async def test_running_counts_started_reads_by_family() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    release = asyncio.Event()
+
+    async def load() -> str:
+        await release.wait()
+        return "done"
+
+    waiting = asyncio.create_task(memory.read(("github-reference", "a"), load, ttl=TTL))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert memory.running("github-reference") == 1
+    assert memory.running("other") == 0
+    release.set()
+    assert (await waiting).value == "done"
+    assert memory.running("github-reference") == 0
+    await memory.close()
+
+
 async def test_close_cancels_and_waits_for_a_read_still_running() -> None:
     clock = FakeClock()
     memory = Remembered(clock)
