@@ -4,8 +4,9 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
-import { useReading, useTask } from "../hooks";
+import { useLocatedProject, useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
+import { LocatedChoice } from "../located";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey, type LastPush } from "../model";
 import { Page, Said } from "../page";
@@ -26,9 +27,16 @@ import { TestsHere } from "./tests";
  * whether that may merge, what it is expected to take and has taken, every link, its notes as a
  * timeline, its questions and its session.
  */
-export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
+export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const located = useLocatedProject(ctx, "task", key, search);
+	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const { info, estimate, readiness, session, agents, error, refresh } = useTask(
+		ctx,
+		key,
+		located.project,
+		ready,
+	);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
@@ -55,6 +63,13 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		entryOf("questions", "Questions"),
 		entryOf("session", "Session"),
 	];
+	if (located.choosing) {
+		return (
+			<Page ctx={ctx} crumbs={taskCrumbs(key, null, null)} title={`Task ${key}`}>
+				<LocatedChoice ctx={ctx} kind="task" matches={located.matches} />
+			</Page>
+		);
+	}
 	return (
 		<Page
 			ctx={ctx}

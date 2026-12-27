@@ -4,7 +4,8 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useFeature, useReading } from "../hooks";
+import { useFeature, useLocatedProject, useReading } from "../hooks";
+import { LocatedChoice } from "../located";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Comments, useCommentSource } from "../parts/comments";
@@ -31,9 +32,11 @@ function likely(forecast: string | null): string {
  * and its notes. The spec and the tasks are editable here — the feature is where work is
  * planned, so it is where a task is added or split.
  */
-export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
+export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const { info, points, pulls, error, refresh } = useFeature(ctx, key);
+	const located = useLocatedProject(ctx, "feature", key, search);
+	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const { info, points, pulls, error, refresh } = useFeature(ctx, key, located.project, ready);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
@@ -53,6 +56,13 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 		entryOf("links", "Links"),
 		entryOf("progress", "Progress"),
 	];
+	if (located.choosing) {
+		return (
+			<Page ctx={ctx} crumbs={featureCrumbs(key, null)} title={`Feature ${key}`}>
+				<LocatedChoice ctx={ctx} kind="feature" matches={located.matches} />
+			</Page>
+		);
+	}
 	return (
 		<Page ctx={ctx} crumbs={featureCrumbs(key, feature)} title={`Feature ${key}`}>
 			{error !== null && <p className="text-error">{error}</p>}

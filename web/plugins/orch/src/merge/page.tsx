@@ -11,7 +11,8 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useInbox, usePageProject, useReading } from "../hooks";
+import { useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
+import { LocatedChoice } from "../located";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { findInRoot } from "../root";
@@ -99,13 +100,27 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
  * inbox's list at full width rather than the strip the inbox shows.
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "actions", search, true);
-	const ready = page.loaded && page.error === null && !page.none;
+	const hashKey = decodeURIComponent(window.location.hash.slice(1));
+	const located = useLocatedProject(ctx, "action", hashKey, search);
+	const page = {
+		project: located.project,
+		loaded: located.loaded,
+		none: located.loaded && located.project === "",
+		error: null as string | null,
+	};
+	const ready = page.loaded && !located.choosing && !page.none;
 	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
 
+	if (located.choosing) {
+		return (
+			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
+				<LocatedChoice ctx={ctx} kind="action" matches={located.matches} />
+			</Page>
+		);
+	}
 	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">

@@ -48,7 +48,12 @@ const WATCHED: readonly string[] = [
 ];
 
 /** A task's page (29.5), read when the store is made and again when any of the above moves. */
-export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loaded<TaskState> {
+export function taskStore(
+	ctx: UIContext,
+	key: string,
+	start?: TaskState,
+	project = "",
+): Loaded<TaskState> {
 	const store = createStore<TaskState>(
 		() =>
 			start ?? {
@@ -64,18 +69,18 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
-			const info = await ctx.call("orch_get_task", { key });
+			const info = await ctx.call("orch_get_task", project === "" ? { key } : { key, project });
 			// (The project is the feature's own answer: `orch_estimate` names it.)
-			const project = asText(asObject(asObject(info).feature).project);
+			const found = asText(asObject(asObject(info).feature).project) || project;
 			// (Each of these is beside the task, not the task: one udl cannot answer — no GitHub
 			// account is connected, say — leaves its own card unsaid, and the page stands.)
 			const [estimate, readiness, agents, tasks] = await Promise.all([
-				orNone(ctx.call("orch_estimate", { project, task: key })),
-				orNone(ctx.call("orch_readiness", { key, project })),
+				orNone(ctx.call("orch_estimate", { project: found, task: key })),
+				orNone(ctx.call("orch_readiness", { key, project: found })),
 				orNone(ctx.call("orch_list_agents", {})),
 				// (The project's tasks, not its feature's: what a task unblocks may be in another
 				// feature, and `needs` names a key of the project.)
-				orNone(ctx.call("orch_list_tasks", { project, brief: true })),
+				orNone(ctx.call("orch_list_tasks", { project: found, brief: true })),
 			]);
 			if (!stopped) {
 				store.setState({

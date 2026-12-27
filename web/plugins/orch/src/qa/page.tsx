@@ -1,8 +1,9 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
-import { usePageProject } from "../hooks";
+import { useLocatedProject } from "../hooks";
 import { messageOf } from "../json";
+import { LocatedChoice } from "../located";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
 import { projectQuery } from "../stores/project";
@@ -21,22 +22,23 @@ export function QuestionPageView({
 	readonly questionKey: string;
 	readonly search: Readonly<Record<string, string>>;
 }) {
-	const page = usePageProject(ctx, "questions/$key", search);
-	const ready = page.loaded && page.error === null;
+	const located = useLocatedProject(ctx, "question", questionKey, search);
+	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const project = located.project;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const liveProject = useRef(page.project);
-	liveProject.current = page.project;
+	const liveProject = useRef(project);
+	liveProject.current = project;
 	const openedWith = useRef<string | null>(null);
 	if (ready && openedWith.current === null) {
-		openedWith.current = page.project;
+		openedWith.current = project;
 	}
 
 	const read = useCallback(async (): Promise<void> => {
 		if (!ready) {
 			return;
 		}
-		const asked = page.project;
+		const asked = project;
 		try {
 			const value = await ctx.call("orch_get_question", {
 				key: questionKey,
@@ -75,7 +77,7 @@ export function QuestionPageView({
 				setError(said);
 			}
 		}
-	}, [ctx, questionKey, page.project, ready]);
+	}, [ctx, questionKey, project, ready]);
 
 	useEffect(() => {
 		setFound(null);
@@ -83,7 +85,14 @@ export function QuestionPageView({
 		void read();
 	}, [read]);
 
-	const shownError = page.error ?? error;
+	if (located.choosing) {
+		return (
+			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
+				<LocatedChoice ctx={ctx} kind="question" matches={located.matches} />
+			</Page>
+		);
+	}
+	const shownError = error;
 	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">

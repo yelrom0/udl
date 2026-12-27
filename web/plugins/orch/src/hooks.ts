@@ -206,19 +206,31 @@ const NO_TASK: TaskState = {
 };
 
 /** A feature, with its own row of the project's progress (29.5). */
-export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureState> {
+export function useFeature(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<FeatureState> {
 	const make = useCallback(
-		(inner: UIContext, start?: FeatureState) => featureStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: FeatureState) =>
+			ready ? featureStore(inner, key, start, project) : idleLoaded(NO_FEATURE),
+		[key, project, ready],
 	);
 	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
 }
 
 /** A task, with what it takes, whether its pull may merge, and its session (29.5). */
-export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
+export function useTask(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<TaskState> {
 	const make = useCallback(
-		(inner: UIContext, start?: TaskState) => taskStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: TaskState) =>
+			ready ? taskStore(inner, key, start, project) : idleLoaded(NO_TASK),
+		[key, project, ready],
 	);
 	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
 }
@@ -378,6 +390,116 @@ export function usePageProject(
 		return NO_PAGE_PROJECT;
 	}
 	return { needed, project, projects, loaded, none, error };
+}
+
+/** One project a bare key was found in (45.39). */
+export interface LocatedMatch {
+	readonly project: string;
+	readonly title: string;
+}
+
+/** What a bare link's key resolved to (45.39). */
+export interface LocatedProject {
+	/** The project its calls should name, or "" while it is being worked out or choosing. */
+	readonly project: string;
+	/** The projects it was found in (several: the page shows a short choice). */
+	readonly matches: readonly LocatedMatch[];
+	/** Whether there is more than one match to choose between. */
+	readonly choosing: boolean;
+	/** Whether the project list and the look-up have answered. */
+	readonly loaded: boolean;
+}
+
+/**
+ * The project a bare link to one key belongs to (45.39): the address's project when it has the
+ * key, else the one project the key was found in; several are a short choice, and none leaves
+ * the page as it was.
+ */
+export function useLocatedProject(
+	ctx: UIContext,
+	kind: "task" | "feature" | "question" | "action" | "session",
+	key: string,
+	search: Readonly<Record<string, string>>,
+): LocatedProject {
+	const requested = (search.project ?? "").trim();
+	const selected = useSelectedProject();
+	const choices = useProjectCount();
+	const list = useProjectList(ctx, true);
+	const projects = list.projects;
+	const [matches, setMatches] = useState<readonly LocatedMatch[]>([]);
+	const [located, setLocated] = useState(false);
+	const many = choices > 1;
+	useEffect(() => {
+		if (!list.loaded || list.error !== null || key === "" || !many) {
+			setLocated(false);
+			setMatches([]);
+			return;
+		}
+		// (A key is looked up over every project; without one there is nothing to look up.)
+		let stopped = false;
+		setLocated(false);
+		void (async () => {
+			try {
+				const answer = asObject(await ctx.call("orch_locate", { kind, key }));
+				const found: LocatedMatch[] = [];
+				for (const item of asArray(answer.found)) {
+					const one = asObject(item);
+					const project = asText(one.project).trim();
+					if (project !== "") {
+						found.push({ project, title: asText(one.title).trim() || project });
+					}
+				}
+				if (!stopped) {
+					setMatches(found);
+					setLocated(true);
+				}
+			} catch {
+				if (!stopped) {
+					setMatches([]);
+					setLocated(true);
+				}
+			}
+		})();
+		return () => {
+			stopped = true;
+		};
+	}, [ctx, kind, key, many, list.loaded, list.error]);
+	const requestedKnown = projects.some((one) => one.name === requested);
+	const settled = !many || key === "" || located;
+	let project = "";
+	let choosing = false;
+	if (list.loaded && list.error === null && projects.length > 0 && settled) {
+		if (!many) {
+			project = requestedKnown ? requested : (projects[0]?.name ?? "");
+		} else if (key === "") {
+			const kept = projects.some((one) => one.name === selected) ? selected : "";
+			project = requestedKnown ? requested : kept !== "" ? kept : (projects[0]?.name ?? "");
+		} else if (matches.length === 1) {
+			project = matches[0]?.project ?? "";
+		} else if (matches.length > 1) {
+			if (requestedKnown && matches.some((one) => one.project === requested)) {
+				project = requested;
+			} else {
+				choosing = true;
+			}
+		} else {
+			const kept = projects.some((one) => one.name === selected) ? selected : "";
+			project = requestedKnown ? requested : kept !== "" ? kept : (projects[0]?.name ?? "");
+		}
+	}
+	useEffect(() => {
+		if (project === "" || projects.length <= 1 || choosing) {
+			return;
+		}
+		chooseProject(project);
+		putProjectInAddress(project);
+	}, [project, projects.length, choosing]);
+	return {
+		project,
+		matches: choosing ? matches : [],
+		choosing,
+		loaded: list.loaded && list.error === null && settled,
+	};
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */
