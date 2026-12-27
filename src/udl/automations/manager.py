@@ -97,7 +97,15 @@ from udl.core.models import Deleted
 from udl.core.operations import current_caller
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
-from udl.errors import ConfigError, DoesNotExist, InUse, NotAllowed, PluginError, UDLError
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    InUse,
+    MissingSecretError,
+    NotAllowed,
+    PluginError,
+    UDLError,
+)
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.actions.base import Action, ActionPlugin, template_context
 from udl.plugins.registry import ACTIONS
@@ -518,7 +526,7 @@ class Automations:
             )
         value = await self.service.secrets.get(kept.secret)
         if value is None:
-            raise ConfigError(
+            raise MissingSecretError(
                 f"The secret store has no {kept.secret}", hint="Give the secret itself again."
             )
         secrets[kept.secret] = value

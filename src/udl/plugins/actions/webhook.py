@@ -29,7 +29,7 @@ from pydantic import AfterValidator, Field, JsonValue, SecretStr
 
 # Local Imports
 from udl.config import Duration
-from udl.errors import ActionFailed, Cancelled, UDLError, is_retryable
+from udl.errors import ActionFailed, Cancelled, MissingSecretError, UDLError, is_retryable
 from udl.http import http_client
 from udl.plugins.actions.base import ActionContext, ActionOptions, ActionOutput, ActionPlugin
 from udl.plugins.secrets.base import KeptSecret, SecretField
@@ -153,7 +153,7 @@ async def _secret(ctx: ActionContext[WebhookOptions], name: str, value: SecretFi
     except UDLError as e:
         raise ActionFailed(f"The secret header {name} cannot be read: {e.message}") from e
     if found is None:
-        raise ActionFailed(
+        raise MissingSecretError(
             f"The secret store has no {kept.secret} (the {name} header)",
             hint="Set the action's secret_headers again.",
         )
