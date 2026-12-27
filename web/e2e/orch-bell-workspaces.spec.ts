@@ -99,3 +99,66 @@ test("a bell line from another workspace opens its question there with its proje
 		body: JSON.stringify({ project, key: "1.1", to: "cancelled" }),
 	});
 });
+
+test("a bell line from the same workspace opens its project on a page showing another", async ({
+	page,
+}, testInfo) => {
+	const { url } = hub();
+	const workspace = unique(`same${testInfo.workerIndex}`);
+	const platform = unique("platform");
+	const infrastructure = unique("infrastructure");
+	const handle = unique("same-admin");
+	await acceptPasswordInvite(page, handle, "correct horse battery", {
+		name: "Same Admin",
+		hubAdmin: true,
+	});
+	await makeWorkspace(url, workspace);
+	const headers = { ...owner, "X-UDL-Workspace": workspace };
+	for (const name of [platform, infrastructure]) {
+		const made = await fetch(`${url}/plugins/orch/set_project`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ name, title: name }),
+		});
+		expect(made.ok, await made.text()).toBe(true);
+	}
+	const action = await fetch(`${url}/plugins/orch/set_action`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			project: infrastructure,
+			title: "Look at the pull",
+			text: "",
+			when: "now",
+		}),
+	});
+	const actionText = await action.text();
+	expect(action.ok, actionText).toBe(true);
+	const made = JSON.parse(actionText) as { key?: string };
+	const key = made.key ?? "";
+	expect(key).toBeTruthy();
+	try {
+		await page.goto(`${url}/ui/w/${workspace}/p/orch/board?project=${platform}`);
+		await expect(page.getByRole("button", { name: new RegExp(`^${platform}$`) })).toBeVisible();
+		const bell = page.getByRole("button", { name: /things? wait|thing waits/ });
+		await expect
+			.poll(async () => await bell.getAttribute("aria-label"), { timeout: 15_000 })
+			.toMatch(/^[1-9]/);
+		await bell.click();
+		const dialog = page.getByRole("dialog", { name: "What waits on you" });
+		const link = dialog.getByRole("link", { name: new RegExp(`^${key} .*Look at the pull`) });
+		await expect(link).toBeVisible();
+		await link.click();
+		await expect(page).toHaveURL(
+			new RegExp(`/ui/w/${workspace}/p/orch/actions\\?project=${infrastructure}#${key}$`),
+		);
+		await expect(page.locator(`#${key}`)).toBeVisible();
+		await expect(page.locator(`#${key}`)).toBeInViewport();
+	} finally {
+		await fetch(`${url}/plugins/orch/drop_action`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ project: infrastructure, key }),
+		});
+	}
+});
