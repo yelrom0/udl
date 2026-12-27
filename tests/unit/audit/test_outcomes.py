@@ -37,6 +37,7 @@ EXPECTED: Final[dict[ErrorCode, AuditOutcome]] = {
     ErrorCode.OWNER_MAY_NOT: AuditOutcome.FAILED,
     ErrorCode.UNAUTHORIZED: AuditOutcome.REFUSED,
     ErrorCode.SECRET_STORE_ERROR: AuditOutcome.FAILED,
+    ErrorCode.MISSING_SECRET: AuditOutcome.FAILED,
     ErrorCode.TEMPLATE_FAILED: AuditOutcome.FAILED,
     ErrorCode.GATE_CAPPED: AuditOutcome.FAILED,
     ErrorCode.REAUTH_REQUIRED: AuditOutcome.FAILED,

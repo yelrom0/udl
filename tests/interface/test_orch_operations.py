@@ -34,13 +34,14 @@ from support.interfaces import Harness
 from support.mcp import client_for as mcp_client_for
 from support.runners import SharedRunner
 from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
 from udl.interfaces.adapters import cli_groups
 from udl.interfaces.cli.common import operation_of
 from udl.plugins.ai.base import AIProviderConnection
 from udl.plugins.ai.openrouter import OpenRouterProvider
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
-from udl.plugins.apps.orch.models import IN_PROGRESS, Actions
+from udl.plugins.apps.orch.agents import AgentInfo, AgentRole, ManagerPowers, SessionState
+from udl.plugins.apps.orch.models import IN_PROGRESS, Actions, Inbox
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -52,6 +53,7 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
     WaitRecords,
 )
+from udl.plugins.apps.orch.usage import UsageList
 from udl.plugins.registry import AI, APPS, RUNNERS
 from udl.plugins.runners.base import SessionSpec
 
@@ -686,6 +688,240 @@ async def test_the_usage_comes_over_mcp(harness: Harness) -> None:
     by = {one["agent"]: one for one in rows}
     assert by["deepseek-b"]["paid"]["left"] == "8.75"
     assert by["ernie-c"]["free"]["allowance"] == 1000
+
+
+async def test_an_agent_whose_provider_key_is_missing_says_why(harness: Harness) -> None:
+    """(27.17: a provider whose key the secret store lost is not silently `ok`: the usage row
+    says why, where to set it, and the agent's page and answer carry the same line.)"""
+    from udl.plugins.secrets.base import SecretRef
+
+    _wire_openrouter(harness)
+
+    async with harness.service() as service:
+        await service.call(
+            "set_ai_provider",
+            {
+                "name": "openrouter-ds-b",
+                "plugin": "openrouter",
+                "options": {"api_key": "sk-or-v1-test"},
+                "default_model": "fake-1",
+            },
+        )
+        await service.secrets.delete_prefix(SecretRef.of("ai", "providers", "openrouter-ds-b"))
+        await _save_one_agent(service.db, "deepseek-b", "openrouter-ds-b/deepseek/chat")
+        await _a_project(service.db)
+        usage = await service.call("orch_usage", {})
+        agent = await service.call("orch_get_agent", {"name": "deepseek-b"})
+        inbox = await service.call("orch_inbox", {})
+
+    assert isinstance(usage, UsageList)
+    row = usage.items[0]
+    assert row.state == "unknown"
+    assert row.problem == (
+        "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
+    )
+    assert "udl has no key for openrouter-ds-b" in row.line
+    assert "Add or change an AI provider" in row.line
+    assert isinstance(agent, AgentInfo)
+    assert "udl has no key for openrouter-ds-b" in agent.usage
+    assert "Add or change an AI provider" in agent.usage
+    assert isinstance(inbox, Inbox)
+    lines = {one.name: one.usage for one in inbox.agents}
+    assert "udl has no key for openrouter-ds-b" in lines["deepseek-b"]
+
+
+async def test_a_missing_key_is_told_apart_from_another_secret_store_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(27.17: the missing-key answer is for a secret that is not there, whatever its wording;
+    another failure of the secret store is not a missing key.)"""
+    from udl.errors import MissingSecretError, SecretStoreError
+
+    _wire_openrouter(harness)
+    failure: Exception = MissingSecretError("That secret is not kept here")
+
+    async def fail(*args: object, **kwargs: object) -> object:
+        raise failure
+
+    monkeypatch.setattr("udl.plugins.apps.orch.plugin.load_secrets", fail)
+    async with harness.service() as service:
+        await service.call(
+            "set_ai_provider",
+            {
+                "name": "openrouter-ds-b",
+                "plugin": "openrouter",
+                "options": {"api_key": "sk-or-v1-test"},
+                "default_model": "fake-1",
+            },
+        )
+        await _save_one_agent(service.db, "deepseek-b", "openrouter-ds-b/deepseek/chat")
+        await _a_project(service.db)
+        usage = await service.call("orch_usage", {})
+        assert isinstance(usage, UsageList)
+        assert usage.items[0].problem == (
+            "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
+        )
+
+        failure = SecretStoreError("the vault is locked")
+        again = await service.call("orch_usage", {})
+        assert isinstance(again, UsageList)
+        assert again.items[0].problem == (
+            "udl cannot read the provider openrouter-ds-b: the vault is locked"
+        )
+
+
+async def test_the_unreadable_provider_is_logged_once_until_it_recovers_or_changes(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """(27.17: the same problem of the same connection is logged once; it is logged again only
+    after the provider was fine in between or its problem changed.)"""
+    import logging
+
+    from udl.plugins.secrets.base import SecretRef
+
+    caplog.set_level(logging.WARNING)
+    _wire_openrouter(harness)
+    secret = SecretRef.of("ai", "providers", "openrouter-ds-b")
+    provider = {
+        "name": "openrouter-ds-b",
+        "plugin": "openrouter",
+        "options": {"api_key": "sk-or-v1-test"},
+        "default_model": "fake-1",
+    }
+    async with harness.service() as service:
+        await service.call("set_ai_provider", provider)
+        await service.secrets.delete_prefix(secret)
+        await _save_one_agent(service.db, "deepseek-b", "openrouter-ds-b/deepseek/chat")
+        await service.call("orch_usage", {})
+        await service.call("orch_usage", {})
+        assert caplog.text.count("orch could not read the provider openrouter-ds-b") == 1
+
+        # (Fine again: the secret is set again; then lost again: logged anew.)
+        await service.call("set_ai_provider", provider)
+        await service.call("orch_usage", {})
+        await service.secrets.delete_prefix(secret)
+        await service.call("orch_usage", {})
+        assert caplog.text.count("orch could not read the provider openrouter-ds-b") == 2
+
+        # (Changed: the connection now names a plugin udl does not have.)
+        found = await service.db.list_records(
+            AIProviderConnection, RecordQuery(where={"name": "openrouter-ds-b"})
+        )
+        await service.db.upsert_record(found[0].model_copy(update={"plugin": "missing-plugin"}))
+        await service.call("orch_usage", {})
+        assert caplog.text.count("orch could not read the provider openrouter-ds-b") == 3
+        assert caplog.text.count("missing-plugin") >= 1
+
+
+async def test_an_unknown_provider_publishes_nothing_and_keeps_the_last_known_state(
+    harness: Harness,
+) -> None:
+    """(27.17: `unknown` is not knowing, not `out`: it publishes nothing, raises no To action,
+    and is not saved over the last known state — so low → unknown → low is no new crossing.)"""
+    from udl.plugins.apps.base import AppEvents
+    from udl.plugins.apps.orch.records import UsageAlertRecords
+
+    fake = _wire_openrouter(harness, FakeOpenRouter(status=500, detail="provider down"))
+
+    async with harness.service() as service:
+        await _one_connection(service.db)
+        await _a_project(service.db)
+        await _save_one_agent(service.db, "deepseek-b", "deepseek/chat")
+        app = await service.apps.get("orch")
+        assert isinstance(app, Orch)
+        events = AppEvents(service.bus, "orch", app.event_types())
+        alerts = UsageAlertRecords(AppRecords(service.db))
+        seen: list[str] = []
+        async with events.subscribe("orch.usage.*") as sub:
+            first = await service.call("orch_usage", {})
+            assert isinstance(first, UsageList)
+            assert first.items[0].state == "unknown"
+            assert "provider down" in first.items[0].line
+            assert "set it in AI" not in first.items[0].line
+            assert "Add or change an AI provider" not in first.items[0].line
+            assert await alerts.get("deepseek-b") is None
+            with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+                await asyncio.wait_for(anext(sub), 1)
+
+            # (Back and low: one crossing.)
+            fake.status = None
+            fake.used = "9.5"
+            fake.limit = "10"
+            low = await service.call("orch_usage", {})
+            assert isinstance(low, UsageList)
+            assert low.items[0].state == "low"
+            event = await asyncio.wait_for(anext(sub), 2)
+            seen.append(event.type)
+
+            # (Down again: unknown, not saved over low, and quiet.)
+            fake.status = 500
+            again = await service.call("orch_usage", {})
+            assert isinstance(again, UsageList)
+            assert again.items[0].state == "unknown"
+            last = await alerts.get("deepseek-b")
+            assert last is not None
+            assert last.usage_state == "low"
+            with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+                await asyncio.wait_for(anext(sub), 1)
+
+            # (Back and still low: the last known state is low, so no new crossing.)
+            fake.status = None
+            back = await service.call("orch_usage", {})
+            assert isinstance(back, UsageList)
+            assert back.items[0].state == "low"
+            with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+                await asyncio.wait_for(anext(sub), 1)
+        actions = await service.call("orch_list_actions", {})
+
+    assert seen == ["orch.usage.low"]
+    assert isinstance(actions, Actions)
+    assert len(actions.actions) == 1
+
+
+async def test_a_provider_s_error_text_never_shows_its_key_or_address_token(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """(27.17: a provider's own error text can repeat the key or a URL with a token; neither the
+    log nor the answer shows it, and a non-missing-key error says nothing about a key.)"""
+    import logging
+
+    key = "my-secret-key-12345"
+    address_part = "url-secret-token-67890"
+    fake = FakeOpenRouter(
+        status=500,
+        detail=f"refused {key} at https://api.example.com/v1?token={address_part}",
+    )
+    caplog.set_level(logging.WARNING)
+    _wire_openrouter(harness, fake)
+
+    async with harness.service() as service:
+        await service.call(
+            "set_ai_provider",
+            {
+                "name": "openrouter-ds-b",
+                "plugin": "openrouter",
+                "options": {"api_key": key},
+                "default_model": "fake-1",
+            },
+        )
+        await _save_one_agent(service.db, "deepseek-b", "openrouter-ds-b/deepseek/chat")
+        usage = await service.call("orch_usage", {})
+        agent = await service.call("orch_get_agent", {"name": "deepseek-b"})
+
+    assert isinstance(usage, UsageList)
+    row = usage.items[0]
+    assert row.state == "unknown"
+    assert row.problem is not None
+    assert "refused" in row.problem
+    assert "set it in AI" not in row.problem
+    assert "Add or change an AI provider" not in row.problem
+    assert key not in row.problem
+    assert address_part not in row.problem
+    assert isinstance(agent, AgentInfo)
+    assert key not in agent.usage
+    assert address_part not in agent.usage
+    assert key not in caplog.text
+    assert address_part not in caplog.text
 
 
 def test_an_agent_s_answer_carries_its_usage_line(harness: Harness) -> None:

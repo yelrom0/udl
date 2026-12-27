@@ -57,6 +57,7 @@ from udl.plugins.apps.orch.models import (
     AgentStatus,
     HostName,
     Key,
+    Markdown,
     ModelOutageShape,
     QueueEntry,
     Title,
@@ -120,7 +121,7 @@ class Said(AgentEvent):
     transcript, so a page that draws a chat draws both sides of it."""
 
     kind: Literal["said"] = "said"
-    text: str
+    text: Markdown
     """What they said."""
 
 
@@ -285,7 +286,7 @@ class Agent(_Model):
     """What it may do for its reports, when it is a manager (O-D10)."""
     projects: list[Name] = Field(default_factory=list)
     """The projects it works (empty: all of them)."""
-    brief: str = ""
+    brief: Markdown = ""
     """What it is told of itself, as markdown, added to its instructions."""
     max_nudges: PositiveInt = 3
     """How many times it may be nudged towards finishing a task before a person is asked."""
@@ -601,7 +602,7 @@ class SetAgentRequest(_Model):
     """What it may do for its reports, when it is a manager."""
     projects: list[Name] | None = None
     """The projects it works (empty: all of them)."""
-    brief: str | None = None
+    brief: Markdown | None = None
     """What it is told of itself, as markdown."""
     max_nudges: PositiveInt | None = None
     """How many times it may be nudged before a person is asked."""
@@ -683,7 +684,7 @@ class SendRequest(_Model):
 
     agent: Name
     """The agent whose session it is."""
-    text: str
+    text: Markdown
     """What is said (markdown)."""
     delivery: Literal["turn", "steer"] = "turn"
     """How it is given: as a turn of its own, or steered into the running one."""

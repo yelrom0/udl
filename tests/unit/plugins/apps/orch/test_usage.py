@@ -464,6 +464,29 @@ def test_the_provider_s_count_is_the_free_agent_s_own_and_a_paid_agent_keeps_its
     assert by["ernie-c"].free.left == ALLOWANCE_DEFAULT - 7
 
 
+def test_a_row_whose_provider_could_not_be_read_says_why_and_is_unknown() -> None:
+    """(27.17: not knowing a provider's usage is `unknown`, not `out` — `out` means the quota is
+    used up; the row's line and `problem` say why.)"""
+    records = _records()
+    problem = "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
+    rows = asyncio.run(
+        usage_of_all(
+            records,
+            [agent("deepseek-b", model="openrouter-ds-b/deepseek/chat")],
+            problem_for={"openrouter-ds-b": problem},
+            sessions=_sessions(records),
+            clock=clock(),
+        )
+    )
+
+    found = rows[0]
+    assert found.problem == problem
+    assert found.line == problem
+    assert "udl has no key for openrouter-ds-b" in found.line
+    assert "Add or change an AI provider" in found.line
+    assert found.state == "unknown"
+
+
 def test_the_all_time_totals_are_over_every_session() -> None:
     found = measured(
         usage_event(at=NOW - timedelta(days=1)),
@@ -651,6 +674,29 @@ def test_a_turn_from_before_midnight_is_not_today() -> None:
 # ---------------------------------------------------------------------------------------------
 # A limited session
 # ---------------------------------------------------------------------------------------------
+
+
+def test_a_limited_session_is_out_even_when_its_provider_could_not_be_read() -> None:
+    """(27.17: a limited session is known to be `out` whatever its provider says, with the
+    problem beside it; `unknown` is only when nothing is known.)"""
+    records = _records()
+    sessions = _Sessions(records, {"deepseek-b": [usage_event()]})
+    sessions.limited("deepseek-b", NOW + timedelta(hours=2))
+    problem = "udl cannot read the provider openrouter-ds-b: refused"
+    found = asyncio.run(
+        usage_of(
+            records,
+            agent(model="openrouter-ds-b/deepseek/chat"),
+            sessions=sessions,
+            clock=clock(),
+            problem=problem,
+        )
+    )
+
+    assert found.limited_until == NOW + timedelta(hours=2)
+    assert found.problem == problem
+    assert found.line == problem
+    assert found.state == "out"
 
 
 def test_a_limited_session_is_out_and_says_when_it_is_back() -> None:

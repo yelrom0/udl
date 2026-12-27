@@ -11,10 +11,14 @@ import { defineConfig, type Plugin } from "vite";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 function apiDocs(): Plugin {
+	let outDir = resolve(repo, "src/udl/interfaces/web/dist");
 	return {
 		name: "udl-api-docs",
+		configResolved(config) {
+			outDir = resolve(config.root, config.build.outDir);
+		},
 		closeBundle() {
-			const out = resolve(repo, "src/udl/interfaces/web/dist/api-docs");
+			const out = resolve(outDir, "api-docs");
 			mkdirSync(out, { recursive: true });
 			const listed = JSON.parse(
 				readFileSync(resolve(repo, "web/packages/shell/api-docs/files.json"), "utf8"),

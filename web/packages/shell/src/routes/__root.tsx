@@ -18,10 +18,10 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
+import { Icon } from "@udl/ui";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
-import { Icon } from "../components/Icon";
 import { Logo } from "../components/Logo";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";

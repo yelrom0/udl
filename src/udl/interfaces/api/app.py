@@ -102,6 +102,7 @@ _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DATABASE_ERROR: 503,
     ErrorCode.DUPLICATE_KEY: 409,  # (a name another record has)
     ErrorCode.SECRET_STORE_ERROR: 503,
+    ErrorCode.MISSING_SECRET: 503,
     ErrorCode.TEMPLATE_FAILED: 400,
     ErrorCode.REAUTH_REQUIRED: 409,  # (the account needs connecting again)
     ErrorCode.INVALID_FILTER: 400,

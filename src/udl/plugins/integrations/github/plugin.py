@@ -35,9 +35,11 @@ from urllib.parse import urlsplit
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
-# Local Imports
 from udl.automations.events import EventType
 from udl.clock import Clock, pause
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.http import HttpClientFactory
 from udl.plugins.integrations.base import (
@@ -363,7 +365,7 @@ class CommentInfo(_Model):
     """Its id (GitHub's)."""
     author: str
     """Who wrote it."""
-    body: str
+    body: Markdown
     """What they said."""
     is_bot: bool = False
     """Whether it was a bot (a login ending in [bot])."""
@@ -437,7 +439,7 @@ class ReviewInfo(_Model):
     """Its verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or PENDING."""
     author: str = ""
     """Who wrote it."""
-    body: str | None = None
+    body: Markdown | None = None
     """What they said."""
     submitted_at: AwareDatetime | None = None
     """When they submitted it."""
@@ -456,7 +458,7 @@ class ReviewInfo(_Model):
 class PullDetail(PullInfo):
     """A pull request, with what its page shows."""
 
-    body: str | None = None
+    body: Markdown | None = None
     """What it says."""
     mergeable: bool | None = None
     """Whether GitHub says it may be merged (None: it is still working it out)."""
@@ -489,7 +491,7 @@ class IssueInfo(_Model):
     """Its title."""
     state: str
     """Whether it is open or closed."""
-    body: str | None = None
+    body: Markdown | None = None
     """What it says (None: nothing)."""
     author: str = ""
     """Who opened it."""
@@ -683,7 +685,7 @@ class OpenPullRequest(_Model):
     pull is already open)."""
     base: str | None = None
     """The branch to merge into (none: the repository's default branch)."""
-    body: str | None = None
+    body: Markdown | None = None
     """What it says."""
     draft: bool = False
     """Whether to open it as a draft (a pull already open for that head cannot be made one:
@@ -697,7 +699,7 @@ class CommentRequest(_Model):
     """The repository (owner/name), one of the account's."""
     number: int = Field(ge=1)
     """Its number."""
-    body: str
+    body: Markdown
     """What to say."""
 
 

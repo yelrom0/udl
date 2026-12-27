@@ -1,4 +1,5 @@
 import { KeyLink } from "../keyLink";
+import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { workspaceHref } from "../workspace";
 import { Card } from "./cards";
@@ -14,7 +15,7 @@ const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
 function Row({ action, project }: { readonly action: Action; readonly project: string }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0">
-			<span className="min-w-0 flex-1">
+			<span className="flex min-w-0 flex-1 flex-col gap-1">
 				{action.agent !== null ? (
 					<a
 						className="link link-hover"
@@ -25,6 +26,7 @@ function Row({ action, project }: { readonly action: Action; readonly project: s
 				) : (
 					<KeyLink kind="action" label={action.key} project={project} title={action.title} />
 				)}
+				{action.text !== "" && <Markdown compact lines={3} text={action.text} />}
 			</span>
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">

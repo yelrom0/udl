@@ -277,7 +277,14 @@ def _not_empty(text: str) -> str:
 
 
 Title = Annotated[str, StringConstraints(min_length=1), AfterValidator(_not_empty)]
-"""A title: not empty, not only spaces."""
+
+# (Text a page draws as markdown: the schema says so, so a generated page knows it.)
+Markdown = Annotated[str, Field(json_schema_extra={"format": "markdown"})]
+"""Text a page draws as markdown."""
+MarkdownSpec = Annotated[Spec, Field(json_schema_extra={"format": "markdown"})]
+"""A spec, as markdown (with the spec's limit)."""
+MarkdownText = Annotated[Text, Field(json_schema_extra={"format": "markdown"})]
+"""A short text, as markdown (with a line's limit)."""
 
 TAG_MAX: Final = 32
 """What a tag may be (characters): a word to search for, not a sentence."""
@@ -943,7 +950,7 @@ class Project(_Model):
     """What the project is called (unique; e.g. udl)."""
     title: Title
     """How it is shown (e.g. udl)."""
-    description: str = ""
+    description: Markdown = ""
     """What it is, in a line or two."""
     merge: MergePolicy = MergePolicy.HUMAN
     """Who merges a ready PR (O-D3)."""
@@ -951,7 +958,7 @@ class Project(_Model):
     """The branches after the repo's base, in order (e.g. ["rc", "main"]); empty for udl."""
     review_bot: str | None = None
     """The review bot's login, whose verdict a ready PR waits on (e.g. claude[bot])."""
-    rules: str = ""
+    rules: Markdown = ""
     """The ground rules, as markdown, given to every agent on this project."""
     auto_merge: bool = False
     """Whether a merger merges this project's ready pulls by itself (28.7; set only by
@@ -1121,7 +1128,7 @@ class Feature(_Model):
     """Its key within the project (`F-<n>`, or an imported key like `22`)."""
     title: Title
     """What it is, in a line."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """Its spec, as markdown."""
     status: FeatureStatus = "planned"
     """Where it is: its own setting, or what its tasks make it (orch.records)."""
@@ -1203,7 +1210,7 @@ class Task(_Model):
     """Its key within the project (`<feature key>.<n>`, or the key it was given)."""
     title: Title
     """What it is, in a line."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """Its spec, as markdown (its card, when it was imported)."""
     task_kind: TaskKind = "build"
     """What kind of work it is: a build, a person's, or a review's. (Not `kind`: a record's
@@ -1319,7 +1326,7 @@ class NoteInfo(_Model):
     """The note's id (what a reply names)."""
     note_kind: NoteKind
     """What kind of note it is."""
-    text: Spec
+    text: MarkdownSpec
     """What it says, as markdown."""
     author: Text = "udl"
     """Who wrote it: an agent, `user:<handle>`, or `udl`."""
@@ -1348,7 +1355,7 @@ class Action(_Model):
     """The project it belongs to."""
     title: Title
     """What is to be done, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown (what to do, and why)."""
     when: ActionWhen = ActionWhen.NOW
     """When it is due: now, after a task, or later."""
@@ -1362,7 +1369,7 @@ class Action(_Model):
     """The person it is for (`user:<handle>`), or None for whoever picks it up."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
-    result: str | None = None
+    result: Markdown | None = None
     """What came of it: the result of finishing it, or why it was dropped."""
     notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
     """What was said on it, oldest first (66.1)."""
@@ -1373,7 +1380,7 @@ class SetActionRequest(_Model):
 
     title: Title
     """What is to be done, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown."""
     when: ActionWhen = ActionWhen.NOW
     """When it is due: now, after a task, or later."""
@@ -1405,7 +1412,7 @@ class FinishActionRequest(_Model):
 
     key: Key
     """The action to finish (`A-<n>`)."""
-    result: str
+    result: Markdown
     """What came of it (written as a note on the task it is about)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1416,7 +1423,7 @@ class DropActionRequest(_Model):
 
     key: Key
     """The action to drop (`A-<n>`)."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it is dropped."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1451,7 +1458,7 @@ class ChatAbout(_Model):
     """The item it is about, as `task:<project>:<key>` (empty: no item)."""
     note: UUID | None = None
     """The note in the thread it was opened from, when one was."""
-    quote: str = ""
+    quote: Markdown = ""
     """The quoted text, when the chat was opened from a selection."""
 
 
@@ -1480,7 +1487,7 @@ class Question(_Model):
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
     """What it is, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown."""
     options: list[str] = Field(default_factory=list[str])
     """The answers it offers, when it offers any."""
@@ -1490,11 +1497,11 @@ class Question(_Model):
     """The task it was asked in (a blocking one moves it to `blocked`)."""
     state: QuestionState = QuestionState.OPEN
     """Where it is: open, answered or closed."""
-    answer: str | None = None
+    answer: Markdown | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
     """Who answered it: an agent's name, or `user:<handle>`."""
-    outcome: str | None = None
+    outcome: Markdown | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
     """Whether it was passed up from the agent it was asked of."""
@@ -1503,7 +1510,7 @@ class Question(_Model):
 class Message(_Model):
     """One thing said on a question (28.1): the question's own text first, then follow-ups."""
 
-    text: str
+    text: Markdown
     """What it says, as markdown."""
     author: str = ""
     """Who said it: an agent's name, `user:<handle>`, or `udl`."""
@@ -1542,7 +1549,7 @@ class AskRequest(_Model):
     """The task it is asked in."""
     title: Title
     """What it is, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown (what it needs to know, and why it cannot go on)."""
     options: list[str] = Field(default_factory=list[str])
     """The answers it offers, when it offers any."""
@@ -1561,7 +1568,7 @@ class BlockRequest(_Model):
 
     task: Key
     """The task that cannot go on."""
-    reason: str
+    reason: Markdown
     """What is needed, and why the agent cannot do it itself."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1572,7 +1579,7 @@ class AnswerRequest(_Model):
 
     key: Key
     """The question to answer (`Q-<n>`)."""
-    answer: str
+    answer: Markdown
     """The answer."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1583,7 +1590,7 @@ class ReplyRequest(_Model):
 
     key: Key
     """The question to reply on (`Q-<n>`)."""
-    text: str
+    text: Markdown
     """What it says, as markdown."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1605,7 +1612,7 @@ class CloseQuestionRequest(_Model):
 
     key: Key
     """The question to close (`Q-<n>`)."""
-    outcome: str
+    outcome: Markdown
     """What was done about it instead."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1668,7 +1675,7 @@ class PushRequest(_Model):
     """The task whose work it is."""
     title: Title | None = None
     """The pull's title (None: the task's own)."""
-    body: Text | None = None
+    body: Markdown | None = None
     """What the pull says, as markdown (the task's key is added to it)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1807,7 +1814,7 @@ class StopGateRequest(_Model):
 
     job: UUID
     """The job's id."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it was stopped (kept in the job's `why`)."""
 
 
@@ -1857,7 +1864,7 @@ class StopTestRequest(_Model):
 
     test: UUID
     """udl's id for it."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it was stopped."""
 
 
@@ -1938,7 +1945,7 @@ class MyTaskNote(_Model):
 
     note_kind: NoteKind
     """What kind of note it is; `system` is what udl itself writes."""
-    text: str
+    text: Markdown
     """What it says, as markdown."""
     author: str
     """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
@@ -1955,11 +1962,11 @@ class MyTaskResponse(_Model):
 
     task: QueueEntry | None = None
     """The task it is in progress on, or the first on its queue; None when there is none."""
-    feature_spec: Spec = ""
+    feature_spec: MarkdownSpec = ""
     """The spec of the feature the task is part of (empty when there is no task)."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """The task's own spec."""
-    rules: Spec = ""
+    rules: MarkdownSpec = ""
     """The project's rules: the ground rules every agent on it is given."""
     notes: list[MyTaskNote] = Field(default_factory=list[MyTaskNote])
     """The task's notes, oldest first."""
@@ -2032,7 +2039,7 @@ class ReviewItem(_Model):
 
     number: str = ""
     """Its number in the comment (`1`, or empty for a row without one)."""
-    text: str
+    text: Markdown
     """What the item is, as the bot wrote it (its status word left out)."""
     status: ReviewStatus = ReviewStatus.OPEN
     """Where it is; anything but `fixed` keeps the pull from being ready."""
@@ -2096,7 +2103,7 @@ class ReviewRequest(_Model):
     """The task whose pull it is."""
     verdict: ManagerVerdict
     """`approve`, or `changes`."""
-    reasons: str = ""
+    reasons: Markdown = ""
     """Why, as markdown: what it checked, or the changes it wants."""
     head: str | None = None
     """The commit it read (None: the pull's head as udl last read it)."""
@@ -2115,7 +2122,7 @@ class Reviewed(_Model):
     """The commit it is about."""
     verdict: ManagerVerdict
     """What the manager says."""
-    reasons: str = ""
+    reasons: Markdown = ""
     """Why."""
     state: State | None = None
     """Where the task is after it: `in_progress` when a merger asked changes of a ready pull
@@ -2155,7 +2162,7 @@ class ReadyRequest(_Model):
 
     key: Key
     """The task whose pull is ready (`27.6`)."""
-    note: Spec = ""
+    note: MarkdownSpec = ""
     """What to write as the task's `progress` note (empty: a line saying it is ready)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -2567,7 +2574,7 @@ class PromoteRequest(_Model):
 
     tasks: list[Key]
     """The tasks the promotion carried."""
-    note: Spec = ""
+    note: MarkdownSpec = ""
     """What to write as each task's note (empty: a line saying it was promoted)."""
     project: Name | None = None
     """The project they are in (None: the only one, while udl has one)."""
@@ -2637,7 +2644,7 @@ class SetProjectRequest(_Model):
     """The project's name (what it is found, and set, by)."""
     title: Title | None = None
     """How it is shown (needed when it is a new project)."""
-    description: str | None = None
+    description: Markdown | None = None
     """What it is, in a line or two."""
     merge: MergePolicy | None = None
     """Who merges a ready PR (O-D3)."""
@@ -2645,7 +2652,7 @@ class SetProjectRequest(_Model):
     """The branches after the repo's base, in order (e.g. ["rc", "main"])."""
     review_bot: str | None = None
     """The review bot's login, whose verdict a ready PR waits on (e.g. claude[bot])."""
-    rules: str | None = None
+    rules: Markdown | None = None
     """The ground rules, as markdown, given to every agent on this project."""
     auto_merge: bool | None = None
     """Whether a merger merges this project's ready pulls (28.7): kept as it is, and a change is
@@ -2916,7 +2923,7 @@ class SetFeatureRequest(_Model):
     """Its key within the project (`F-<n>`, or an imported key like `22`)."""
     title: Title | None = None
     """What it is, in a line (needed when it is a new feature)."""
-    spec: Spec | None = None
+    spec: MarkdownSpec | None = None
     """Its spec, as markdown."""
     status: FeatureStatus | None = None
     """Where it is: its own setting, or what its tasks make it."""
@@ -3258,7 +3265,7 @@ class SetTaskRequest(_Model):
     """The feature it is part of (needed when it is a new task)."""
     title: Title | None = None
     """What it is, in a line (needed when it is a new task)."""
-    spec: Spec | None = None
+    spec: MarkdownSpec | None = None
     """Its spec, as markdown."""
     needs: list[Key] | None = None
     """The tasks that must be done first, by key."""
@@ -3282,7 +3289,7 @@ class MoveTaskRequest(_Model):
     """The task's key."""
     to: State
     """The state it is moving to."""
-    note: Text = ""
+    note: MarkdownText = ""
     """What it waits on, or why it was cancelled or moved."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
@@ -3293,7 +3300,7 @@ class Split(_Model):
 
     title: Title
     """What it is, in a line."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """Its spec, as markdown."""
 
 
@@ -3414,7 +3421,7 @@ class AddNoteRequest(_Model):
     """What it hangs on."""
     owner: Key
     """What it hangs on: a task's or a feature's key."""
-    text: Spec
+    text: MarkdownSpec
     """The note, as markdown."""
     note_kind: NoteKind = NoteKind.PROGRESS
     """What kind of note it is (not `system`: that is udl's own)."""
@@ -3630,6 +3637,7 @@ ReportText = Annotated[
     str,
     StringConstraints(min_length=1, max_length=REPORT_MAX_BYTES),
     AfterValidator(_report_size),
+    Field(json_schema_extra={"format": "markdown"}),
 ]
 """A report's text: markdown, 1 to 16 KiB."""
 

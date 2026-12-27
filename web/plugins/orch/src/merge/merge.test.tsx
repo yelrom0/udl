@@ -549,6 +549,24 @@ describe("To action (29.8)", () => {
 		expect(document.getElementById("A-1")?.textContent).toContain("Look at the pull");
 		expect(screen.getByText("A-1")).toBeTruthy();
 	});
+
+	it("says beside a to-do how many others its task still has, and nothing at zero", () => {
+		const fake = draw();
+		const { rerender } = render(
+			<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />,
+		);
+		expect(screen.queryByText(/more for/)).toBeNull();
+
+		rerender(
+			<Actions
+				actions={[ACTION, { ...ACTION, key: "A-2", title: "Another thing" }]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		expect(screen.getAllByText("1 more for 29.3")).toHaveLength(2);
+	});
 });
 
 /** The inbox page's answer, with `actions`. */

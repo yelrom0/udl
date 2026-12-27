@@ -1,5 +1,6 @@
 @import "./fonts/inter/fonts.css";
 @import "tailwindcss";
+@source "../../ui/src";
 @plugin "daisyui" {
 	themes:
 		light --default,

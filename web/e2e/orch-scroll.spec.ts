@@ -83,7 +83,7 @@ test("coming in at the twentieth to-do's address scrolls it into view in the sha
 	await page.route("**/plugins/orch/inbox", (route) =>
 		route.fulfill({ json: inboxBody(actions(20)) }),
 	);
-	await gotoWorkspace(page, "/ui/p/orch/actions#A-20");
+	await gotoWorkspace(page, "/ui/p/orch/actions?project=udl#A-20");
 	const last = page.locator("#A-20");
 	await expect(last).toBeVisible();
 	await expect(last).toBeInViewport();

@@ -81,4 +81,18 @@ describe("the fallback models list (44.2)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Remove three" }));
 		expect(screen.getByTestId("value").textContent).toBe("two");
 	});
+
+	it("ignores an empty add, unrelated keys and drag end", () => {
+		render(<Harness />);
+		fireEvent.click(screen.getByRole("button", { name: "Add fallback" }));
+		expect(screen.getByTestId("value").textContent).toBe("two,three");
+		fireEvent.keyDown(screen.getByRole("button", { name: "Move three up" }), { key: "Enter" });
+		fireEvent.keyDown(screen.getByRole("button", { name: "Move three down" }), { key: "Enter" });
+		const list = within(screen.getByRole("list", { name: "Fallbacks in order" }));
+		const from = list.getByRole("listitem", { name: "two" });
+		fireEvent.dragStart(from);
+		fireEvent.dragEnd(from);
+		fireEvent.drop(list.getByRole("listitem", { name: "three" }));
+		expect(screen.getByTestId("value").textContent).toBe("two,three");
+	});
 });

@@ -216,7 +216,7 @@ describe("the inbox (29.3)", () => {
 		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
 	});
 
-	it("draws a blocking question's text as markdown: a list, a table and a command", async () => {
+	it("draws a blocking question's text as a three-line markdown preview", async () => {
 		const text = [
 			"- first item",
 			"- second item",
@@ -233,9 +233,9 @@ describe("the inbox (29.3)", () => {
 
 		const pinned = card("Blocking");
 		expect(pinned.querySelector("ul li")?.textContent).toContain("first item");
-		expect(pinned.querySelector(".udl-table-wrap table")).not.toBeNull();
-		expect(pinned.querySelector(".udl-code-command")).not.toBeNull();
-		expect(pinned.textContent).toContain("udl serve");
+		expect(pinned.querySelector(".udl-md-lines-3")).not.toBeNull();
+		expect(pinned.querySelector(".udl-table-wrap table")).toBeNull();
+		expect(pinned.querySelector(".udl-code-command")).toBeNull();
 	});
 
 	it("pins a blocking question on top, with its options as one-click answers", async () => {

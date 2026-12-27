@@ -35,6 +35,7 @@ describe("ErrorCard", () => {
 
 	it("says what a value that is not an error is", () => {
 		expect(describeError("something odd").message).toBe("something odd");
+		expect(describeError({ info: { message: 5 } }).message).toBe("[object Object]");
 	});
 
 	it("tries again when it is asked to", () => {

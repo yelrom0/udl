@@ -44,9 +44,11 @@ from pydantic import (
     field_validator,
 )
 
-# Local Imports
 from udl.clock import Clock
 from udl.config import Duration
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.errors import ErrorCode, PluginError, UDLError
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits, unit_name
 from udl.plugins.requirements import Requirement
@@ -369,7 +371,7 @@ class RunnerModel(_Model):
     """What it is called in a SessionSpec (what the harness takes)."""
     name: str
     """What a person reads."""
-    description: str | None = None
+    description: Markdown | None = None
     """What it is for, when the runner says."""
 
 

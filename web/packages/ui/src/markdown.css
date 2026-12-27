@@ -389,3 +389,40 @@
 .udl-md-compact .udl-table-wrap {
 	border-radius: 0.4rem;
 }
+
+.udl-md-inline {
+	display: inline;
+	max-width: none;
+	font-size: inherit;
+	line-height: inherit;
+}
+
+.udl-md-inline > p {
+	display: inline;
+	margin: 0;
+}
+
+.udl-md.udl-md-lines {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.udl-md.udl-md-lines .contents > * {
+	display: block;
+}
+
+.udl-md-lines-1 {
+	-webkit-line-clamp: 1;
+	line-clamp: 1;
+}
+
+.udl-md-lines-2 {
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+}
+
+.udl-md-lines-3 {
+	-webkit-line-clamp: 3;
+	line-clamp: 3;
+}

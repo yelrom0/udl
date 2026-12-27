@@ -1523,6 +1523,157 @@ async def test_a_cancel_of_close_still_closes_everything_and_comes_out(tmp_path:
     lock.release()
 
 
+async def test_an_audit_write_held_across_close_is_written_and_closes_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(A stream write that borrowed the service's connection while it was open finishes
+    across close; the last writer closes the database and the chain verifies.)"""
+    from udl.audit.chain import verify_entries
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+    from udl.audit.operations import StreamAuditRequest
+
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    writer = asyncio.create_task(
+        service.audit_stream(False, StreamAuditRequest(stream="/x", permission="events.read"))
+    )
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(service.close(), timeout=5)
+    assert service.db.is_connected(service.db.primary)
+    assert lock.acquire() is True
+    lock.release()
+    release.set()
+    await asyncio.wait_for(writer, timeout=5)
+    assert not service.db.is_connected(service.db.primary)
+
+    await service.db.connect()
+    try:
+        log = AuditLog(service.db, "hub")
+        entries = await log.entries()
+        assert [entry.action for entry in entries][-1] == "stream.closed"
+        verify_entries(entries, "hub", (await log.genesis()).digest())
+    finally:
+        await service.db.close()
+
+
+async def test_two_audit_writers_held_across_close_are_written_and_close_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.chain import verify_entries
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+    from udl.audit.operations import StreamAuditRequest
+
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    original = AuditLog.append
+    arrived = 0
+    both = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal arrived
+        arrived += 1
+        if arrived == 2:
+            both.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    request = StreamAuditRequest(stream="/x", permission="events.read")
+    first = asyncio.create_task(service.audit_stream(False, request))
+    second = asyncio.create_task(service.audit_stream(False, request))
+    await asyncio.wait_for(both.wait(), timeout=5)
+    await asyncio.wait_for(service.close(), timeout=5)
+    assert service.db.is_connected(service.db.primary)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
+    assert not service.db.is_connected(service.db.primary)
+
+    await service.db.connect()
+    try:
+        log = AuditLog(service.db, "hub")
+        entries = await log.entries()
+        assert [entry.action for entry in entries].count("stream.closed") == 2
+        verify_entries(entries, "hub", (await log.genesis()).digest())
+    finally:
+        await service.db.close()
+    assert lock.acquire() is True
+    lock.release()
+
+
+async def test_a_close_cancelled_while_an_audit_writer_holds_the_connection_lets_it_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.chain import verify_entries
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+    from udl.audit.operations import StreamAuditRequest
+
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    writer = asyncio.create_task(
+        service.audit_stream(False, StreamAuditRequest(stream="/x", permission="events.read"))
+    )
+    await asyncio.wait_for(started.wait(), timeout=5)
+    original_accounts_close = service.accounts.close
+    blocked = asyncio.Event()
+
+    async def slow_accounts_close() -> None:
+        blocked.set()
+        await asyncio.sleep(60)
+        await original_accounts_close()
+
+    monkeypatch.setattr(service.accounts, "close", slow_accounts_close)
+    closing = asyncio.create_task(service.close())
+    await asyncio.wait_for(blocked.wait(), timeout=5)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert lock.acquire() is True
+    lock.release()
+    assert service._audit_db_lock.locked() is False  # pyright: ignore[reportPrivateUsage]
+    release.set()
+    await asyncio.wait_for(writer, timeout=5)
+    assert not service.db.is_connected(service.db.primary)
+
+    await service.db.connect()
+    try:
+        log = AuditLog(service.db, "hub")
+        entries = await log.entries()
+        assert [entry.action for entry in entries][-1] == "stream.closed"
+        verify_entries(entries, "hub", (await log.genesis()).digest())
+    finally:
+        await service.db.close()
+
+
 async def test_a_service_made_from_the_settings_alone_uses_udl_s_own_plugins() -> None:
     # The default settings: the user's SQLite database (in the isolated data dir).
     async with UDLService(Settings()) as service:

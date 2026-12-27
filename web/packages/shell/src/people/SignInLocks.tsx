@@ -7,10 +7,10 @@
  * client addresses, each in its own list, with a button to unlock it.
  */
 
+import { TimeAgo } from "@udl/ui";
 import type { JsonObject, JsonValue, OperationViewProps } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { TimeAgo } from "../components/TimeAgo";
 import { saidBy } from "../generated/run";
 
 interface LockedAccount {

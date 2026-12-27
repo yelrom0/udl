@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Self
 from pydantic import BaseModel, ConfigDict, RootModel, SecretStr, StringConstraints
 
 # Local Imports
-from udl.errors import ConfigError, SecretStoreError
+from udl.errors import ConfigError, MissingSecretError
 from udl.plugins.requirements import Requirement, unmet
 from udl.plugins.ui.base import UIBundle
 
@@ -251,13 +251,13 @@ async def store_secrets[M: BaseModel](model: M, store: SecretStore, prefix: Secr
 
 async def load_secrets[M: BaseModel](model: M, store: SecretStore) -> M:
     """`model` with each KeptSecret in it (its own fields', and its models') replaced by the
-    secret `store` has. Raises SecretStoreError when the store has lost one."""
+    secret `store` has. Raises MissingSecretError when the store has lost one."""
     changes: dict[str, Any] = {}
     for name, value in model:
         if isinstance(value, KeptSecret):
             secret = await store.get(value.secret)
             if secret is None:
-                raise SecretStoreError(
+                raise MissingSecretError(
                     f"The secret store has no {value.secret} (it was kept on another machine, or "
                     "deleted)",
                     hint="Set it again (connect the account again).",

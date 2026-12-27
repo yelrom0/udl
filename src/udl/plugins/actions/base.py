@@ -36,11 +36,13 @@ from pydantic import (
     ValidationError,
 )
 
-# Local Imports
 from udl.automations.events import Event, EventType
 from udl.automations.templates import Templates
 from udl.clock import Clock
 from udl.config import Duration
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record
 from udl.errors import ActionFailed, ConfigError
@@ -298,7 +300,7 @@ class Action(Record):
 
     name: Name
     """Its name."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     plugin: Annotated[str, StringConstraints(min_length=1)]
     """Its kind: the action plugin that runs it (script, operation, webhook, emit, notify...)."""

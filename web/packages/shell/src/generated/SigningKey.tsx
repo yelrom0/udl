@@ -1,8 +1,8 @@
 /** The signing key of a GitHub account: make, replace, remove, or only read it. */
 
 import type { UdlApi } from "@udl/api";
+import { TimeAgo } from "@udl/ui";
 import { useState } from "react";
-import { TimeAgo } from "../components/TimeAgo";
 import { ConfirmationCancelled } from "../stores/confirmation";
 import { ask } from "../stores/confirms";
 import { confirming, saidBy } from "./run";

@@ -1,6 +1,7 @@
 import { Card } from "../inbox/cards";
 import { Pinned, type QuestionProps, QuestionRow, threadOf } from "../inbox/questions";
 import { KeyLink } from "../keyLink";
+import { Markdown } from "../markdown";
 import type { Question } from "../model";
 
 /**
@@ -22,12 +23,12 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 				{question.title}
 			</a>
 			{outcome !== "" && (
-				<p className="text-sm opacity-80">
+				<div className="text-sm opacity-80">
 					{question.answered_by !== null && question.answered_by !== ""
 						? `${question.answered_by}: `
 						: ""}
-					{outcome}
-				</p>
+					<Markdown lines={3} text={outcome} />
+				</div>
 			)}
 		</li>
 	);

@@ -13,10 +13,13 @@ import {
 	featureInfoOf,
 	inboxOf,
 	isAbove,
+	isOver,
 	isQuestionKey,
 	machinesOf,
 	mergeListOf,
 	movesFrom,
+	openPullsOf,
+	openTaskOf,
 	POINTS,
 	progressBar,
 	progressOf,
@@ -33,6 +36,36 @@ import {
 	usageOf,
 	usagesOf,
 } from "./model";
+
+describe("reading open tasks and pulls", () => {
+	it("keeps only known waits and nulls for missing fields", () => {
+		const wait = openTaskOf({ waits_for: "tests", since: "x" });
+		expect(wait.waits_for).toBe("tests");
+		expect(wait.since).toBe("x");
+		expect(wait.job).toBeNull();
+		expect(openTaskOf({ waits_for: "other" }).waits_for).toBeNull();
+		expect(openTaskOf({ waits_for: "answer" }).waits_for).toBe("answer");
+	});
+
+	it("maps open pulls and skips rows without a task", () => {
+		const pulls = openPullsOf({
+			ready: [{ task: "", project: "p", number: 1, url: "u" }],
+			coming: [],
+			held: [{ task: "T", project: "p", number: 2, url: "u2" }],
+		} as never);
+		expect(pulls["p/T"]?.number).toBe(2);
+		expect(pulls["p/"]).toBeUndefined();
+	});
+
+	it("reads sessions, task info and endings at their edges", () => {
+		expect(isOver(null)).toBe(false);
+		expect(isOver(chatOf({ state: "ended" }))).toBe(true);
+		expect(isOver(chatOf({ state: "failed" }))).toBe(true);
+		expect(isOver(chatOf({ state: "waiting" }))).toBe(false);
+		expect(sessionOfTask({ items: [{ session: null }] }, "T")).toBeNull();
+		expect(taskInfoOf(undefined, []).feature).toBeNull();
+	});
+});
 
 describe("reading an answer", () => {
 	it("reads an inbox, and nothing at all from nothing", () => {
