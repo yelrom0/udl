@@ -536,3 +536,51 @@ async def test_a_hub_level_record_is_heard_by_a_hub_admin_only(
     assert [one["data"] for one in heard] == [
         {"workspace": "hub:", "kind": "user", "resource": "hub"}
     ]
+
+
+async def test_events_stream_ended_before_its_first_item_leaves_no_listeners(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from starlette.requests import Request
+
+    import udl.interfaces.streams as streams
+    from udl.errors import NotAllowed
+    from udl.interfaces.api.routes import events as events_module
+    from udl.interfaces.api.routes.events import events_stream
+
+    async def refuse(*args: object, **kwargs: object) -> None:
+        raise NotAllowed("refused")
+
+    async def no_choices(service: object) -> None:
+        return None
+
+    async def stalled(*sources: object) -> AsyncIterator[object]:
+        # The pump tasks cancelled before their first step: the sources never run.
+        await asyncio.Event().wait()
+        yield
+
+    monkeypatch.setattr(streams, "_check_stream", refuse)
+    monkeypatch.setattr(streams, "_audit_stream_choices", no_choices)
+    monkeypatch.setattr(events_module, "_merged", stalled)
+    service = app.state.service
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/events/stream",
+        "raw_path": b"/events/stream",
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1:8765")],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+        "app": app,
+    }
+    for _ in range(100):
+        request = Request(scope)
+        stream = events_stream(request, service, types="*", runs=True)
+        assert await anext(stream, None) is None
+        await stream.aclose()
+        assert service.bus.listener_count == 0
+        assert len(service.db.changes._queues) == 0

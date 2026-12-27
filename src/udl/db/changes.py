@@ -40,6 +40,7 @@ __all__ = [
     "ChangeFeed",
     "ChangeKind",
     "ChangeNotice",
+    "Listening",
     "change_resource",
     "drawn_kinds",
     "drawn_kinds_for",
@@ -65,6 +66,44 @@ class ChangeNotice(BaseModel):
     workspace: str
     kind: str
     resource: str
+
+
+class Listening[T]:
+    """A live listener: registered when it is made, and forgotten when it ends or is closed.
+
+    Closing works whether or not it was ever read, and twice does no harm. `aclosing(…)` and
+    `await listener.aclose()` both use it."""
+
+    def __init__(self, source: AsyncGenerator[T], forget: Callable[[], None]) -> None:
+        self._source = source
+        self._forget = forget
+        self._closed = False
+
+    def __aiter__(self) -> Listening[T]:
+        return self
+
+    async def __anext__(self) -> T:
+        try:
+            return await anext(self._source)
+        except StopAsyncIteration:
+            self._finish()
+            raise
+        except asyncio.CancelledError:
+            self._finish()
+            raise
+
+    def _finish(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._forget()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        try:
+            await self._source.aclose()
+        finally:
+            self._finish()
 
 
 type ResourceOf = Callable[[DBManager, Record], Awaitable[str | None]]
@@ -404,7 +443,7 @@ class ChangeFeed:
             listener.waiting[notice] = at
             listener.queue.put_nowait(notice)
 
-    def notices(self) -> AsyncGenerator[ChangeNotice]:
+    def notices(self) -> Listening[ChangeNotice]:
         """Every notice published after this listener started: the listener is registered at
         the call, so nothing published after it returns is missed before the first read."""
         started = asyncio.get_running_loop().time()
@@ -414,6 +453,9 @@ class ChangeFeed:
             started,
         )
         self._queues.add(listener)
+
+        def forget() -> None:
+            self._queues.discard(listener)
 
         async def found() -> AsyncGenerator[ChangeNotice]:
             try:
@@ -429,9 +471,9 @@ class ChangeFeed:
                     if at is not None and at >= started:
                         yield item
             finally:
-                self._queues.discard(listener)
+                forget()
 
-        return found()
+        return Listening(found(), forget)
 
     @property
     def is_closed(self) -> bool:

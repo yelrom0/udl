@@ -753,3 +753,39 @@ async def test_an_event_another_udl_published_sends_one_workspace_reload_hint(
         await asyncio.wait_for(task, 1)
 
     assert [(n.workspace, n.kind, n.resource) for n in heard] == [("default", "*", "*")]
+
+
+async def test_a_listener_made_and_closed_without_a_read_leaves_nothing(bus: EventBus) -> None:
+    stream = bus.notices()
+    assert len(bus._listeners) == 1
+    await stream.aclose()
+    assert len(bus._listeners) == 0
+
+
+async def test_closing_a_bus_listener_twice_does_no_harm(bus: EventBus) -> None:
+    stream = bus.notices()
+    await stream.aclose()
+    await stream.aclose()
+    assert len(bus._listeners) == 0
+
+
+async def test_a_cancelled_bus_read_removes_the_listener(bus: EventBus) -> None:
+    stream = bus.notices()
+    waiting = asyncio.create_task(anext(stream))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert bus.listener_count == 0
+    await stream.aclose()
+
+
+async def test_a_bus_notice_is_heard_when_the_listener_is_registered_at_the_call(
+    bus: EventBus,
+) -> None:
+    stream = bus.notices()
+    await bus.publish(hello())
+    first = await asyncio.wait_for(anext(stream), 1)
+    await stream.aclose()
+    assert first.event is not None
+    assert first.event.type == "custom.hello"

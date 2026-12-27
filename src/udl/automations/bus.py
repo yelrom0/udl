@@ -43,7 +43,7 @@ from udl.automations.runs import ActionRun, RunStatus
 from udl.automations.subscriptions import Subscription, matches
 from udl.clock import Clock
 from udl.config import AutomationsSettings
-from udl.db.changes import ChangeNotice
+from udl.db.changes import ChangeNotice, Listening
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
@@ -400,12 +400,16 @@ class EventBus:
         """Tell the listeners a run was queued or changed (the runner does, at each step)."""
         self._notify(BusNotice(NoticeKind.RUN, run=run))
 
-    def notices(self, types: str = "*", runs: bool = True) -> AsyncGenerator[BusNotice]:
+    def notices(self, types: str = "*", runs: bool = True) -> Listening[BusNotice]:
         """What happens from now on: the events whose type `types` (a glob) matches, as they
         are stored and dispatched, and (with `runs`) their runs as they change, in order. A
         listener that falls behind loses the oldest and hears a LAGGED notice."""
         listener = _Listener(types=types, runs=runs)
         self._listeners.append(listener)
+
+        def forget() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
 
         async def found() -> AsyncGenerator[BusNotice]:
             try:
@@ -418,10 +422,9 @@ class EventBus:
                     while listener.queue:
                         yield listener.queue.popleft()
             finally:
-                if listener in self._listeners:
-                    self._listeners.remove(listener)
+                forget()
 
-        return found()
+        return Listening(found(), forget)
 
     def _tell(self, event: EventRecord) -> None:
         """Tell the listeners `event` was stored."""

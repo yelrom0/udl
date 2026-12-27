@@ -54,10 +54,9 @@ from udl.plugins.secrets.base import SecretStore
 from udl.plugins.ui.base import UIBundle
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from udl.automations.bus import BusNotice, EventBus
     from udl.core.service import UDLService
+    from udl.db.changes import Listening
     from udl.db.manager import DBManager
 
 # Any app: an app of any settings, as the supervisor and the context hold them. (Not
@@ -326,7 +325,7 @@ class AppSubscription:
         self._bus = bus
         self._pattern = pattern
         self._name = name
-        self._notices: AsyncGenerator[BusNotice] | None = None
+        self._notices: Listening[BusNotice] | None = None
         self._pulled: asyncio.Future[BusNotice] | None = None
 
     async def __aenter__(self) -> AppSubscription:
