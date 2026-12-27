@@ -322,6 +322,10 @@ class SecretStoreError(UDLError):
     code = ErrorCode.SECRET_STORE_ERROR
 
 
+class MissingSecretError(SecretStoreError):
+    """The secret store has no secret with that reference."""
+
+
 class TemplateFailed(ConfigError):
     """A template (an action's arguments, an AI prompt) cannot be rendered: it is not a template,
     names what the event does not have, or tries what the sandbox refuses."""

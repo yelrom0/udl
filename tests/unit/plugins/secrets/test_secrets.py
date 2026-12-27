@@ -351,10 +351,12 @@ async def test_a_model_whose_secrets_are_kept_already_is_left_as_it_is() -> None
 
 
 async def test_a_secret_the_store_lost_is_an_error_that_says_so() -> None:
+    from udl.errors import MissingSecretError
+
     store = MemorySecretStore(SecretsSettings(store="memory"))
     kept = Options(url="u", token=KeptSecret(secret=SecretRef("actions/a1/token")))
 
-    with pytest.raises(SecretStoreError, match="actions/a1/token"):
+    with pytest.raises(MissingSecretError, match="actions/a1/token"):
         await load_secrets(kept, store)
 
 
