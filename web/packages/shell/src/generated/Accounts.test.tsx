@@ -11,8 +11,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { components } from "@udl/api";
 import { FakeUdl } from "@udl/api/testing";
+import { act } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ConfirmHost } from "../components/ConfirmHost";
+import { publishChange } from "../plugins/changes";
 import { confirms } from "../stores/confirms";
 import { AccountsTab } from "./Accounts";
 import type { GeneratedPlugin } from "./spec";
@@ -121,6 +123,52 @@ describe("an integration's accounts", () => {
 			"textContent",
 			expect.stringContaining("the store is locked"),
 		);
+	});
+
+	it("clears a read's error on the next good read", async () => {
+		let broken = true;
+		const fake = draw();
+		fake.handle("list_accounts", () => {
+			if (broken) throw new Error("the store is locked");
+			return { accounts: [] };
+		});
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("the store is locked"),
+		);
+		broken = false;
+		act(() => {
+			publishChange({ workspace: "default", kind: "account", resource: "account:gmail:work" });
+		});
+		await waitFor(() => expect(screen.queryByText(/the store is locked/)).toBeNull());
+		expect(await screen.findByText("No accounts yet.")).toBeTruthy();
+	});
+
+	it("keeps what a check said when the accounts are read again", async () => {
+		let broken = false;
+		const fake = draw();
+		fake.handle("list_accounts", () => {
+			if (broken) throw new Error("the store is locked");
+			return { accounts: [account("gmail", "work")] };
+		});
+		fake.handle("check_account", () => {
+			throw new Error("the network is down");
+		});
+		await screen.findByText("gmail:work");
+		fireEvent.click(screen.getByRole("button", { name: "Check" }));
+		expect(await screen.findByText("the network is down")).toBeTruthy();
+		broken = true;
+		act(() => {
+			publishChange({ workspace: "default", kind: "account", resource: "account:gmail:work" });
+		});
+		expect(await screen.findByText(/the store is locked/)).toBeTruthy();
+		expect(screen.getByText("the network is down")).toBeTruthy();
+		broken = false;
+		act(() => {
+			publishChange({ workspace: "default", kind: "account", resource: "account:gmail:work" });
+		});
+		await waitFor(() => expect(screen.queryByText(/the store is locked/)).toBeNull());
+		expect(screen.getByText("the network is down")).toBeTruthy();
 	});
 
 	it("says an account that was never connected", async () => {

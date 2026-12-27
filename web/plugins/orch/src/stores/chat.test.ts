@@ -166,7 +166,7 @@ describe("the chat's store", () => {
 		});
 
 		expect(store.store.getState().chat).toBeNull();
-		expect(store.store.getState().error).toBe("There is no chat c-gone");
+		expect(store.store.getState().readError).toBe("There is no chat c-gone");
 		expect(localStorage.getItem("udl.orch.chat")).toBeNull();
 	});
 
@@ -379,7 +379,7 @@ describe("the chat's store", () => {
 		});
 		await store.pick("c-1");
 
-		expect(store.store.getState().error).toBe("the network is down");
+		expect(store.store.getState().readError).toBe("the network is down");
 		expect(store.store.getState().chats).toHaveLength(1);
 	});
 

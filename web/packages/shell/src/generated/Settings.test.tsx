@@ -330,6 +330,59 @@ describe("a plugin's settings", () => {
 		);
 	});
 
+	it("clears a read's error on the next good read", async () => {
+		let broken = true;
+		const fake = new FakeUdl().handle("get_plugin_settings", () => {
+			if (broken) throw new Error("the config file is broken");
+			return info();
+		});
+		render(<SettingsTab plugin={plugin()} api={fake.api()} />);
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("the config file is broken"),
+		);
+		broken = false;
+		act(() => {
+			publishChange({ workspace: "default", kind: "plugin_settings", resource: "workspace" });
+		});
+		await waitFor(() => expect(screen.queryByText(/the config file is broken/)).toBeNull());
+		expect(await screen.findByLabelText("label")).toBeTruthy();
+	});
+
+	it("keeps what Save said when the settings are read again", async () => {
+		let broken = false;
+		const fake = new FakeUdl().handle("get_plugin_settings", () => {
+			if (broken) throw new Error("the config file is broken");
+			return info();
+		});
+		fake.handle("set_plugin_settings", () => {
+			throw Object.assign(new Error("no"), {
+				info: { message: "it refused the settings", hint: "the key is too short" },
+			});
+		});
+		render(<SettingsTab plugin={plugin()} api={fake.api()} />);
+		await screen.findByLabelText("label");
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		const alerts = (): string =>
+			screen
+				.queryAllByRole("alert")
+				.map((one) => one.textContent ?? "")
+				.join(" ");
+		await waitFor(() => expect(alerts()).toContain("it refused the settings"));
+		broken = true;
+		act(() => {
+			publishChange({ workspace: "default", kind: "plugin_settings", resource: "workspace" });
+		});
+		expect(await screen.findByText(/the config file is broken/)).toBeTruthy();
+		expect(alerts()).toContain("it refused the settings");
+		broken = false;
+		act(() => {
+			publishChange({ workspace: "default", kind: "plugin_settings", resource: "workspace" });
+		});
+		await waitFor(() => expect(screen.queryByText(/the config file is broken/)).toBeNull());
+		expect(alerts()).toContain("it refused the settings");
+	});
+
 	it("keeps what is being typed when another save is announced, and can load it", async () => {
 		let label = "old";
 		const fake = new FakeUdl().handle("get_plugin_settings", () => ({

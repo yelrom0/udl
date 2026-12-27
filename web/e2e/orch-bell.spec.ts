@@ -80,7 +80,7 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await bell(page).click();
 	const link = page.getByRole("link", { name: new RegExp(`^${key}`) }).first();
 	await expect(link).toBeVisible();
-	await expect(link).toHaveAttribute("href", `/ui/w/default/p/orch/questions/${key}`);
+	await expect(link).toHaveAttribute("href", `/ui/w/default/p/orch/questions/${key}?project=udl`);
 
 	// (And answering it takes the count down again, without a reload.)
 	await call(page, "answer", { key, answer: "Yes" });

@@ -392,6 +392,28 @@ describe("the chat's panel", () => {
 		expect(await screen.findByText("the network is down")).toBeTruthy();
 	});
 
+	it("keeps what an action said when the chat is read again", async () => {
+		const { fake, props } = panel((name, request) => {
+			if (name === "orch_chat_send") {
+				throw new Error("the harness refused it");
+			}
+			return answered()(name);
+		});
+		render(<ChatPanel {...props} />);
+		const box = await screen.findByLabelText("Message");
+		fireEvent.change(box, { target: { value: "hello" } });
+		fireEvent.keyDown(box, { key: "Enter" });
+		expect(await screen.findByText("the harness refused it")).toBeTruthy();
+		const before = fake.calls.filter((one) => one.name === "orch_chat_get").length;
+		fake.emit("orch.chat.event", { chat: "c-1" });
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_chat_get").length).toBeGreaterThan(
+				before,
+			);
+		});
+		expect(screen.getByText("the harness refused it")).toBeTruthy();
+	});
+
 	it("offers no completions for plain words, and ignores Enter on an empty box", async () => {
 		const { props, fake } = panel(answered());
 		render(<ChatPanel {...props} />);

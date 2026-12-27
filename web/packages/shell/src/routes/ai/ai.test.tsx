@@ -1,7 +1,9 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPeopleForTests } from "../../people/store";
+import { publishChange } from "../../plugins/changes";
 import { onNavigate, routerNavigation } from "../../plugins/navigation";
 import { registerPlugins } from "../../plugins/shell";
 import { BASE } from "../../router";
@@ -71,7 +73,7 @@ vi.mock("../../plugins/load", () => ({
 }));
 
 function udl(
-	answers: (path: string) => Response | undefined,
+	answers: (path: string) => Response | Promise<Response> | undefined,
 	who: { people?: boolean; reads?: readonly string[] } = {},
 ): void {
 	const people = who.people ?? false;
@@ -192,6 +194,36 @@ describe("the AI page", () => {
 			target: { value: "model-399" },
 		});
 		expect(screen.getByRole("link", { name: "model-399" })).toBeTruthy();
+	});
+
+	it("keeps a read's error until the next good read", async () => {
+		let calls = 0;
+		const waiting: { resolve: ((response: Response) => void) | null } = { resolve: null };
+		udl((path) => {
+			if (path !== "/ai/models") return undefined;
+			calls += 1;
+			if (calls === 1) {
+				return answer(500, {
+					code: "udl_error",
+					message: "the models are down",
+					hint: null,
+					retry_after: null,
+					tool: null,
+				});
+			}
+			return new Promise<Response>((resolve) => {
+				waiting.resolve = resolve;
+			});
+		});
+		draw("/ui/ai");
+		expect(await screen.findByText("the models are down")).toBeTruthy();
+		act(() => {
+			publishChange({ workspace: "default", kind: "ai_provider", resource: "workspace" });
+		});
+		await waitFor(() => expect(calls).toBe(2));
+		expect(screen.getByText("the models are down")).toBeTruthy();
+		waiting.resolve?.(answer(200, { models: [], problems: [] }));
+		await waitFor(() => expect(screen.queryByText("the models are down")).toBeNull());
 	});
 
 	it("a provider that is down says so in the models place and still shows the rest", async () => {

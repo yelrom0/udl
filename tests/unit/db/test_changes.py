@@ -414,3 +414,31 @@ async def test_a_notice_is_heard_when_the_listener_is_registered_at_the_call() -
     await stream.aclose()
 
     assert first == ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")
+
+
+async def test_a_listener_made_and_closed_without_a_read_leaves_nothing() -> None:
+    feed = ChangeFeed()
+    stream = feed.notices()
+    assert feed.listener_count == 1
+    await stream.aclose()
+    assert feed.listener_count == 0
+
+
+async def test_closing_a_change_listener_twice_does_no_harm() -> None:
+    feed = ChangeFeed()
+    stream = feed.notices()
+    await stream.aclose()
+    await stream.aclose()
+    assert feed.listener_count == 0
+
+
+async def test_a_cancelled_change_read_removes_the_listener() -> None:
+    feed = ChangeFeed()
+    stream = feed.notices()
+    waiting = asyncio.create_task(anext(stream))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert feed.listener_count == 0
+    await stream.aclose()
