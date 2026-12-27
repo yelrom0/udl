@@ -187,6 +187,52 @@ describe("a renewing list", () => {
 		}
 	});
 
+	it("a row still being read is not an answer: loaded stays false until it is installed or settles", async () => {
+		vi.useFakeTimers();
+		try {
+			const still = listed("local", "opencode", {
+				health: { installed: false, signed_in: false, detail: "still being read" },
+			});
+			const fake = fakeCtx((name) => {
+				if (name === "list_hosts") return hosts("local");
+				return { items: [still], problems: [], renewing: true } as never;
+			});
+			const loaded = runnersStore(fake.ctx, "local");
+			await flush();
+			expect(loaded.store.getState().items).toHaveLength(1);
+			expect(loaded.store.getState().loaded).toBe(false);
+			loaded.stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("the fallback without list_hosts keeps the local rows already answered", async () => {
+		const release: { done?: () => void } = {};
+		const fake = fakeCtx(async (name, request) => {
+			if (name === "list_hosts") throw new Error("old udl");
+			if (request.host === "local") {
+				return { items: [listed("local", "opencode")], problems: [] };
+			}
+			await new Promise<void>((done) => {
+				release.done = done;
+			});
+			return { items: [listed("other", "codex")], problems: [] };
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+		expect(loaded.store.getState().items.map((one) => one.host)).toEqual(["local"]);
+		release.done?.();
+		await settle();
+		expect(
+			loaded.store
+				.getState()
+				.items.map((one) => one.host)
+				.sort(),
+		).toEqual(["local", "other"]);
+		loaded.stop();
+	});
+
 	it("a renewal keeps each machine's old rows until its new answer, and drops a gone one at the end", async () => {
 		let renewal = false;
 		const releaseLocal: { done?: () => void } = {};

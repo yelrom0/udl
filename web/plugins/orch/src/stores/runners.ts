@@ -49,7 +49,7 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 				items,
 				problems: asArray(answer.problems).map((one) => asText(one)),
 				answered: true,
-				loaded: !renewing || items.length > 0 || renew.renewals >= RENEW_AT_MOST,
+				loaded: items.some((one) => one.installed) || !renewing || renew.renewals >= RENEW_AT_MOST,
 				renewing,
 				error: null,
 			});
@@ -119,7 +119,7 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 				problems: [...problems],
 				answered,
 				loaded:
-					rows.length > 0 ||
+					rows.some((one) => one.installed) ||
 					(started && done === total && !renewing) ||
 					renew.renewals >= RENEW_AT_MOST,
 				renewing,
@@ -139,7 +139,11 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 				}
 				const found = runnersOf(answer);
 				if (host === undefined) {
-					items.clear();
+					for (const key of [...items.keys()]) {
+						if (items.get(key)?.host !== "local") {
+							items.delete(key);
+						}
+					}
 					for (const one of found) {
 						items.set(`${one.host}/${one.runner}`, one);
 					}

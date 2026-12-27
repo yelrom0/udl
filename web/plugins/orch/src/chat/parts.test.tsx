@@ -361,6 +361,53 @@ describe("a new chat", () => {
 		);
 	});
 
+	it("reads until a harness is installed, even when another machine answered empty (45.38)", async () => {
+		let installedB = false;
+		const fake = fakeCtx((name, request) => {
+			if (name === "list_hosts") return { hosts: [{ name: "a" }, { name: "b" }] };
+			if (request.host === "a") return { items: [], problems: [] };
+			return installedB
+				? {
+						items: [
+							{
+								host: "b",
+								runner: "codex",
+								health: { installed: true, signed_in: true, version: "2.0.0" },
+								models: [],
+							},
+						],
+						problems: [],
+					}
+				: {
+						items: [
+							{
+								host: "b",
+								runner: "codex",
+								health: { installed: false, signed_in: false, detail: "still being read" },
+								models: [],
+							},
+						],
+						problems: [],
+						renewing: true,
+					};
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+		const Live = () => {
+			const [state, setState] = useState(loaded.store.getState());
+			useEffect(() => loaded.store.subscribe(setState), []);
+			return <NewChat runners={state.items} started={state.loaded} onStart={async () => {}} />;
+		};
+		render(<Live />);
+		expect(screen.getByRole("option", { name: "Reading the harnesses…" })).toBeTruthy();
+		installedB = true;
+		await loaded.refresh();
+		await waitFor(() => {
+			expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("b/codex");
+		});
+		loaded.stop();
+	});
+
 	it("keeps the picked harness in every state of a renewal (45.38)", async () => {
 		let renewal = false;
 		const release: { done?: () => void } = {};
