@@ -596,6 +596,9 @@ describe("the chat's pop-out and return (66.4)", () => {
 		);
 		render(<ChatPanel {...second.props} />);
 		await screen.findByLabelText("Transcript");
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Pop the chat out" }));
 		expect(second.popOut).toHaveBeenCalledOnce();
 		// (The window claims its place once it is open; a blocked pop-up leaves it in the panel.)

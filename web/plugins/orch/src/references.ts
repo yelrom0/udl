@@ -654,7 +654,7 @@ export function linkReferences(
 		}
 	}
 	for (const node of nodes) {
-		const text = node.textContent ?? "";
+		const text = node.data;
 		const candidates = findReferences(text);
 		if (candidates.length === 0) {
 			continue;
@@ -719,7 +719,7 @@ export function candidateRefs(root: HTMLElement): readonly string[] {
 		if (!(node instanceof Text) || skipped(node.parentElement)) {
 			continue;
 		}
-		for (const candidate of findReferences(node.textContent ?? "")) {
+		for (const candidate of findReferences(node.data)) {
 			refs.add(candidate.ref);
 		}
 	}

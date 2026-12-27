@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { fakeCtx, settle } from "../testing/fake";
-import { coalesced, onChanges } from "./once";
+import { coalesced, onChanges, whenLiveBack } from "./once";
 
 /** A read that is finished by hand, and how many times it was started. */
 function slow(): { started: number; run: () => Promise<void>; finish: () => void } {
@@ -286,5 +286,79 @@ describe("reads on the record kinds a page draws", () => {
 		fake.emitChange("orch_task", "something:else");
 		expect(heard).toBe(5);
 		unsubscribe();
+	});
+
+	it("asks when the live connection comes back after a break, and not on its first open", () => {
+		const fake = fakeCtx(() => ({}));
+		let asked = 0;
+		const stop = whenLiveBack(fake.ctx, () => {
+			asked += 1;
+		});
+		expect(asked).toBe(0);
+		fake.setConnection("offline");
+		fake.setConnection("live");
+		expect(asked).toBe(1);
+		fake.setConnection("offline");
+		fake.setConnection("connecting");
+		fake.setConnection("live");
+		expect(asked).toBe(2);
+		fake.setConnection("offline");
+		stop();
+		fake.setConnection("live");
+		expect(asked).toBe(2);
+	});
+
+	it("does nothing when there is no live store or its state has no connection", () => {
+		const fake = fakeCtx(() => ({}));
+		const stop = whenLiveBack({ ...fake.ctx, stores: {} }, () => {
+			throw new Error("should not ask");
+		});
+		stop();
+		const listeners: ((state: unknown) => void)[] = [];
+		const live = {
+			getState: () => ({}),
+			subscribe: (listener: (state: unknown) => void) => {
+				listeners.push(listener);
+				return () => {};
+			},
+		};
+		let asked = 0;
+		const stopBad = whenLiveBack({ ...fake.ctx, stores: { live } }, () => {
+			asked += 1;
+		});
+		listeners[0]?.({ connection: 3 });
+		listeners[0]?.({ connection: "live" });
+		listeners[0]?.({ connection: "offline" });
+		listeners[0]?.({ connection: "live" });
+		expect(asked).toBe(1);
+		stopBad();
+	});
+
+	it("stops while a hidden tab is still hidden before it reads", async () => {
+		const original = document.visibilityState;
+		Object.defineProperty(document, "visibilityState", {
+			value: "hidden",
+			configurable: true,
+		});
+		try {
+			let started = 0;
+			const { ask, stop } = coalesced(
+				async () => {
+					started += 1;
+				},
+				undefined,
+				true,
+			);
+			const pending = ask();
+			await settle();
+			stop();
+			await pending;
+			expect(started).toBe(0);
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+		}
 	});
 });

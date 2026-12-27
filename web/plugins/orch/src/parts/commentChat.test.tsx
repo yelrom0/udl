@@ -726,8 +726,10 @@ describe("the comment chat's places (66.4)", () => {
 		const panel = await screen.findByRole("button", { name: "Open in side panel" });
 		fireEvent.click(panel);
 		expect(fake.openedPanels).toContain("orch/chat");
-		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
-		expect(screen.getByText("This chat is open in the side panel.")).toBeTruthy();
+		expect(await screen.findByText("This chat is open in the side panel.")).toBeTruthy();
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		});
 		expect(screen.queryByRole("region", { name: "Comment chat transcript" })).toBeNull();
 	});
 
