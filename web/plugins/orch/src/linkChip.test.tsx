@@ -166,6 +166,11 @@ describe("<LinkChip>", () => {
 		expect(screen.queryByText("Not verified")).toBeNull();
 	});
 
+	it("links a udl: URL without a project to the task page without a project query", () => {
+		render(<LinkChip kind="task" url="udl:task/29.2" />);
+		expect(screen.getByRole("link").getAttribute("href")).toBe("/ui/p/orch/tasks/29.2");
+	});
+
 	it("draws a doc or a URL by its title, or its host when it has none", () => {
 		render(
 			<>

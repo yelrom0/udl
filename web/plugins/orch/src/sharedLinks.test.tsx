@@ -71,14 +71,26 @@ describe("shared links and usage words", () => {
 		);
 		expect(usageLineOf(usage({ limited_until: "nope" }))).toBe("");
 		expect(
-			usageLineOf(usage({ paid: { left: 2, limit: 10, spent: null, spent_today: null } })),
+			usageLineOf(
+				usage({
+					paid: { left: 2, limit: 10, spent: null, spent_today: null, free_tier: null },
+				}),
+			),
 		).toContain("of $10");
 		expect(
-			usageLineOf(usage({ paid: { left: 2, limit: null, spent: null, spent_today: null } })),
+			usageLineOf(
+				usage({
+					paid: { left: 2, limit: null, spent: null, spent_today: null, free_tier: null },
+				}),
+			),
 		).toBe("$2 left");
-		expect(usageLineOf(usage({ free: { left: 1, allowance: 10, resets_at: "nope" } }))).toBe(
-			"1 of 10 requests left",
-		);
+		expect(
+			usageLineOf(
+				usage({
+					free: { left: 1, allowance: 10, requests_today: 0, resets_at: "nope" },
+				}),
+			),
+		).toBe("1 of 10 requests left");
 		expect(usageLineOf(usage({}))).toBe("");
 	});
 
@@ -91,7 +103,7 @@ describe("shared links and usage words", () => {
 		expect(
 			usageWordsOf(
 				usage({
-					paid: { spent: null, limit: 10, spent_today: null },
+					paid: { spent: null, limit: 10, left: null, spent_today: null, free_tier: null },
 					requests_today: 1,
 					tokens_in: 2,
 					tokens_out: 3,
@@ -99,11 +111,13 @@ describe("shared links and usage words", () => {
 				}),
 			),
 		).toEqual(["Of $10", "1 request, 2 in, 3 out, $1"]);
-		expect(usageWordsOf(usage({ paid: { spent: 1, limit: null, spent_today: 2 } }))).toEqual([
-			"Spent $1",
-			"$2 today",
-			"0 requests",
-		]);
+		expect(
+			usageWordsOf(
+				usage({
+					paid: { spent: 1, limit: null, left: null, spent_today: 2, free_tier: null },
+				}),
+			),
+		).toEqual(["Spent $1", "$2 today", "0 requests"]);
 	});
 
 	it("adds, moves and drops fallbacks at the edges", () => {

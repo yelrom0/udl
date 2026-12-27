@@ -1,7 +1,8 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useKeys, useLocatedProject, usePageProject } from "./hooks";
+import { LocatedChoice } from "./located";
 import {
 	chooseProject,
 	needsProject,
@@ -204,6 +205,23 @@ describe("useLocatedProject (45.39)", () => {
 			expect(result.current.choosing).toBe(true);
 		});
 		expect(result.current.matches.map((one) => one.project)).toEqual(["alpha", "beta"]);
+	});
+
+	it("shows a choice and opens the picked project", () => {
+		const fake = fakeCtx(() => THREE);
+		render(
+			<LocatedChoice
+				ctx={fake.ctx}
+				kind="task"
+				matches={[
+					{ project: "alpha", title: "alpha" },
+					{ project: "beta", title: "Beta" },
+				]}
+			/>,
+		);
+		expect(screen.getByRole("button", { name: "alpha" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "beta — Beta" }));
+		expect(selectedProject()).toBe("beta");
 	});
 
 	it("keeps the address short and asks nothing when there is one project", async () => {
