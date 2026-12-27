@@ -377,7 +377,7 @@ describe("references in a text (45.22)", () => {
 	it("turns only udl links and https://github.com/ into links", () => {
 		const root = document.createElement("div");
 		root.innerHTML =
-			'<p>javascript:alert(1) data:text/html,x http://example.com/a https://github.com/a/b/pull/1</p>';
+			"<p>javascript:alert(1) data:text/html,x http://example.com/a https://github.com/a/b/pull/1</p>";
 		const make = (ref: string, url: string) => ({
 			ref,
 			kind: "pull",
@@ -397,7 +397,10 @@ describe("references in a text (45.22)", () => {
 			["javascript:alert(1)", make("javascript:alert(1)", "javascript:alert(1)")],
 			["data:text/html,x", make("data:text/html,x", "data:text/html,x")],
 			["http://example.com/a", make("http://example.com/a", "http://example.com/a")],
-			["https://github.com/a/b/pull/1", make("https://github.com/a/b/pull/1", "https://github.com/a/b/pull/1")],
+			[
+				"https://github.com/a/b/pull/1",
+				make("https://github.com/a/b/pull/1", "https://github.com/a/b/pull/1"),
+			],
 		]);
 		linkReferences(root, map, "udl");
 		expect(Array.from(root.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual([
@@ -405,5 +408,4 @@ describe("references in a text (45.22)", () => {
 		]);
 		expect(root.textContent).toContain("javascript:alert(1)");
 	});
-
 });

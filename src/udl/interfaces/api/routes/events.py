@@ -245,10 +245,7 @@ async def _may_hear(
             return hit[1].allows(notice.resource)
     current = service.workspace or "default"
     if notice.workspace == HUB_WORKSPACE:
-        hub = service.hub_db
-        if hub is None:
-            found = await readable(who, kind.permission, service=service)
-        return bool(who is None or who.is_owner or who.is_hub_admin)
+        return bool(who is None or who.is_hub_admin)
     target = service
     if notice.workspace != current:
         workspaces = getattr(request.app.state, "workspace_services", None)

@@ -77,7 +77,6 @@ describe("the page's change source", () => {
 	});
 });
 
-
 describe("a workspace reload hint", () => {
 	it("reaches listeners of every kind", () => {
 		const changes = changesOf();

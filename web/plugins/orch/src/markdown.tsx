@@ -4,7 +4,13 @@ import { marked } from "marked";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
-import { candidateRefs, linkReferences, type Reference, requestReferences } from "./references";
+import {
+	candidateRefs,
+	linkReferences,
+	onReferencesChanged,
+	type Reference,
+	requestReferences,
+} from "./references";
 import "./markdown.css";
 
 /** What `<Markdown>` is given: the text, as a spec, a note or a question's thread writes it. */
@@ -483,9 +489,44 @@ export function Markdown({ text, prefix, compact = false, ctx, project, repo }: 
 				linkReferences(root, found, project);
 			}
 		};
+		const ask = (): void => {
+			if (!alive) {
+				return;
+			}
+			const current = candidateRefs(root);
+			if (current.length === 0) {
+				return;
+			}
+			void requestReferences(ctx, project, repo ?? "", current, link).then(link);
+		};
+		let waitingForVisible = false;
+		const stopChanges = onReferencesChanged(ctx, project, () => {
+			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+				waitingForVisible = true;
+				return;
+			}
+			ask();
+		});
+		const onVisible = (): void => {
+			if (!waitingForVisible) {
+				return;
+			}
+			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+				return;
+			}
+			waitingForVisible = false;
+			ask();
+		};
+		if (typeof document !== "undefined") {
+			document.addEventListener("visibilitychange", onVisible);
+		}
 		void requestReferences(ctx, project, repo ?? "", refs, link).then(link);
 		return () => {
 			alive = false;
+			stopChanges();
+			if (typeof document !== "undefined") {
+				document.removeEventListener("visibilitychange", onVisible);
+			}
 		};
 	}, [shown, ctx, project, repo]);
 	return (

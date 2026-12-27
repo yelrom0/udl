@@ -218,21 +218,75 @@ const BATCH_MS = 50;
 const MAX_BATCH = 200;
 const DEFERRED_RETRY_MS = 60_000;
 const STALE_MS = 5 * 60_000;
-const CHANGE_KINDS = [
-	"orch_task",
-	"orch_feature",
-	"orch_question",
-	"orch_action",
-	"orch_link",
-];
+const REFRESH_MS = 300;
+const CHANGE_KINDS = ["orch_task", "orch_feature", "orch_question", "orch_action", "orch_link"];
 const batches = new WeakMap<UIContext, Map<string, Batch>>();
 const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
 const watched = new WeakSet<UIContext>();
+const refreshTimers = new WeakMap<UIContext, Map<string, number>>();
+const projectListeners = new WeakMap<UIContext, Map<string, Set<() => void>>>();
 
 function projectOfResource(resource: string): string | null {
 	const body = resource.slice(resource.indexOf(":") + 1);
 	const project = body.split("/")[0] ?? "";
 	return project === "" ? null : project;
+}
+
+function listenersFor(ctx: UIContext): Map<string, Set<() => void>> {
+	let found = projectListeners.get(ctx);
+	if (found === undefined) {
+		found = new Map();
+		projectListeners.set(ctx, found);
+	}
+	return found;
+}
+
+function scheduleRefresh(ctx: UIContext, project: string): void {
+	const listeners = listenersFor(ctx).get(project);
+	if (listeners === undefined || listeners.size === 0) {
+		return;
+	}
+	let timers = refreshTimers.get(ctx);
+	if (timers === undefined) {
+		timers = new Map();
+		refreshTimers.set(ctx, timers);
+	}
+	if (timers.has(project)) {
+		return;
+	}
+	const timer = window.setTimeout(() => {
+		timers.delete(project);
+		for (const listener of [...(listenersFor(ctx).get(project) ?? [])]) {
+			try {
+				listener();
+			} catch {
+				// (One page's listener failing is not another's.)
+			}
+		}
+	}, REFRESH_MS);
+	timers.set(project, timer);
+}
+
+/** Ask `listener` again after a change notice clears `project`'s references, combined over 300 ms. */
+export function onReferencesChanged(
+	ctx: UIContext,
+	project: string,
+	listener: () => void,
+): () => void {
+	watch(ctx);
+	const byProject = listenersFor(ctx);
+	let listeners = byProject.get(project);
+	if (listeners === undefined) {
+		listeners = new Set();
+		byProject.set(project, listeners);
+	}
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+		if (listeners.size === 0) {
+			byProject.delete(project);
+		}
+	};
 }
 
 function watch(ctx: UIContext): void {
@@ -242,8 +296,7 @@ function watch(ctx: UIContext): void {
 	watched.add(ctx);
 	ctx.changes(CHANGE_KINDS, (change) => {
 		const cache = knownFor(ctx);
-		const wildcard =
-			change.kind === "*" || change.resource === "*" || change.workspace === "*";
+		const wildcard = change.kind === "*" || change.resource === "*" || change.workspace === "*";
 		const project = wildcard ? null : projectOfResource(change.resource);
 		if (!wildcard && project === null) {
 			return;
@@ -255,6 +308,13 @@ function watch(ctx: UIContext): void {
 			if (wildcard || entry.project === project) {
 				cache.delete(key);
 			}
+		}
+		if (wildcard) {
+			for (const name of listenersFor(ctx).keys()) {
+				scheduleRefresh(ctx, name);
+			}
+		} else if (project !== null) {
+			scheduleRefresh(ctx, project);
 		}
 	});
 }
@@ -504,6 +564,7 @@ function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorEle
 		anchor.setAttribute("title", reference.title);
 	}
 	anchor.setAttribute("data-reference", reference.kind);
+	anchor.setAttribute("data-ref", reference.ref);
 	return anchor;
 }
 
@@ -527,6 +588,17 @@ export function linkReferences(
 	found: ReadonlyMap<string, Reference>,
 	project: string,
 ): void {
+	for (const anchor of Array.from(root.querySelectorAll("a[data-ref]"))) {
+		const reference = found.get(anchor.getAttribute("data-ref") ?? "");
+		if (reference === undefined) {
+			continue;
+		}
+		if (reference.title !== "") {
+			anchor.setAttribute("title", reference.title);
+		} else {
+			anchor.removeAttribute("title");
+		}
+	}
 	const nodes: Text[] = [];
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -610,6 +682,13 @@ export function candidateRefs(root: HTMLElement): readonly string[] {
 		}
 		const candidate = wholeCandidate(code.textContent ?? "");
 		if (candidate !== null) {
+			refs.add(candidate);
+		}
+	}
+	for (const anchor of Array.from(root.querySelectorAll("a[data-reference]"))) {
+		const stored = anchor.getAttribute("data-ref");
+		const candidate = stored ?? wholeCandidate(anchor.textContent ?? "");
+		if (candidate !== null && candidate !== "") {
 			refs.add(candidate);
 		}
 	}

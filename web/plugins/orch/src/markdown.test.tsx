@@ -716,3 +716,73 @@ describe("<Markdown> references (45.22)", () => {
 		expect(container.querySelector("img")?.getAttribute("onerror")).toBeNull();
 	});
 });
+
+describe("<Markdown> live references (45.30)", () => {
+	it("asks again when its project changes and links a reference made after the text", async () => {
+		let has = false;
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return {
+				project: "udl",
+				refs: refs
+					.filter((ref) => ref === "45.40" && has)
+					.map((ref) => ({
+						ref,
+						kind: "task",
+						key: String(ref),
+						title: "New task",
+						state: "open",
+						url: `udl:task/udl/${String(ref)}`,
+						project: "udl",
+					})),
+			};
+		});
+		render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.40."} />);
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(screen.queryByRole("link", { name: "45.40" })).toBeNull();
+		has = true;
+		fake.emitChange("orch_task", "project:udl");
+		const link = await screen.findByRole("link", { name: "45.40" }, { timeout: 1500 });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/45.40");
+	});
+
+	it("does not ask again for another project's notice, and takes a changed title", async () => {
+		let title = "Old title";
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return {
+				project: "udl",
+				refs: refs.map((ref) => ({
+					ref,
+					kind: "task",
+					key: String(ref),
+					title,
+					state: "open",
+					url: `udl:task/udl/${String(ref)}`,
+					project: "udl",
+				})),
+			};
+		});
+		render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19."} />);
+		const link = await screen.findByRole("link", { name: "45.19" });
+		expect(link.getAttribute("title")).toBe("Old title");
+		const calls = fake.calls.filter((call) => call.name === "orch_references").length;
+		fake.emitChange("orch_task", "project:other");
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		expect(fake.calls.filter((call) => call.name === "orch_references")).toHaveLength(calls);
+		title = "New title";
+		fake.emitChange("orch_task", "project:udl");
+		await waitFor(
+			() => {
+				expect(screen.getByRole("link", { name: "45.19" }).getAttribute("title")).toBe("New title");
+			},
+			{ timeout: 1500 },
+		);
+	});
+});
