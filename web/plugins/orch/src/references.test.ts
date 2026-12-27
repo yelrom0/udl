@@ -291,4 +291,119 @@ describe("references in a text (45.22)", () => {
 			setProjectCount(0);
 		}
 	});
+
+	it("clears a project's udl entries on a change notice, and asks only what is asked again", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				return {
+					project: "udl",
+					refs: refs.map((ref) => ({
+						ref,
+						kind: "task",
+						key: String(ref),
+						title: "Task",
+						state: "open",
+						url: `udl:task/udl/${String(ref)}`,
+						project: "udl",
+					})),
+				};
+			});
+			const first = requestReferences(fake.ctx, "udl", "", ["45.19"]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await first).size).toBe(1);
+			const before = fake.calls.length;
+			fake.emitChange("orch_task", "project:other");
+			const same = requestReferences(fake.ctx, "udl", "", ["45.19"]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await same).size).toBe(1);
+			expect(fake.calls.length).toBe(before);
+			fake.emitChange("orch_task", "project:udl");
+			const again = requestReferences(fake.ctx, "udl", "", ["45.19"]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await again).size).toBe(1);
+			expect(fake.calls.length).toBe(before + 1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("lets a GitHub entry and a missing ref expire after five minutes", async () => {
+		vi.useFakeTimers();
+		try {
+			const url = "https://github.com/acme/widgets/pull/7";
+			let calls = 0;
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				calls += 1;
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				return {
+					project: "udl",
+					refs: refs.map((ref) => ({
+						ref,
+						kind: "pull",
+						key: "7",
+						title: "Pull",
+						state: "open",
+						url,
+						project: "udl",
+					})),
+				};
+			});
+			const first = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await first).size).toBe(1);
+			fake.emitChange("orch_task", "project:udl");
+			const cached = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await cached).size).toBe(1);
+			expect(calls).toBe(1);
+			vi.advanceTimersByTime(5 * 60_000);
+			const expired = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await expired).size).toBe(1);
+			expect(calls).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("turns only udl links and https://github.com/ into links", () => {
+		const root = document.createElement("div");
+		root.innerHTML =
+			'<p>javascript:alert(1) data:text/html,x http://example.com/a https://github.com/a/b/pull/1</p>';
+		const make = (ref: string, url: string) => ({
+			ref,
+			kind: "pull",
+			key: "1",
+			title: "",
+			state: "open",
+			url,
+			project: "udl",
+			summary: null,
+			assignee: null,
+			size: null,
+			updatedAt: null,
+			checks: null,
+			review: null,
+		});
+		const map = new Map([
+			["javascript:alert(1)", make("javascript:alert(1)", "javascript:alert(1)")],
+			["data:text/html,x", make("data:text/html,x", "data:text/html,x")],
+			["http://example.com/a", make("http://example.com/a", "http://example.com/a")],
+			["https://github.com/a/b/pull/1", make("https://github.com/a/b/pull/1", "https://github.com/a/b/pull/1")],
+		]);
+		linkReferences(root, map, "udl");
+		expect(Array.from(root.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual([
+			"https://github.com/a/b/pull/1",
+		]);
+		expect(root.textContent).toContain("javascript:alert(1)");
+	});
+
 });

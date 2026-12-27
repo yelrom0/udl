@@ -195,8 +195,14 @@ type Group = "udl" | "github";
 
 interface KnownEntry {
 	readonly value: Reference | null;
+	/** Which group's cache entry this is: udl's own refs or GitHub's. */
+	readonly group: Group;
+	/** The project the entry was asked for (a notice of that project clears it). */
+	readonly project: string;
 	/** When a `later` ref may be asked again (it is not kept as "not there"). */
 	readonly retryAfter?: number;
+	/** When the entry stops being trusted (GitHub's answers and missing refs, 5 minutes). */
+	readonly expiresAt?: number;
 }
 
 interface Batch {
@@ -211,8 +217,47 @@ interface Batch {
 const BATCH_MS = 50;
 const MAX_BATCH = 200;
 const DEFERRED_RETRY_MS = 60_000;
+const STALE_MS = 5 * 60_000;
+const CHANGE_KINDS = [
+	"orch_task",
+	"orch_feature",
+	"orch_question",
+	"orch_action",
+	"orch_link",
+];
 const batches = new WeakMap<UIContext, Map<string, Batch>>();
 const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
+const watched = new WeakSet<UIContext>();
+
+function projectOfResource(resource: string): string | null {
+	const body = resource.slice(resource.indexOf(":") + 1);
+	const project = body.split("/")[0] ?? "";
+	return project === "" ? null : project;
+}
+
+function watch(ctx: UIContext): void {
+	if (watched.has(ctx)) {
+		return;
+	}
+	watched.add(ctx);
+	ctx.changes(CHANGE_KINDS, (change) => {
+		const cache = knownFor(ctx);
+		const wildcard =
+			change.kind === "*" || change.resource === "*" || change.workspace === "*";
+		const project = wildcard ? null : projectOfResource(change.resource);
+		if (!wildcard && project === null) {
+			return;
+		}
+		for (const [key, entry] of cache) {
+			if (entry.group !== "udl") {
+				continue;
+			}
+			if (wildcard || entry.project === project) {
+				cache.delete(key);
+			}
+		}
+	});
+}
 
 function knownFor(ctx: UIContext): Map<string, KnownEntry> {
 	let cache = known.get(ctx);
@@ -272,13 +317,26 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 			continue;
 		}
 		const key = keyOf(batch.project, batch.repo, ref);
+		const group = groupOf(ref);
 		const one = found.get(ref);
+		const expiresAt = Date.now() + STALE_MS;
 		if (one !== undefined) {
-			cache.set(key, { value: one });
+			cache.set(key, {
+				value: one,
+				group,
+				project: batch.project,
+				...(group === "github" ? { expiresAt } : {}),
+			});
 		} else if (later.has(ref)) {
-			cache.set(key, { value: null, retryAfter });
+			cache.set(key, {
+				value: null,
+				group,
+				project: batch.project,
+				retryAfter,
+				expiresAt,
+			});
 		} else {
-			cache.set(key, { value: null });
+			cache.set(key, { value: null, group, project: batch.project, expiresAt });
 		}
 	}
 	for (const waiter of batch.waiters) {
@@ -306,18 +364,24 @@ export function requestReferences(
 	refs: readonly string[],
 	onAnswer?: (found: ReadonlyMap<string, Reference>) => void,
 ): Promise<ReadonlyMap<string, Reference>> {
+	watch(ctx);
 	const wanted = [...new Set(refs.filter((ref) => ref !== ""))];
 	const result = new Map<string, Reference>();
 	const cache = knownFor(ctx);
 	const now = Date.now();
 	const missing: Record<Group, string[]> = { udl: [], github: [] };
 	for (const ref of wanted) {
-		const cached = cache.get(keyOf(project, repo, ref));
-		if (cached === undefined) {
+		const key = keyOf(project, repo, ref);
+		const cached = cache.get(key);
+		if (cached !== undefined && cached.expiresAt !== undefined && cached.expiresAt <= now) {
+			cache.delete(key);
+		}
+		const live = cache.get(key);
+		if (live === undefined) {
 			missing[groupOf(ref)].push(ref);
-		} else if (cached.value !== null) {
-			result.set(ref, cached.value);
-		} else if (cached.retryAfter !== undefined && cached.retryAfter <= now) {
+		} else if (live.value !== null) {
+			result.set(ref, live.value);
+		} else if (live.retryAfter !== undefined && live.retryAfter <= now) {
 			missing[groupOf(ref)].push(ref);
 		}
 	}
@@ -420,9 +484,13 @@ export function ownHref(url: string, fallbackProject: string): string | null {
 	return `${path}${query}${hash}`;
 }
 
-function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorElement {
-	const anchor = document.createElement("a");
+function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorElement | null {
 	const own = ownHref(reference.url, reference.project || fallbackProject);
+	const external = reference.url.startsWith("https://github.com/");
+	if (own === null && !external) {
+		return null;
+	}
+	const anchor = document.createElement("a");
 	if (own !== null) {
 		anchor.className = "link link-hover";
 		anchor.setAttribute("href", own);
@@ -480,11 +548,14 @@ export function linkReferences(
 			if (reference === undefined) {
 				continue;
 			}
+			const anchor = anchorFor(reference, project);
+			if (anchor === null) {
+				continue;
+			}
 			changed = true;
 			if (candidate.start > at) {
 				fragment.appendChild(document.createTextNode(text.slice(at, candidate.start)));
 			}
-			const anchor = anchorFor(reference, project);
 			anchor.textContent = text.slice(candidate.start, candidate.end);
 			fragment.appendChild(anchor);
 			at = candidate.end;
@@ -510,6 +581,9 @@ export function linkReferences(
 			continue;
 		}
 		const anchor = anchorFor(reference, project);
+		if (anchor === null) {
+			continue;
+		}
 		code.classList.remove("udl-inline-copy", "udl-inline-copied");
 		code.removeAttribute("role");
 		code.removeAttribute("tabindex");
