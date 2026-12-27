@@ -238,6 +238,7 @@ async def listen_many(
     *,
     counts: list[int | None] | None = None,
     settle: float = 0.4,
+    workspaces: list[str | None] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Open /events/stream for each token, run `then`, and collect what each arrived."""
     body: list[list[bytes]] = [[] for _ in tokens]
@@ -277,6 +278,11 @@ async def listen_many(
             "headers": [
                 (b"host", b"127.0.0.1:8765"),
                 (b"authorization", f"Bearer {token}".encode()),
+                *(
+                    [(b"x-udl-workspace", workspaces[index].encode())]
+                    if workspaces is not None and workspaces[index] is not None
+                    else []
+                ),
             ],
             "client": ("127.0.0.1", 1),
             "server": ("127.0.0.1", 8765),
@@ -440,4 +446,100 @@ async def test_a_right_taken_away_stops_notices_after_the_cache_expires(
     heard = await listen(app, token, happen, count=1, settle=0.3)
     assert [one["data"] for one in heard if one["event"] == "udl.changed"] == [
         {"workspace": "default", "kind": "orch_task", "resource": "feature:P/F"}
+    ]
+
+
+async def test_a_workspace_named_hub_hears_nothing_of_other_workspaces_or_the_hub(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    app, hub = hub_app
+    await hub.upsert_record(Workspace(name="hub"))
+    await hub.upsert_record(Workspace(name="other"))
+    await hub.upsert_record(
+        User(
+            handle="hana",
+            display_name="Hana",
+            email="hana@example.com",
+            status=UserStatus.ACTIVE,
+        )
+    )
+    await hub.upsert_record(Membership(user="hana", workspace="hub", role=Role.ADMIN))
+    token = await token_for(hub, "hana")
+
+    async def happen() -> None:
+        await hub.upsert_record(
+            User(
+                handle="someone",
+                display_name="Someone",
+                email="someone@example.com",
+                status=UserStatus.ACTIVE,
+            )
+        )
+        await hub.upsert_record(
+            Membership(user="someone", workspace="other", role=Role.MEMBER)
+        )
+
+    heard = (
+        await listen_many(app, [token], happen, counts=[None], workspaces=["hub"])
+    )[0]
+    assert heard == []
+
+
+async def test_an_admin_of_a_workspace_hears_that_workspace_s_new_member_only(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    app, hub = hub_app
+    for name in ("alpha", "beta"):
+        await hub.upsert_record(Workspace(name=name))
+    await hub.upsert_record(
+        User(
+            handle="ada",
+            display_name="Ada",
+            email="ada@example.com",
+            status=UserStatus.ACTIVE,
+        )
+    )
+    await hub.upsert_record(Membership(user="ada", workspace="alpha", role=Role.ADMIN))
+    token = await token_for(hub, "ada")
+
+    async def happen() -> None:
+        await hub.upsert_record(Membership(user="newbie", workspace="alpha", role=Role.MEMBER))
+        await hub.upsert_record(Membership(user="other", workspace="beta", role=Role.MEMBER))
+
+    heard = (
+        await listen_many(app, [token], happen, counts=[1], workspaces=["alpha"])
+    )[0]
+    assert [one["data"] for one in heard] == [
+        {"workspace": "alpha", "kind": "membership", "resource": "workspace"}
+    ]
+
+
+async def test_a_hub_level_record_is_heard_by_a_hub_admin_only(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    app, hub = hub_app
+    await hub.upsert_record(
+        User(
+            handle="root",
+            display_name="Root",
+            email="root@example.com",
+            status=UserStatus.ACTIVE,
+            hub_admin=True,
+        )
+    )
+    token = await token_for(hub, "root")
+
+    async def happen() -> None:
+        await hub.upsert_record(
+            User(
+                handle="plain",
+                display_name="Plain",
+                email="plain@example.com",
+                status=UserStatus.ACTIVE,
+            )
+        )
+
+    heard = await listen(app, token, happen, count=1)
+    assert [one["data"] for one in heard] == [
+        {"workspace": "hub:", "kind": "user", "resource": "hub"}
     ]

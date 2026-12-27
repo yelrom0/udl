@@ -651,8 +651,13 @@ class DBManager:
         return drawn_kinds(self._registry).get(kind)
 
     def _record_workspace(self, scope: RecordScope, _record: Record | None) -> str:
-        """The workspace whose pages hear of a change: the hub's own for hub records."""
+        """The workspace whose pages hear of a change: a hub record that belongs to a
+        workspace goes to that workspace, and the hub's own to the hub."""
         if scope is RecordScope.HUB:
+            if _record is not None:
+                name = getattr(_record, "workspace", None)
+                if isinstance(name, str) and name:
+                    return name
             return HUB_WORKSPACE
         return self.workspace
 

@@ -232,15 +232,11 @@ async def _may_hear(
     if notice.workspace == HUB_WORKSPACE:
         hub = service.hub_db
         if hub is None:
+            found = await readable(who, kind.permission, service=service)
+        elif who is None or who.is_owner or who.is_hub_admin:
+            return True
+        else:
             return False
-        found = await readable(
-            who,
-            kind.permission,
-            workspace="hub",
-            hub=hub,
-            db=hub,
-            registry=service.registry,
-        )
     else:
         target = service
         if notice.workspace != current:
