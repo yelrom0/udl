@@ -47,11 +47,13 @@ const UNSAFE = [
 	"**safe bold**",
 ].join("\n");
 
-function projectName(testInfo: { readonly project: { readonly name: string } }): string {
-	return `md-${testInfo.project.name}`;
+function projectName(_testInfo: { readonly project: { readonly name: string } }): string {
+	// (The one project other specs use, so a spec that ran before leaves no second project.)
+	return "udl";
 }
 
 async function seed(page: Page, project: string, description = TEXT): Promise<void> {
+	await call(page, "delete_project", { name: project });
 	await call(page, "set_project", {
 		name: project,
 		title: "Markdown fields",
@@ -195,6 +197,7 @@ test.describe("markdown fields (45.31)", () => {
 		const project = projectName(testInfo);
 		try {
 			await gotoWorkspace(page, "/ui/");
+			await call(page, "delete_project", { name: project });
 			await call(page, "set_project", { name: project, title: "Line clamp" });
 			await call(page, "set_action", {
 				project,
