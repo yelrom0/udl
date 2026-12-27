@@ -10,7 +10,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MergeList, MergeRow } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
@@ -689,3 +689,77 @@ const ACTIONS = [
 	{ ...ACTION, key: "A-2", title: "When the base merges", when: "after", after: "29.2" },
 	{ ...ACTION, key: "A-3", title: "Later on", when: "later", after: null },
 ];
+
+describe("a to-do link in another project (45.39)", () => {
+	beforeEach(() => {
+		Object.defineProperty(Element.prototype, "scrollIntoView", {
+			value: () => {},
+			configurable: true,
+			writable: true,
+		});
+	});
+	const THREE = {
+		projects: [
+			{ name: "analytics", title: "Analytics" },
+			{ name: "platform", title: "Platform" },
+			{ name: "udl", title: "UDL" },
+		],
+	};
+	const A5 = { ...ACTION, key: "A-5", title: "A five" };
+	function inboxOf(project: string, actions: JsonObject[]): JsonObject {
+		return { ...pageInbox(actions), project };
+	}
+	it("opens an open to-do in the project locate finds, once", async () => {
+		localStorage.clear();
+		const { chooseProject, selectedProject } = await import("../stores/project");
+		chooseProject("analytics");
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-5");
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") return { found: [{ project: "platform", key: "A-5" }] };
+			if (name === "orch_inbox") {
+				const project = String(request.project);
+				return inboxOf(project, project === "platform" ? [A5] : []);
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+		await screen.findByText("A five");
+		expect(fake.calls.filter((one) => one.name === "orch_locate")).toHaveLength(1);
+		expect(selectedProject()).toBe("platform");
+		expect(new URL(window.location.href).searchParams.get("project")).toBe("platform");
+	});
+	it("says a closed to-do isn't open any more without asking locate twice", async () => {
+		localStorage.clear();
+		const { chooseProject } = await import("../stores/project");
+		chooseProject("analytics");
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-5");
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") return { found: [{ project: "platform", key: "A-5" }] };
+			if (name === "orch_inbox") return inboxOf("platform", []);
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+		const said = await screen.findByText("A-5 isn't open any more.");
+		expect(said.tagName).toBe("OUTPUT");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(fake.calls.filter((one) => one.name === "orch_locate")).toHaveLength(1);
+	});
+	it("never asks locate when the to-do is in the chosen project", async () => {
+		localStorage.clear();
+		const { chooseProject } = await import("../stores/project");
+		chooseProject("analytics");
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-5");
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_inbox") {
+				return inboxOf(String(request.project), [A5]);
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+		await screen.findByText("A five");
+		expect(fake.calls.filter((one) => one.name === "orch_locate")).toHaveLength(0);
+	});
+});

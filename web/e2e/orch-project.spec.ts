@@ -296,3 +296,28 @@ test("the project menu stays inside the window at every width, with a long works
 		}).catch(() => {});
 	}
 });
+
+test("a bare task address opens in its project, the menu follows, and back works (45.39)", async ({
+	page,
+}) => {
+	await seed(page);
+	await call(page, "set_task", {
+		project: SECOND,
+		key: "second-feature.1",
+		feature: "second-feature",
+		title: "A task in the second project",
+	});
+	try {
+		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+		await page.goto("/ui/w/default/p/orch/tasks/second-feature.1");
+		await expect(
+			page.locator(".udl-plugin-slot").getByText("A task in the second project"),
+		).toBeVisible();
+		await expect(page).toHaveURL(/project=z-e2e-second/);
+		await expect(page.getByRole("button", { name: SECOND, exact: true })).toBeVisible();
+		await page.goBack();
+		await expect(page).toHaveURL(/\/p\/orch\/board\?project=udl/);
+	} finally {
+		await cancelTask(page, SECOND, "second-feature.1");
+	}
+});

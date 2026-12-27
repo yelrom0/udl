@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { TaskPage } from "./task";
@@ -67,6 +67,97 @@ async function read() {
 	await settle();
 	await screen.findByRole("heading", { level: 1, name: "Task 29.2" });
 }
+
+describe("a task link in another project (45.39)", () => {
+	const THREE = {
+		projects: [
+			{ name: "analytics", title: "Analytics" },
+			{ name: "platform", title: "Platform" },
+			{ name: "udl", title: "UDL" },
+		],
+	};
+	it("locates a key whose read says does_not_exist, whatever the words", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") return { found: [{ project: "platform", key: "29.2" }] };
+			if (name === "orch_get_task") {
+				if (request.project === "analytics") {
+					throw Object.assign(new Error("There is nothing called that here"), {
+						code: "does_not_exist",
+						status: 404,
+					});
+				}
+				return ANSWERS.orch_get_task as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		render(
+			<TaskPage
+				ctx={fake.ctx}
+				params={{ key: "29.2" }}
+				path="tasks/$key"
+				search={{ project: "analytics" }}
+			/>,
+		);
+		await screen.findByText("The UI plugin's skeleton");
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(true);
+	});
+	it("shows a network error without asking locate", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_get_task") throw new Error("network down");
+			return ANSWERS[name] as never;
+		});
+		render(
+			<TaskPage
+				ctx={fake.ctx}
+				params={{ key: "29.2" }}
+				path="tasks/$key"
+				search={{ project: "analytics" }}
+			/>,
+		);
+		expect(await screen.findByText("network down")).toBeTruthy();
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(false);
+	});
+	it("reads the next key at once in its address's project", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_get_task") {
+				const base = ANSWERS.orch_get_task as {
+					task: Record<string, unknown>;
+				};
+				return {
+					...(ANSWERS.orch_get_task as object),
+					task: { ...base.task, key: String(request.key), title: `Task ${String(request.key)}` },
+				};
+			}
+			return ANSWERS[name] as never;
+		});
+		const view = (key: string) => (
+			<TaskPage
+				ctx={fake.ctx}
+				params={{ key }}
+				path="tasks/$key"
+				search={{ project: "platform" }}
+			/>
+		);
+		const { rerender } = render(view("29.2"));
+		await waitFor(() => {
+			expect(
+				fake.calls.some((one) => one.name === "orch_get_task" && one.request.key === "29.2"),
+			).toBe(true);
+		});
+		rerender(view("29.5"));
+		await waitFor(() => {
+			expect(
+				fake.calls.some((one) => one.name === "orch_get_task" && one.request.key === "29.5"),
+			).toBe(true);
+		});
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(false);
+		const last = fake.calls.filter((one) => one.name === "orch_get_task").at(-1);
+		expect(last?.request).toMatchObject({ key: "29.5", project: "platform" });
+	});
+});
 
 describe("a task's page (29.5)", () => {
 	it("draws the task: its title, its state, its spec, its size and its estimate", async () => {

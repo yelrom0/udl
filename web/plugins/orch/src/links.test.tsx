@@ -79,5 +79,7 @@ describe("every link names its workspace and its project with three projects (45
 		expect(waitingHref(line("answer", "task"))).toBe(
 			"/ui/w/acme/p/orch/tasks/Q-8?project=platform",
 		);
+		setProjectCount(1);
+		expect(waitingHref(line("question"))).toBe("/ui/w/acme/p/orch/questions/Q-8?project=platform");
 	});
 });
