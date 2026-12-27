@@ -91,10 +91,10 @@ TAIL: Final = 4_000
 """How much of an install's output is kept: its end, in characters, where a problem shows."""
 
 LOGIN_TIMEOUT = timedelta(minutes=10)
+"""How long a relayed sign-in gets before it is ended."""
 HEALTH_TTL = timedelta(minutes=1)
 MODELS_TTL = timedelta(minutes=10)
 """How long harness health and models are remembered (45.38)."""
-"""How long a relayed sign-in gets before it is ended."""
 
 
 @dataclass
@@ -513,10 +513,12 @@ class Harnesses:
         )
         renewing = health_answer.renewing or models_answer.renewing
         if health_answer.value is None:
-            health = RunnerHealth(
-                installed=False,
-                problems=[health_answer.problem or "udl could not ask it"],
-            )
+            if health_answer.problem is not None:
+                health = RunnerHealth(installed=False, problems=[health_answer.problem])
+            elif health_answer.renewing:
+                health = RunnerHealth(installed=False, detail="still being read")
+            else:
+                health = RunnerHealth(installed=False, problems=["udl could not ask it"])
         else:
             health = health_answer.value
             if health_answer.problem is not None:
@@ -524,7 +526,7 @@ class Harnesses:
                     update={"problems": [*health.problems, health_answer.problem]}
                 )
         models = list(models_answer.value or [])
-        if models_answer.problem is not None:
+        if models_answer.problem is not None and models_answer.problem not in health.problems:
             health = health.model_copy(
                 update={"problems": [*health.problems, models_answer.problem]}
             )
@@ -568,6 +570,9 @@ class Harnesses:
     async def _load_models(self, host: str, name: str) -> list[RunnerModel]:
         try:
             runner = await self.runner(host, name)
+        except _ASK_FAILED as failure:
+            raise _Problem(f"udl cannot make it: {_why(failure)}") from failure
+        try:
             return await runner.models()
         except _ASK_FAILED as failure:
             raise _Problem(f"its models: {_why(failure)}") from failure

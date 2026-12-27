@@ -14,6 +14,7 @@ waits for every read still running, so nothing is left when udl closes.
 # System Imports
 import asyncio
 import contextlib
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -22,8 +23,12 @@ from typing import cast
 # Local Imports
 from udl.clock import Clock
 
+log = logging.getLogger(__name__)
+
 WAIT: timedelta = timedelta(seconds=5)
 """How long a question never read waits for its first answer."""
+FAILED_RETRY: timedelta = timedelta(seconds=30)
+"""How long a failed read is remembered before it is tried again."""
 
 Key = tuple[str, ...]
 
@@ -69,7 +74,8 @@ class Remembered:
         generation = self._generations.get(key, 0)
         entry = self._entries.get(key)
         if not fresh and entry is not None:
-            stale = self._clock.now() - entry.at > ttl
+            limit = FAILED_RETRY if entry.problem is not None else ttl
+            stale = self._clock.now() - entry.at > limit
             if stale:
                 self._start(key, load, generation)
             return RememberedAnswer(
@@ -78,20 +84,19 @@ class Remembered:
                 problem=entry.problem,
             )
         task = self._start(key, load, generation)
-        try:
-            async with self._clock.timeout(self._wait):
-                await asyncio.shield(task)
-        except TimeoutError:
-            current = self._entries.get(key)
-            if current is not None:
-                return RememberedAnswer(
-                    cast(T, current.value), renewing=True, problem=current.problem
-                )
-            return RememberedAnswer(
-                None,
-                renewing=True,
-                problem=f"still reading after {self._wait.total_seconds():.0f}s",
-            )
+        if fresh:
+            await asyncio.shield(task)
+        else:
+            try:
+                async with self._clock.timeout(self._wait):
+                    await asyncio.shield(task)
+            except TimeoutError:
+                current = self._entries.get(key)
+                if current is not None:
+                    return RememberedAnswer(
+                        cast(T, current.value), renewing=True, problem=current.problem
+                    )
+                return RememberedAnswer(None, renewing=True, problem=None)
         current = self._entries.get(key)
         if current is None:
             # (A change forgot it while this read was in flight: its late answer is thrown away.)
@@ -131,9 +136,16 @@ class Remembered:
             value = await load()
         except asyncio.CancelledError:
             return
-        except Exception as error:  # noqa: BLE001 - (a failed read is a problem, not a crash)
+        except Exception as error:
             if self._generations.get(key, 0) != generation:
                 return
+            log.warning(
+                "Remembered read %s failed with %s: %s",
+                key,
+                type(error).__name__,
+                error,
+                exc_info=True,
+            )
             reason = str(error) or "it failed without saying why"
             old = self._entries.get(key)
             if old is not None and old.value is not None:

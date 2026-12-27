@@ -5569,6 +5569,7 @@ class Orch(AppPlugin[OrchSettings]):
         await self._project(request.project)
         found: list[Mentionable] = []
         not_offered: list[str] = []
+        renewing = False
         who = principals.current_principal.get()
         may_harness = who is None or await reading.principal_may_mention_harness(service, who)
         if service.allows_local() and may_harness:
@@ -5578,6 +5579,7 @@ class Orch(AppPlugin[OrchSettings]):
             except UDLError, PluginError, ValidationError, SecretStoreError:
                 runners = None
             if runners is not None:
+                renewing = renewing or runners.renewing
                 for status in runners.items:
                     if status.health.problems:
                         continue
@@ -5606,6 +5608,7 @@ class Orch(AppPlugin[OrchSettings]):
             models = AIModelList.model_validate(detail.model_dump())
         except UDLError, PluginError, ValidationError, SecretStoreError:
             models = AIModelList()
+        renewing = renewing or models.renewing
         known: dict[str, bool | None] = {}
         for model in models.models:
             if model.provider not in known:
@@ -5649,7 +5652,7 @@ class Orch(AppPlugin[OrchSettings]):
                 name = f"{name}#{suffix}"
             used.add(name)
             named.append(one.model_copy(update={"name": name}))
-        return MentionableList(models=named, not_offered=not_offered)
+        return MentionableList(models=named, not_offered=not_offered, renewing=renewing)
 
     async def report(self, request: ReportRequest) -> AgentReportInfo:
         """Write a supervisor's report (45.33): what is going on, for the project's dashboard."""

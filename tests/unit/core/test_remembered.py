@@ -4,6 +4,9 @@
 import asyncio
 from datetime import timedelta
 
+# Package Imports
+import pytest
+
 # Local Imports
 from support.clock import FakeClock
 from udl.core.remembered import Remembered
@@ -62,7 +65,7 @@ async def test_a_first_read_waits_at_most_five_seconds_then_renews() -> None:
     answer = await waiting
     assert answer.value is None
     assert answer.renewing is True
-    assert answer.problem == "still reading after 5s"
+    assert answer.problem is None
     release.set()
     await asyncio.sleep(0)
     await asyncio.sleep(0)
@@ -110,6 +113,96 @@ async def test_fresh_waits_for_a_new_answer_and_forget_drops_a_late_one() -> Non
     assert calls == 2
     memory.forget("n")
     assert (await memory.read(("n",), load, ttl=TTL)).value == 3
+    await memory.close()
+
+
+async def test_ten_questions_at_once_ask_once() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    calls = 0
+    release = asyncio.Event()
+
+    async def load() -> int:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return 7
+
+    tasks = [asyncio.create_task(memory.read(("same",), load, ttl=TTL)) for _ in range(10)]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release.set()
+    answers = await asyncio.gather(*tasks)
+    assert calls == 1
+    assert all(answer.value == 7 for answer in answers)
+    await memory.close()
+
+
+async def test_a_failure_is_tried_again_after_30_seconds_whatever_the_ttl() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    calls = 0
+    fail = True
+
+    async def load() -> str:
+        nonlocal calls
+        calls += 1
+        if fail:
+            raise RuntimeError("down")
+        return "up"
+
+    failed = await memory.read(("p",), load, ttl=TTL)
+    assert failed.value is None
+    assert failed.problem == "down"
+    await clock.advance(timedelta(seconds=29))
+    still = await memory.read(("p",), load, ttl=TTL)
+    assert still.renewing is False
+    assert still.problem == "down"
+    assert calls == 1
+    fail = False
+    await clock.advance(timedelta(seconds=2))
+    retrying = await memory.read(("p",), load, ttl=TTL)
+    assert retrying.renewing is True
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    up = await memory.read(("p",), load, ttl=TTL)
+    assert (up.value, up.problem, up.renewing) == ("up", None, False)
+    await memory.close()
+
+
+async def test_fresh_waits_for_the_answer_without_the_five_seconds() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    release = asyncio.Event()
+
+    async def load() -> str:
+        await release.wait()
+        return "slow but fresh"
+
+    fresh = asyncio.create_task(memory.read(("f",), load, ttl=TTL, fresh=True))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await clock.advance(timedelta(seconds=10))
+    assert not fresh.done()
+    release.set()
+    answer = await fresh
+    assert (answer.value, answer.renewing) == ("slow but fresh", False)
+    await memory.close()
+
+
+async def test_an_unexpected_exception_is_logged_with_its_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        raise KeyError("missing")
+
+    with caplog.at_level("WARNING"):
+        answer = await memory.read(("log",), load, ttl=TTL)
+    assert answer.problem == "'missing'"
+    assert "KeyError" in caplog.text
     await memory.close()
 
 

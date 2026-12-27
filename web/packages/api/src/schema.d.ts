@@ -11682,6 +11682,11 @@ export interface components {
             models?: components["schemas"]["Mentionable"][];
             /** Not Offered */
             not_offered?: string[];
+            /**
+             * Renewing
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * MergeList

@@ -12480,6 +12480,11 @@
             },
             "title": "Not Offered",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "MentionableList",

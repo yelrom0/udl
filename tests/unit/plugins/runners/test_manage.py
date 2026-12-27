@@ -312,6 +312,7 @@ async def test_a_runner_udl_cannot_make_is_a_problem_not_the_end(
     [claude] = [item for item in listed.items if item.runner == "claude-code"]
     assert claude.health.installed is False
     assert any("no_such_option" in problem for problem in claude.health.problems)
+    assert len(claude.health.problems) == 1
     assert listed.problems == []
     assert any(item.runner == "command" for item in listed.items)
 
@@ -347,6 +348,134 @@ async def test_harness_health_and_models_are_remembered_until_fresh(hosts: Hosts
     assert len(shell.runs) == asked
     await hosts.harnesses.all(ListRunnersRequest(host="local", fresh=True))
     assert len(shell.runs) > asked
+
+
+async def test_a_slow_first_read_is_still_being_read_not_a_problem(
+    hosts: Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: waiting past the five seconds says it is still being read, with `renewing`."""
+    script_claude(hosts.shell("local"))
+
+    clock = hosts.service.clock
+    assert isinstance(clock, FakeClock)
+
+    async def slow(self: Harnesses, host: str, name: str, sign_in: str) -> RunnerHealth:
+        if name == "claude-code":
+            await clock.sleep(timedelta(seconds=60))
+        return await Harnesses._load_health(  # pyright: ignore[reportPrivateUsage]
+            self, host, name, sign_in
+        )
+
+    monkeypatch.setattr(Harnesses, "_load_health", slow)
+    waiting = asyncio.create_task(hosts.harnesses.all(ListRunnersRequest(host="local")))
+    await clock.asleep(1)
+    await clock.advance(timedelta(seconds=5))
+    await clock.asleep(1)
+    await clock.advance(timedelta(seconds=5))
+    listed = await asyncio.wait_for(waiting, timeout=5)
+
+    [claude] = [item for item in listed.items if item.runner == "claude-code"]
+    assert claude.health.installed is False
+    assert claude.health.detail == "still being read"
+    assert claude.health.problems == []
+    assert listed.renewing is True
+
+
+async def test_changes_forget_only_their_own_harness(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: installing or changing a sign-in forgets that harness, and leaves the others."""
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    script_claude(hosts.shell("thevault"))
+    script_opencode(hosts.shell("local"))
+    memory = hosts.service.memory
+
+    async def seed(*keys: tuple[str, ...]) -> None:
+        async def answer() -> str:
+            return "x"
+
+        for key in keys:
+            await memory.read(key, answer, ttl=timedelta(minutes=10))
+
+    local_claude = ("runner", "local", "claude-code")
+    local_opencode = ("runner", "local", "opencode")
+    remote_claude = ("runner", "thevault", "claude-code")
+
+    await seed(
+        (*local_claude, "health", "Default"),
+        (*local_claude, "models"),
+        (*local_opencode, "health", "Default"),
+        (*remote_claude, "health", "Default"),
+    )
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+    assert any(key[:3] == remote_claude for key in left)
+
+    await seed((*local_claude, "health", "Work"), (*local_claude, "models"))
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Office"), (*local_claude, "models"))
+    await hosts.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="claude-code", name="Office")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Default"), (*local_claude, "models"))
+    await hosts.harnesses.install(InstallRunnerRequest(host="local", runner="claude-code"))
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Default"), (*local_claude, "models"))
+    await hosts.harnesses.logout(
+        LogoutRunnerRequest(host="local", runner="claude-code", confirm="local/claude-code")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+
+async def test_two_people_with_different_sign_in_rights_ask_only_for_what_they_may_see(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: the person with fewer rights asking first does not read or keep a hidden sign-in."""
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    memory = hosts.service.memory
+    work_key = ("runner", "local", "claude-code", "health", "Work")
+
+    fewer, _ = await hosts.harnesses._sign_ins_for(  # pyright: ignore[reportPrivateUsage]
+        "local",
+        "claude-code",
+        allowed=frozenset({"sign_in:local/claude-code/Default"}),
+        checked=True,
+    )
+    assert [one.name for one in fewer] == ["Default"]
+    assert work_key not in memory._entries  # pyright: ignore[reportPrivateUsage]
+
+    both, _ = await hosts.harnesses._sign_ins_for(  # pyright: ignore[reportPrivateUsage]
+        "local",
+        "claude-code",
+        allowed=frozenset({"sign_in:local/claude-code/Default", "sign_in:local/claude-code/Work"}),
+        checked=True,
+    )
+    assert [one.name for one in both] == ["Default", "Work"]
+    assert work_key in memory._entries  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_a_harness_that_never_answers_keeps_its_row(hosts: Hosts) -> None:

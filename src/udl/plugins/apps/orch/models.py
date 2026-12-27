@@ -452,6 +452,8 @@ class MentionableList(BaseModel):
     """The models, runners first then providers."""
     not_offered: list[str] = Field(default_factory=list[str])
     """Why some harness models were not offered here (e.g. a remote host with no hub_url)."""
+    renewing: bool = False
+    """Whether a newer read of the harnesses or providers is being made behind this answer."""
 
 
 class MergePolicy(StrEnum):
