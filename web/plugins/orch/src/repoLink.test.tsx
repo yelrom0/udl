@@ -57,4 +57,38 @@ describe("<RepoLink>", () => {
 		await settle();
 		expect(screen.queryByRole("link")).toBeNull();
 	});
+
+	it("links a repo slug directly and matches a name ignoring case", async () => {
+		const fake = answering([{ name: "web", github: "Acme/Web" }]);
+		const direct = render(<RepoLink ctx={fake.ctx} project="udl" repo="Acme/Web" />);
+		expect(screen.getByRole("link", { name: "Acme/Web" }).getAttribute("href")).toBe(
+			"https://github.com/Acme/Web",
+		);
+		direct.unmount();
+		const named = answering([{ name: "web", github: "Acme/Web" }]);
+		render(<RepoLink ctx={named.ctx} project="udl" repo="ACME/WEB" />);
+		await settle();
+		expect((await screen.findByRole("link", { name: "ACME/WEB" })).getAttribute("href")).toBe(
+			"https://github.com/ACME/WEB",
+		);
+	});
+
+	it("shows nothing for an unknown repo name", async () => {
+		const fake = answering([{ name: "web", github: "Acme/Web" }]);
+		render(<RepoLink ctx={fake.ctx} project="udl" repo="missing" />);
+		await settle();
+		expect(screen.queryByRole("link")).toBeNull();
+	});
+
+	it("shows nothing without a context or when the read fails", async () => {
+		const { rerender } = render(<RepoLink project="udl" repo="web" />);
+		expect(screen.queryByRole("link")).toBeNull();
+		const failing = {
+			...fakeCtx(() => ({})).ctx,
+			call: () => Promise.reject(new Error("down")),
+		};
+		rerender(<RepoLink ctx={failing} project="udl" repo="web" />);
+		await settle();
+		expect(screen.queryByRole("link")).toBeNull();
+	});
 });
