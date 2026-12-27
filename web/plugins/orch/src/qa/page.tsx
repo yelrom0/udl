@@ -1,8 +1,8 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
-import { isMissingError, useLocatedProject, usePageProject } from "../hooks";
-import { messageOf } from "../json";
+import { useLocatedProject, usePageProject } from "../hooks";
+import { codeOf, messageOf } from "../json";
 import { LocatedChoice } from "../located";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
@@ -24,6 +24,7 @@ export function QuestionPageView({
 }) {
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [errorCode, setErrorCode] = useState<string | null>(null);
 	const [failedKey, setFailedKey] = useState("");
 	const attempt = `question:${questionKey}:${(search.project ?? "").trim()}`;
 	const failed = failedKey === attempt;
@@ -37,10 +38,10 @@ export function QuestionPageView({
 		located.project !== "";
 	const project = page.error !== null ? "" : located.project;
 	useEffect(() => {
-		if (error !== null && found === null && isMissingError(error)) {
+		if (error !== null && found === null && errorCode === "does_not_exist") {
 			setFailedKey(attempt);
 		}
-	}, [error, found, attempt]);
+	}, [error, found, errorCode, attempt]);
 	const liveProject = useRef(project);
 	liveProject.current = project;
 	const openedWith = useRef<string | null>(null);
@@ -61,17 +62,12 @@ export function QuestionPageView({
 			if (liveProject.current === asked) {
 				setFound(questionThreadOf(value));
 				setError(null);
+				setErrorCode(null);
 			}
 		} catch (failure) {
 			if (liveProject.current === asked) {
 				const said = messageOf(failure);
-				const code =
-					typeof failure === "object" &&
-					failure !== null &&
-					"code" in failure &&
-					typeof failure.code === "string"
-						? failure.code
-						: null;
+				const code = codeOf(failure);
 				const status =
 					typeof failure === "object" &&
 					failure !== null &&
@@ -89,6 +85,7 @@ export function QuestionPageView({
 					return;
 				}
 				setError(said);
+				setErrorCode(code);
 			}
 		}
 	}, [ctx, questionKey, project, ready]);
@@ -96,6 +93,7 @@ export function QuestionPageView({
 	useEffect(() => {
 		setFound(null);
 		setError(null);
+		setErrorCode(null);
 		void read();
 	}, [read]);
 

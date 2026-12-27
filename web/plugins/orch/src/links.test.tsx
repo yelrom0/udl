@@ -6,6 +6,7 @@ import { KeyLink } from "./keyLink";
 import { LinkChip } from "./linkChip";
 import type { OpenTask } from "./model";
 import { setProjectCount } from "./stores/project";
+import { type WaitingLine, waitingHref } from "./waiting";
 
 afterEach(() => {
 	setProjectCount(0);
@@ -57,5 +58,26 @@ describe("every link names its workspace and its project with three projects (45
 		setProjectCount(3);
 		window.history.replaceState({}, "", "/ui/w/acme/p/orch/inbox");
 		expect(threadOf("Q-8", "")).toBe("/ui/w/acme/p/orch/questions/Q-8");
+	});
+
+	it("gives every bell line its workspace and project", () => {
+		setProjectCount(3);
+		const line = (kind: string, owner: string | null = null): WaitingLine => ({
+			workspace: "acme",
+			kind,
+			key: "Q-8",
+			title: "A thing",
+			project: "platform",
+			blocking: false,
+			since: null,
+			task: "29.2",
+			owner_kind: owner,
+		});
+		expect(waitingHref(line("question"))).toBe("/ui/w/acme/p/orch/questions/Q-8?project=platform");
+		expect(waitingHref(line("merge"))).toBe("/ui/w/acme/p/orch/merge?project=platform#merge-29.2");
+		expect(waitingHref(line("action"))).toBe("/ui/w/acme/p/orch/actions?project=platform#Q-8");
+		expect(waitingHref(line("answer", "task"))).toBe(
+			"/ui/w/acme/p/orch/tasks/Q-8?project=platform",
+		);
 	});
 });

@@ -168,9 +168,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
 			{finishedHere && (
-				<p role="status" className="text-sm opacity-70">
-					{`${hashKey} is done.`}
-				</p>
+				<output className="text-sm opacity-70">{`${hashKey} isn't open any more.`}</output>
 			)}
 			<Actions
 				actions={inbox.actions}

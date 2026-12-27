@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
+import { asArray, asNumber, asObject, asText, codeOf, isRefusal, messageOf } from "../json";
 import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, on, orNone } from "./once";
@@ -27,6 +27,7 @@ export interface FeatureState {
 	/** The pull open on each task, by its key. */
 	readonly pulls: Readonly<Record<string, OpenPull>>;
 	readonly error: string | null;
+	readonly code: string | null;
 	readonly refused: boolean;
 }
 
@@ -60,6 +61,7 @@ export function featureStore(
 				pace: 0,
 				pulls: {},
 				error: null,
+				code: null,
 				refused: false,
 			},
 	);
@@ -86,6 +88,7 @@ export function featureStore(
 					pace: asNumber(asObject(progress).pace),
 					pulls: pullsOf(merge),
 					error: null,
+					code: null,
 					refused: false,
 				});
 			}
@@ -100,9 +103,10 @@ export function featureStore(
 								pace: 0,
 								pulls: {},
 								error: messageOf(error),
+								code: codeOf(error),
 								refused: true,
 							}
-						: { ...was, error: messageOf(error) },
+						: { ...was, error: messageOf(error), code: codeOf(error) },
 				);
 			}
 		},

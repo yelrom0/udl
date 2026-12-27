@@ -191,6 +191,7 @@ const NO_FEATURE: FeatureState = {
 	pace: 0,
 	pulls: {},
 	error: null,
+	code: null,
 	refused: false,
 };
 
@@ -202,6 +203,7 @@ const NO_TASK: TaskState = {
 	session: null,
 	agents: [],
 	error: null,
+	code: null,
 	refused: false,
 };
 

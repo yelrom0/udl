@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, isRefusal, messageOf } from "../json";
+import { asArray, asObject, asText, codeOf, isRefusal, messageOf } from "../json";
 import {
 	type Estimate,
 	estimateOf,
@@ -24,6 +24,7 @@ export interface TaskState {
 	/** Every agent's name: an assignee that is one of them is a page to go to. */
 	readonly agents: readonly string[];
 	readonly error: string | null;
+	readonly code: string | null;
 	readonly refused: boolean;
 }
 
@@ -63,6 +64,7 @@ export function taskStore(
 				session: null,
 				agents: [],
 				error: null,
+				code: null,
 				refused: false,
 			},
 	);
@@ -90,6 +92,7 @@ export function taskStore(
 					session: sessionOfTask(agents, key),
 					agents: namesOf(agents),
 					error: null,
+					code: null,
 					refused: false,
 				});
 			}
@@ -105,9 +108,10 @@ export function taskStore(
 								session: null,
 								agents: [],
 								error: messageOf(error),
+								code: codeOf(error),
 								refused: true,
 							}
-						: { ...was, error: messageOf(error) },
+						: { ...was, error: messageOf(error), code: codeOf(error) },
 				);
 			}
 		},
