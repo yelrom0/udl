@@ -11,7 +11,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { MergeList, MergeRow } from "../model";
-import { workspaceHref } from "../workspace";
+import { projectHref } from "../stores/project";
 
 /** What the page is given: the list, the project, and what it does with a merge. */
 export interface MergeProps {
@@ -23,9 +23,17 @@ export interface MergeProps {
 }
 
 /** A task or a feature, linked to its own page (29.5's). */
-function Key({ kind, name }: { readonly kind: string; readonly name: string }) {
+function Key({
+	kind,
+	name,
+	project,
+}: {
+	readonly kind: string;
+	readonly name: string;
+	readonly project: string;
+}) {
 	return (
-		<a className="link" href={workspaceHref(`/ui/p/orch/${kind}/${name}`)}>
+		<a className="link" href={projectHref(`/ui/p/orch/${kind}/${name}`, project)}>
 			{name}
 		</a>
 	);
@@ -34,6 +42,7 @@ function Key({ kind, name }: { readonly kind: string; readonly name: string }) {
 /** One pull, in full: its chip, its title, its checks and the bot's word, and its task. */
 function Row({
 	row,
+	project,
 	mergeable,
 	busy,
 	failed,
@@ -41,6 +50,8 @@ function Row({
 	id,
 }: {
 	readonly row: MergeRow;
+	/** The page's project: the task link names it when there is a choice (45.39). */
+	readonly project: string;
 	/** Whether this row may be merged (only `ready` rows are). */
 	readonly mergeable: boolean;
 	/** The element's id, for a link from the bell (45.17). */
@@ -71,7 +82,7 @@ function Row({
 					<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
 				</svg>
 			</a>
-			{row.task !== "" && <Key kind="tasks" name={row.task} />}
+			{row.task !== "" && <Key kind="tasks" name={row.task} project={project} />}
 			{row.checks !== "" && row.checks !== "none" && (
 				<span className="badge badge-sm">{`checks: ${row.checks}`}</span>
 			)}
@@ -168,6 +179,7 @@ export function Merge({ ctx, merge, project, refresh }: MergeProps) {
 						key={`${row.task}-${row.number}`}
 						id={`merge-${row.task}`}
 						mergeable={mergeable}
+						project={project}
 						onMerge={(found) => {
 							void ask(found);
 						}}

@@ -12,12 +12,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MergeList, MergeRow } from "../model";
+import { setProjectCount } from "../stores/project";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
 import { ActionsPageView } from "./page";
 
 afterEach(() => {
+	setProjectCount(0);
 	window.history.replaceState({}, "", "/");
 	Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
@@ -121,6 +123,21 @@ describe("Ready to merge (29.8)", () => {
 				),
 			).toBe(true);
 		});
+	});
+
+	it("links a task with the page's project when there is a choice (45.39)", () => {
+		setProjectCount(3);
+		const fake = draw();
+		render(
+			<Merge
+				ctx={fake.ctx}
+				merge={list({ ready: [row(3, { task: "a.1" })] })}
+				project="platform"
+				refresh={again(fake)}
+			/>,
+		);
+		const link = screen.getByRole("link", { name: "a.1" });
+		expect(link.getAttribute("href")).toContain("/ui/p/orch/tasks/a.1?project=platform");
 	});
 
 	it("says which guard files a push changed", () => {
