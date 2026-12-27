@@ -292,6 +292,8 @@ async def test_a_replaced_runner_is_closed_only_when_its_last_session_ends(
             LogoutRunnerRequest(host="local", runner="per-object", confirm="local/per-object")
         )
         new = await hosts.harnesses.runner("local", "per-object", sign_in)
+    assert isinstance(old, PerObjectRunner)
+    assert isinstance(new, PerObjectRunner)
     assert new is not old
     if running == 0:
         assert old.close_calls == 1

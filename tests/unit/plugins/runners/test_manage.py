@@ -392,14 +392,17 @@ async def test_changes_forget_only_their_own_harness(
     memory = hosts.service.memory
 
     async def seed(*keys: tuple[str, ...]) -> None:
-        async def answer() -> str:
-            return "x"
+        async def answer_models() -> list[RunnerModel]:
+            return []
+
+        async def answer_health() -> RunnerHealth:
+            return RunnerHealth(installed=True, signed_in=True, version="x")
 
         for key in keys:
             if key[3] == "models":
-                await memory.runner_models.read(key, answer, ttl=timedelta(minutes=10))
+                await memory.runner_models.read(key, answer_models, ttl=timedelta(minutes=10))
             else:
-                await memory.runner_health.read(key, answer, ttl=timedelta(minutes=10))
+                await memory.runner_health.read(key, answer_health, ttl=timedelta(minutes=10))
 
     local_claude = ("runner", "local", "claude-code")
     local_opencode = ("runner", "local", "opencode")

@@ -109,9 +109,7 @@ class Remembered[T]:
         else:
             if may_start is not None and not may_start():
                 if entry is not None:
-                    return RememberedAnswer(
-                        entry.value, renewing=False, problem=entry.problem
-                    )
+                    return RememberedAnswer(entry.value, renewing=False, problem=entry.problem)
                 return RememberedAnswer(None, renewing=True, problem=None)
             self._use_keep(key, keep)
             task = self._start(key, load, generation)
@@ -124,9 +122,7 @@ class Remembered[T]:
             except TimeoutError:
                 current = self._entries.get(key)
                 if current is not None:
-                    return RememberedAnswer(
-                        current.value, renewing=True, problem=current.problem
-                    )
+                    return RememberedAnswer(current.value, renewing=True, problem=current.problem)
                 return RememberedAnswer(None, renewing=True, problem=None)
         current = self._entries.get(key)
         if current is None:

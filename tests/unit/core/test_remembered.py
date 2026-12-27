@@ -17,7 +17,7 @@ TTL = timedelta(minutes=10)
 
 async def test_an_answer_is_remembered_and_stale_answers_renew_behind() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     calls = 0
     release = asyncio.Event()
 
@@ -52,7 +52,7 @@ async def test_an_answer_is_remembered_and_stale_answers_renew_behind() -> None:
 
 async def test_a_first_read_waits_at_most_five_seconds_then_renews() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     release = asyncio.Event()
 
     async def load() -> str:
@@ -77,7 +77,7 @@ async def test_a_first_read_waits_at_most_five_seconds_then_renews() -> None:
 
 async def test_a_failure_is_named_and_a_refresh_failure_keeps_the_last_answer() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     fail = False
 
     async def load() -> str:
@@ -101,7 +101,7 @@ async def test_a_failure_is_named_and_a_refresh_failure_keeps_the_last_answer() 
 
 async def test_fresh_waits_for_a_new_answer_and_forget_drops_a_late_one() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[int](clock)
     calls = 0
 
     async def load() -> int:
@@ -119,7 +119,7 @@ async def test_fresh_waits_for_a_new_answer_and_forget_drops_a_late_one() -> Non
 
 async def test_ten_questions_at_once_ask_once() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[int](clock)
     calls = 0
     release = asyncio.Event()
 
@@ -141,7 +141,7 @@ async def test_ten_questions_at_once_ask_once() -> None:
 
 async def test_a_failure_is_tried_again_after_30_seconds_whatever_the_ttl() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     calls = 0
     fail = True
 
@@ -173,7 +173,7 @@ async def test_a_failure_is_tried_again_after_30_seconds_whatever_the_ttl() -> N
 
 async def test_fresh_waits_for_the_answer_without_the_five_seconds() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     release = asyncio.Event()
 
     async def load() -> str:
@@ -195,7 +195,7 @@ async def test_an_unexpected_exception_is_logged_with_its_type_not_its_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         raise KeyError("secret-token")
@@ -211,7 +211,7 @@ async def test_an_unexpected_exception_is_logged_with_its_type_not_its_text(
 
 async def test_a_known_failure_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         raise ReadFailed("the machine is off")
@@ -227,7 +227,7 @@ async def test_forgotten_before_the_first_step_answers_renewing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         return "never"
@@ -235,7 +235,7 @@ async def test_forgotten_before_the_first_step_answers_renewing(
     def start(
         key: tuple[str, ...], loader: Callable[[], Awaitable[str]], generation: int
     ) -> asyncio.Task[None]:
-        task = Remembered._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
+        task = Remembered[str]._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
         memory.forget(key[0])
         return task
 
@@ -247,7 +247,7 @@ async def test_forgotten_before_the_first_step_answers_renewing(
 
 async def test_forgotten_while_waiting_answers_renewing() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     release = asyncio.Event()
 
     async def load() -> str:
@@ -265,7 +265,7 @@ async def test_forgotten_while_waiting_answers_renewing() -> None:
 
 async def test_keep_bounds_a_family_to_the_newest_entries_and_drops_their_generations() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         return "answer"
@@ -293,7 +293,7 @@ async def test_keep_bounds_a_family_to_the_newest_entries_and_drops_their_genera
 
 async def test_keys_refused_by_may_start_leave_nothing_remembered() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         return "never"
@@ -314,7 +314,7 @@ async def test_a_read_forgotten_before_its_first_step_does_not_count_as_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
 
     async def load() -> str:
         return "never"
@@ -322,7 +322,7 @@ async def test_a_read_forgotten_before_its_first_step_does_not_count_as_running(
     def start(
         key: tuple[str, ...], loader: Callable[[], Awaitable[str]], generation: int
     ) -> asyncio.Task[None]:
-        task = Remembered._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
+        task = Remembered[str]._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
         memory.forget(key[0])
         return task
 
@@ -337,7 +337,7 @@ async def test_a_read_forgotten_before_its_first_step_does_not_count_as_running(
 
 async def test_running_counts_started_reads_by_family() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     release = asyncio.Event()
 
     async def load() -> str:
@@ -357,7 +357,7 @@ async def test_running_counts_started_reads_by_family() -> None:
 
 async def test_close_cancels_and_waits_for_a_read_still_running() -> None:
     clock = FakeClock()
-    memory = Remembered(clock)
+    memory = Remembered[str](clock)
     stopped = False
 
     async def load() -> str:

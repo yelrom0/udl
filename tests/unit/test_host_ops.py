@@ -141,8 +141,10 @@ async def test_changing_or_deleting_a_host_forgets_only_its_runners(
     from datetime import timedelta
 
     async def seed(*keys: tuple[str, ...]) -> None:
-        async def answer() -> str:
-            return "x"
+        from udl.plugins.runners.base import RunnerHealth
+
+        async def answer() -> RunnerHealth:
+            return RunnerHealth(installed=True, signed_in=True, version="x")
 
         for key in keys:
             await service.memory.runner_health.read(key, answer, ttl=timedelta(minutes=10))

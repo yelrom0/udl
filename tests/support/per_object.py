@@ -56,7 +56,7 @@ class PerObjectRunner(AgentRunner[PerObjectOptions]):
     settings_model: ClassVar[type[RunnerOptions]] = PerObjectOptions
     requires: ClassVar[tuple[Requirement, ...]] = ()
     capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
-    sign_in_variable: ClassVar[str] = "PER_OBJECT_HOME"
+    sign_in_variable: ClassVar[str | None] = "PER_OBJECT_HOME"
 
     def __init__(self, options: PerObjectOptions, *, shell: HostShell, clock: Clock) -> None:
         super().__init__(options, shell=shell, clock=clock)
