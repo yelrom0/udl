@@ -19,7 +19,7 @@ did is in the task's history like everything else.
 # System Imports
 import asyncio
 import logging
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 # Package Imports
 from pydantic import JsonValue
@@ -81,9 +81,9 @@ ACTIONS = "A-"
 _ORDER: dict[ActionWhen, int] = {ActionWhen.NOW: 0, ActionWhen.AFTER: 1, ActionWhen.LATER: 2}
 """The order actions are due in: now, then after, then later."""
 
-_FINISH_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]] = (
-    WeakKeyDictionary()
-)
+_FINISH_LOCKS: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, WeakValueDictionary[tuple[str, str], asyncio.Lock]
+] = WeakKeyDictionary()
 """One lock per (project, task or action key), per event loop: two to-dos finished at the same
 moment on one task cannot both read the other as still open and both leave the task open (45.29).
 A loop's locks go when the loop does, as a queue's do."""
@@ -91,7 +91,7 @@ A loop's locks go when the loop does, as a queue's do."""
 
 def _finish_lock(project: str, subject: str) -> asyncio.Lock:
     """The lock for finishing to-dos about `subject` (a task key, or an action's own key)."""
-    held = _FINISH_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    held = _FINISH_LOCKS.setdefault(asyncio.get_running_loop(), WeakValueDictionary())
     key = (project, subject)
     found = held.get(key)
     if found is None:
