@@ -33,6 +33,7 @@ function Row({
 	failed,
 	finishing,
 	onDone,
+	others,
 	project,
 	refresh,
 }: {
@@ -41,6 +42,7 @@ function Row({
 	readonly failed: boolean;
 	readonly finishing: boolean;
 	onDone(key: string, result: string): void;
+	readonly others: number;
 	project: string;
 	refresh(): Promise<void>;
 }) {
@@ -59,9 +61,12 @@ function Row({
 			</span>
 			{action.text !== "" && <Markdown ctx={ctx} project={project} text={action.text} />}
 			{action.task !== null && (
-				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
-					{action.task}
-				</a>
+				<span className="flex flex-wrap items-baseline gap-2 text-xs">
+					<a className="link" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
+						{action.task}
+					</a>
+					{others > 0 && <span className="opacity-70">{`${others} more for ${action.task}`}</span>}
+				</span>
 			)}
 			<form
 				className="flex flex-wrap items-end gap-2"
@@ -217,6 +222,12 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 									onDone={(key, result) => {
 										void finish(key, result);
 									}}
+									others={
+										shownActions.filter(
+											(other) =>
+												other.key !== one.key && one.task !== null && other.task === one.task,
+										).length
+									}
 									project={project}
 									refresh={refresh}
 								/>

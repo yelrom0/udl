@@ -312,9 +312,7 @@ class GitHubClient:
 
     async def get_commit(self, repo: str, sha: str) -> GhCommit:
         """One commit (GET /repos/{repo}/commits/{sha}): who committed it, and when."""
-        return await self._get(
-            f"/repos/{repo_name(repo)}/commits/{check_sha(sha)}", GhCommit
-        )
+        return await self._get(f"/repos/{repo_name(repo)}/commits/{check_sha(sha)}", GhCommit)
 
     async def get_issue(self, repo: str, number: int) -> GhIssue:
         """One issue (GET /repos/{repo}/issues/{number})."""

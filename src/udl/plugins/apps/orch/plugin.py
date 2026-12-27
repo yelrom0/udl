@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -27,7 +28,7 @@ from fnmatch import fnmatch
 from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
@@ -35,6 +36,7 @@ from weakref import WeakKeyDictionary
 from pydantic import BaseModel, SecretStr, ValidationError
 
 # Local Imports
+from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
@@ -695,6 +697,49 @@ class _Key(BaseModel):
 
     api_key: SecretField | None = None
     """The key, or where udl's secret store has it."""
+
+
+_URL = re.compile(r"https?://[^\s\"'<>]+")
+
+
+def _secret_values(options: object) -> list[str]:
+    """Every secret value an options model holds, for masking in an error text (27.17)."""
+    values: list[str] = []
+    if isinstance(options, SecretStr):
+        value = options.get_secret_value()
+        if value:
+            values.append(value)
+    elif isinstance(options, BaseModel):
+        for name in type(options).model_fields:
+            values.extend(_secret_values(getattr(options, name, None)))
+    return values
+
+
+def _redact_url(url: str) -> str:
+    """`url` with its userinfo, query values and fragment masked (27.17)."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = f"<secret>@{netloc.rsplit('@', 1)[1]}"
+    query = "&".join(
+        f"{pair.split('=', 1)[0]}=<secret>" if "=" in pair else "<secret>"
+        for pair in parts.query.split("&")
+        if pair
+    )
+    fragment = "<secret>" if parts.fragment else ""
+    return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+
+
+def _redact_provider_text(text: str, secrets: Sequence[str] = ()) -> str:
+    """A provider's error text with its secrets, known token shapes and URL tokens masked
+    (27.17)."""
+    return _URL.sub(
+        lambda match: _redact_url(match.group(0)),
+        mask_secrets(text, secrets),
+    )
 
 
 _AGENTS: tuple[str, ...] = ("orch", "agents")
@@ -2075,6 +2120,9 @@ class Orch(AppPlugin[OrchSettings]):
             OrderedDict()
         )
         """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
+        self._provider_problems: dict[str, str] = {}
+        """The last problem logged for each provider connection (27.17): the same problem is
+        logged once, and again only after the provider was fine or the problem changed."""
         self._making_lock = asyncio.Lock()
         """One lock for making agents in this plugin instance: two agents made at the same
         moment still obey `agents_per_maker`. (One udl process serves a workspace, so one lock
@@ -3532,12 +3580,13 @@ class Orch(AppPlugin[OrchSettings]):
             shapes = [
                 as_shape(Agent, one) for one in await stored.AgentRecords(self.records).agents()
             ]
-            health_for, connection_for = await self._provider_healths(service, shapes)
+            health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
             rows = await usage_of_all(
                 self.records,
                 shapes,
                 health_for=health_for,
                 connection_for=connection_for,
+                problem_for=problem_for,
                 allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
                 clock=self.clock,
             )
@@ -3555,12 +3604,13 @@ class Orch(AppPlugin[OrchSettings]):
         if not agents:
             return UsageList()
         shapes = [as_shape(Agent, one) for one in sorted(agents, key=lambda one: one.name)]
-        health_for, connection_for = await self._provider_healths(service, shapes)
+        health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
         rows = await usage_of_all(
             self.records,
             shapes,
             health_for=health_for,
             connection_for=connection_for,
+            problem_for=problem_for,
             allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
             clock=self.clock,
         )
@@ -3576,13 +3626,17 @@ class Orch(AppPlugin[OrchSettings]):
     async def _usage_alerts(self, rows: list[AgentUsage]) -> None:
         """Publish a crossing (27.15): `orch.usage.low`/`orch.usage.out` once, when an agent's
         state changes into `low` or `out`, and a To action for a low paid key (once per key per
-        cap). A return to `ok` is recorded without an event."""
+        cap). A return to `ok` is recorded without an event. `unknown` (27.17) is not knowing,
+        not `out`: it publishes nothing, raises no action, and is not saved over the last known
+        state."""
         service = self.service
         if service is None:
             return
         alerts = UsageAlertRecords(self.records)
         events = AppEvents(service.bus, self.name, self.event_types())
         for row in rows:
+            if row.state == "unknown":
+                continue
             last = await alerts.get(row.agent)
             if last is not None and last.usage_state == row.state:
                 continue
@@ -3645,42 +3699,89 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _provider_healths(
         self, service: UDLService, agents: list[Agent]
-    ) -> tuple[dict[str, ProviderHealth | None], dict[str, str]]:
-        """The provider health and the udl connection name for each provider prefix the agents
-        name (27.14/27.15): one read per prefix, and the connection the key is named by."""
+    ) -> tuple[dict[str, ProviderHealth | None], dict[str, str], dict[str, str]]:
+        """The provider health, udl connection name and problem (27.17) for each provider prefix
+        the agents name (27.14/27.15): one read per prefix, and the connection the key is named
+        by."""
         health: dict[str, ProviderHealth | None] = {}
         connection: dict[str, str] = {}
+        problem: dict[str, str] = {}
         for prefix in sorted({provider_of(one.model) for one in agents}):
             found = await self._provider_health(service, model=prefix)
             health[prefix] = found[0] if found is not None else None
             connection[prefix] = found[1] if found is not None else ""
-        return health, connection
+            problem[prefix] = found[2] if found is not None else ""
+        return health, connection, problem
 
     async def _provider_health(
         self, service: UDLService, *, model: str = ""
-    ) -> tuple[ProviderHealth, str] | None:
+    ) -> tuple[ProviderHealth | None, str, str] | None:
         """The enabled AI provider connection's `health()` (27.14): what the account's key has.
         The connection is the one whose name is `model`'s provider prefix (`openrouter-ds-a/…`
         → `openrouter-ds-a`), else the one whose plugin is, else the first enabled one (a model
         with no prefix, or one that names no connection, runs the runner's default). None when
         udl has no provider set up, or it does not answer — a provider that is down is not this
-        call's failure (its own health operation says so)."""
+        call's failure (its own health operation says so).
+
+        When the connection cannot be read at all, its name and why are returned so usage says
+        so (27.17); only a missing key says where to set it. The same problem of one connection is
+        logged once, and again only after it was fine or the problem changed."""
         connections = await service.db.list_records(AIProviderConnection, RecordQuery())
         connection = pick_connection(connections, provider_of(model))
         if connection is None:
             return None
+        secrets: list[str] = []
         try:
             provider = service.registry.get(AI, connection.plugin)
             options = await load_secrets(
                 provider.options_model.model_validate(connection.options),
                 service.secrets,
             )
+            secrets = _secret_values(options)
             service.require_local_for(provider, options)
             made = provider(options, http=service.http, clock=self.clock)
-            return await made.health(), connection.name
+            health = await made.health()
+            if health.ok:
+                self._provider_problems.pop(connection.name, None)
+                return health, connection.name, ""
+            why = "; ".join(health.problems) or health.detail or "it did not answer"
+            problem = self._provider_problem(connection, why, secrets=secrets)
+            self._note_provider_problem(connection.name, problem)
+            return None, connection.name, problem
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
-            log.warning("orch could not read the provider %s: %s", connection.plugin, error)
-            return None
+            missing_key = isinstance(error, SecretStoreError) and "The secret store has no " in str(
+                error
+            )
+            problem = self._provider_problem(
+                connection, error, missing_key=missing_key, secrets=secrets
+            )
+            self._note_provider_problem(connection.name, problem)
+            return None, connection.name, problem
+
+    def _note_provider_problem(self, name: str, problem: str) -> None:
+        """Log `problem` for connection `name` once until it is fine again or the problem
+        changes (27.17)."""
+        if self._provider_problems.get(name) != problem:
+            log.warning("orch could not read the provider %s: %s", name, problem)
+            self._provider_problems[name] = problem
+
+    def _provider_problem(
+        self,
+        connection: AIProviderConnection,
+        error: Exception | str,
+        *,
+        missing_key: bool = False,
+        secrets: Sequence[str] = (),
+    ) -> str:
+        """Why `connection` could not be read (27.17): a missing key says plainly where to set
+        it; anything else says what happened and nothing about a key, with the provider's error
+        text redacted of its key and URL tokens."""
+        if missing_key:
+            return (
+                f"udl has no key for {connection.name}; set it in AI, Add or change an AI provider"
+            )
+        text = _redact_provider_text(str(error), secrets)
+        return f"udl cannot read the provider {connection.name}: {text}"
 
     async def _maker_who(self) -> tuple[str | None, str | None]:
         """The agent making a change, and the person behind it (None for the server's owner)."""
@@ -8516,9 +8617,11 @@ class Orch(AppPlugin[OrchSettings]):
         if stored_agents is None:
             stored_agents = await agents.agents()
         shapes = [as_shape(agents_shape.Agent, one) for one in stored_agents]
-        health_for, connection_for = ({}, {})
+        health_for: dict[str, ProviderHealth | None] = {}
+        connection_for: dict[str, str] = {}
+        problem_for: dict[str, str] = {}
         if service is not None:
-            health_for, connection_for = await self._provider_healths(service, shapes)
+            health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
         rows = {
             one.agent: one
             for one in await usage_of_all(
@@ -8526,6 +8629,7 @@ class Orch(AppPlugin[OrchSettings]):
                 shapes,
                 health_for=health_for or None,
                 connection_for=connection_for,
+                problem_for=problem_for,
                 allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
                 clock=self.clock,
             )

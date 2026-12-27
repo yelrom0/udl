@@ -13,9 +13,8 @@
  */
 
 import { createFileRoute, useParams } from "@tanstack/react-router";
-import { Breadcrumbs } from "@udl/ui-sdk/react";
+import { Breadcrumbs, Placeholder } from "@udl/ui";
 import { useEffect } from "react";
-import { Placeholder } from "../../../components/Placeholder";
 import { PluginPage as GeneratedPage, NoSuchPlugin } from "../../../generated/PluginPage";
 import type { GeneratedPlugin } from "../../../generated/spec";
 import { matchRoute, searchOf } from "../../../plugins/routes";

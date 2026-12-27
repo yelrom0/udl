@@ -4,6 +4,7 @@
  * in the registry's order, and nothing at all when no plugin fills the point.
  */
 
+import { Icon } from "@udl/ui";
 import type { HeaderProps } from "@udl/ui-sdk";
 import { useEffect } from "react";
 import { mayReadPlugin } from "../people/nav";
@@ -13,7 +14,6 @@ import { shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { usePlugins } from "../stores/plugins";
 import { basePath } from "../workspace";
-import { Icon } from "./Icon";
 
 /** Every header contribution at one place, from the registry (the shell's own, or a test's). */
 function fillingsOf(

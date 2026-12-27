@@ -653,9 +653,7 @@ class DBManager:
                 more = bool(extra)
         deleted = await self._record_write(kind, lambda db: db.prune_records(kind, before))
         if deleted and change is not None:
-            if change.workspace_only:
-                self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
-            elif more:
+            if change.workspace_only or more:
                 self.changes.remember_workspace(self._record_workspace(kind.scope, None), kind.kind)
             else:
                 for record in old:

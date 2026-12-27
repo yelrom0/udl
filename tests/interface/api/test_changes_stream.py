@@ -266,6 +266,8 @@ async def listen_many(
                 body[index].append(message.get("body", b""))
                 events[index][:] = _sse(b"".join(body[index]).decode())
 
+        bearer = f"Bearer {token}".encode()
+        workspace = workspaces[index] if workspaces is not None else None
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -277,12 +279,8 @@ async def listen_many(
             "query_string": b"",
             "headers": [
                 (b"host", b"127.0.0.1:8765"),
-                (b"authorization", f"Bearer {token}".encode()),
-                *(
-                    [(b"x-udl-workspace", workspaces[index].encode())]
-                    if workspaces is not None and workspaces[index] is not None
-                    else []
-                ),
+                (b"authorization", bearer),
+                *([(b"x-udl-workspace", workspace.encode())] if workspace is not None else []),
             ],
             "client": ("127.0.0.1", 1),
             "server": ("127.0.0.1", 8765),
@@ -475,13 +473,9 @@ async def test_a_workspace_named_hub_hears_nothing_of_other_workspaces_or_the_hu
                 status=UserStatus.ACTIVE,
             )
         )
-        await hub.upsert_record(
-            Membership(user="someone", workspace="other", role=Role.MEMBER)
-        )
+        await hub.upsert_record(Membership(user="someone", workspace="other", role=Role.MEMBER))
 
-    heard = (
-        await listen_many(app, [token], happen, counts=[None], workspaces=["hub"])
-    )[0]
+    heard = (await listen_many(app, [token], happen, counts=[None], workspaces=["hub"]))[0]
     assert heard == []
 
 
@@ -506,9 +500,7 @@ async def test_an_admin_of_a_workspace_hears_that_workspace_s_new_member_only(
         await hub.upsert_record(Membership(user="newbie", workspace="alpha", role=Role.MEMBER))
         await hub.upsert_record(Membership(user="other", workspace="beta", role=Role.MEMBER))
 
-    heard = (
-        await listen_many(app, [token], happen, counts=[1], workspaces=["alpha"])
-    )[0]
+    heard = (await listen_many(app, [token], happen, counts=[1], workspaces=["alpha"]))[0]
     assert [one["data"] for one in heard] == [
         {"workspace": "alpha", "kind": "membership", "resource": "workspace"}
     ]

@@ -478,6 +478,10 @@ class UDLService:
         self._lazy_secrets = LazySecretStore(lambda: self.secrets, settings.secrets)
         self._audit_state = AuditState()
         self._audit_state.switch_db = hub_db or self.db
+        self._audit_db_lock = asyncio.Lock()
+        self._audit_writers = 0
+        self._audit_db_opened = False
+        self._service_db_connected = False
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
@@ -613,6 +617,7 @@ class UDLService:
         fetches that a udl which stopped left unfinished are marked as interrupted (and fetches
         older than [fetch] keep go)."""
         await self.db.connect()
+        self._service_db_connected = True
         if self.hub_db is None and self.workspace is None:
             await sync_audit_config(
                 self.db,
@@ -738,6 +743,29 @@ class UDLService:
         """Whether a stream should be audited, asked before anything of it is read or kept."""
         return await self.stream_audit_choices() is not None
 
+    @contextlib.asynccontextmanager
+    async def _audit_connection(self) -> AsyncGenerator[DBManager]:
+        """This service's database for one audit write: opened by the first writer when it is
+        closed, and closed after the last writer, both under the lock; a connection the service
+        itself made meanwhile is left open."""
+        async with self._audit_db_lock:
+            if self._audit_writers == 0:
+                if self.db.is_connected(self.db.primary):
+                    self._audit_db_opened = False
+                else:
+                    await self.db.connect()
+                    self._audit_db_opened = True
+            self._audit_writers += 1
+        try:
+            yield self.db
+        finally:
+            async with self._audit_db_lock:
+                self._audit_writers -= 1
+                if self._audit_writers == 0 and self._audit_db_opened:
+                    self._audit_db_opened = False
+                    if not self._service_db_connected:
+                        await self.db.close()
+
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
@@ -749,26 +777,27 @@ class UDLService:
         enabled, choices = await audit_switch(state, audit)
         if not enabled or not choices.streams:
             return False
-        await write_or_keep_small(
-            state=state,
-            db=self.db,
-            log_name=self.audit_log,
-            audit=audit,
-            enabled=True,
-            clock=self.clock,
-            op=STREAM_OPENED if opened else STREAM_CLOSED,
-            who=current_principal.get(),
-            request=request,
-            result=None,
-            error=None,
-            workspace=self.workspace or "default",
-            key_store=self.audit_key_store or self._lazy_secrets,
-            keys_db=self.audit_keys_db or self.db,
-            hub_key_reader=self._audit_hub_key,
-            secret_store=self._lazy_secrets,
-            choices=choices,
-            seconds=AUDIT_WRITE_SECONDS * 4,
-        )
+        async with self._audit_connection() as db:
+            await write_or_keep_small(
+                state=state,
+                db=db,
+                log_name=self.audit_log,
+                audit=audit,
+                enabled=True,
+                clock=self.clock,
+                op=STREAM_OPENED if opened else STREAM_CLOSED,
+                who=current_principal.get(),
+                request=request,
+                result=None,
+                error=None,
+                workspace=self.workspace or "default",
+                key_store=self.audit_key_store or self._lazy_secrets,
+                keys_db=self.audit_keys_db or db,
+                hub_key_reader=self._audit_hub_key,
+                secret_store=self._lazy_secrets,
+                choices=choices,
+                seconds=AUDIT_WRITE_SECONDS * 4,
+            )
         return True
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
@@ -827,6 +856,7 @@ class UDLService:
                 await self.accounts.close()
                 await close_default_pool()  # (the AI providers udl started)
             finally:
+                self._service_db_connected = False
                 try:
                     await self.db.close()
                 finally:

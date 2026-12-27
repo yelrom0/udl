@@ -4,8 +4,8 @@
  * mount is caught where it is called too (an imperative mount throws outside React's tree).
  */
 
+import { ErrorCard } from "@udl/ui";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { ErrorCard } from "../components/ErrorCard";
 
 export interface ErrorBoundaryProps {
 	readonly children: ReactNode;

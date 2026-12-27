@@ -1,0 +1,35 @@
+{
+	"name": "@udl/ui",
+	"version": "1.0.0",
+	"private": true,
+	"type": "module",
+	"description": "udl's shared UI components: markdown, error cards, times, icons, dialogs and breadcrumbs.",
+	"exports": {
+		".": "./src/index.ts",
+		"./lazy": "./src/lazy.tsx",
+		"./markdown": "./src/markdown.tsx"
+	},
+	"scripts": {
+		"test": "tsc --noEmit && vitest run --coverage"
+	},
+	"dependencies": {
+		"dompurify": "3.5.1",
+		"marked": "18.2.1"
+	},
+	"peerDependencies": {
+		"react": ">=19",
+		"react-dom": ">=19"
+	},
+	"devDependencies": {
+		"@testing-library/react": "16.3.3",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"@vitest/coverage-v8": "5.1.0",
+		"jsdom": "31.0.1",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"vite": "8.3.8",
+		"vitest": "5.1.0",
+		"@udl/api": "workspace:*"
+	}
+}

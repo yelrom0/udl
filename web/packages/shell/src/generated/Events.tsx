@@ -9,6 +9,7 @@
  */
 
 import type { UdlApi } from "@udl/api";
+import { LazyMarkdown } from "@udl/ui/lazy";
 import type { JsonObject } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLive } from "../stores/live";
@@ -89,7 +90,7 @@ export function EventsTab({ plugin, api }: EventsTabProps) {
 				<article key={type.name} className="card bg-base-200">
 					<div className="card-body">
 						<h4 className="card-title font-mono text-base">{type.name}</h4>
-						{type.summary !== "" && <p className="text-sm opacity-70">{type.summary}</p>}
+						{type.summary !== "" && <LazyMarkdown compact text={type.summary} />}
 						<details>
 							<summary className="cursor-pointer text-sm">Its fields</summary>
 							<pre className="overflow-x-auto rounded bg-base-300 p-2 text-xs">

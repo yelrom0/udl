@@ -188,7 +188,7 @@ describe("a model's activity page", () => {
 });
 
 describe("a model page's reads", () => {
-	it("ignores runner and chat stream events and reads at most once in a few seconds", async () => {
+	it("reads again when one of its own record kinds changes, coalesced", async () => {
 		vi.useFakeTimers();
 		try {
 			const fake = fakeCtx(() => ({ now: [], recent: [], total: 0 }));
@@ -197,25 +197,10 @@ describe("a model page's reads", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(reads()).toBe(1);
 
-			fake.emit("orch.session.event", {});
-			fake.emit("orch.chat.event", {});
-			await vi.advanceTimersByTimeAsync(0);
-			expect(reads()).toBe(1);
-
-			fake.emit("orch.session.started", {});
-			await vi.advanceTimersByTimeAsync(3000);
+			fake.emitChange("orch_task");
+			fake.emitChange("orch_agent_session");
+			await vi.advanceTimersByTimeAsync(2100);
 			expect(reads()).toBe(2);
-
-			fake.emit("orch.session.ended", {});
-			fake.emit("orch.chat.answered", {});
-			await vi.advanceTimersByTimeAsync(0);
-			expect(reads()).toBe(2);
-			await vi.advanceTimersByTimeAsync(3000);
-			expect(reads()).toBe(3);
-
-			fake.emit("orch.mention.changed", {});
-			await vi.advanceTimersByTimeAsync(3000);
-			expect(reads()).toBe(4);
 			store.stop();
 		} finally {
 			vi.useRealTimers();

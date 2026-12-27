@@ -13,6 +13,7 @@ from the moment it is assigned to `user:<name>`: finishing that action moves the
 """
 
 # System Imports
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -367,7 +368,7 @@ async def test_finishing_a_person_s_task_makes_what_waited_after_it_now(
     assert found.when == NOW
 
 
-async def test_a_second_action_about_a_finished_person_s_task_changes_nothing(
+async def test_a_second_action_about_a_finished_person_s_task_still_finishes(
     store: tuple[ActionRecords, TaskRecords],
 ) -> None:
     actions, tasks = store
@@ -377,17 +378,17 @@ async def test_a_second_action_about_a_finished_person_s_task_changes_nothing(
     await finish(actions, project="udl", key=mine.key, result="Done.")
     task = await tasks.task("udl", "F-1.1")
     assert task is not None
+    assert task.state == "merged"
     notes = len(await NoteRecords(actions.records).for_owner(OwnerKind.TASK, task.id))
     second = await set_action(actions, project="udl", title="Again", task="F-1.1")
 
-    with pytest.raises(NotAllowed, match="already merged"):
-        await finish(actions, project="udl", key=second.key, result="Done again.")
+    finished = await finish(actions, project="udl", key=second.key, result="Done again.")
 
-    # (The refusal came before anything was written: no second note, no half-finished action.)
-    assert len(await NoteRecords(actions.records).for_owner(OwnerKind.TASK, task.id)) == notes
-    after = await actions.action("udl", second.key)
+    assert finished.state == DONE
+    after = await tasks.task("udl", "F-1.1")
     assert after is not None
-    assert after.state == OPEN
+    assert after.state == "merged"
+    assert len(await NoteRecords(actions.records).for_owner(OwnerKind.TASK, task.id)) == notes + 1
 
 
 # ---------------------------------------------------------------------------------------------
@@ -523,3 +524,190 @@ async def test_unassigning_a_person_s_task_writes_the_action_off_them_with_it(
     assert (found.state, found.assignee) == ("queued", "user:claude")
     action = (await ActionRecords(working).actions("udl", state=None))[0]
     assert action.assignee == "user:claude"
+
+
+# ---------------------------------------------------------------------------------------------
+# Finishing one to-do doesn't close a task that has others open (45.29)
+# ---------------------------------------------------------------------------------------------
+
+
+async def _two_todos(
+    actions: ActionRecords, tasks: TaskRecords
+) -> tuple[Task, HumanAction, HumanAction]:
+    """A person's task assigned to claude (its action) plus a second to-do about it."""
+    task = await assign(tasks, "F-1.1", "user:claude", project="udl")
+    [first] = await actions.actions("udl", task="F-1.1")
+    second = await set_action(
+        actions, project="udl", title="Second thing", task="F-1.1", assignee="user:claude"
+    )
+    return task, first, second
+
+
+async def test_two_open_todos_keep_the_task_open_until_the_last_is_finished(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    task, first, second = await _two_todos(actions, tasks)
+
+    await finish(actions, project="udl", key=first.key, result="One done.")
+
+    still = await tasks.task("udl", "F-1.1")
+    assert still is not None
+    assert still.state != "merged"
+    assert still.assignee == "user:claude"
+    assert still.position == task.position
+    assert [one.key for one in await queue_of(tasks, project="udl", agent="user:claude")] == [
+        "F-1.1"
+    ]
+
+    await finish(actions, project="udl", key=second.key, result="Two done.")
+
+    merged = await tasks.task("udl", "F-1.1")
+    assert merged is not None
+    assert merged.state == "merged"
+    assert [one.key for one in await queue_of(tasks, project="udl", agent="user:claude")] == []
+
+
+async def test_two_open_todos_finish_in_the_other_order_too(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    _, first, second = await _two_todos(actions, tasks)
+
+    await finish(actions, project="udl", key=second.key, result="Second done.")
+    still = await tasks.task("udl", "F-1.1")
+    assert still is not None
+    assert still.state != "merged"
+
+    await finish(actions, project="udl", key=first.key, result="First done.")
+    merged = await tasks.task("udl", "F-1.1")
+    assert merged is not None
+    assert merged.state == "merged"
+
+
+async def test_three_open_todos_close_the_task_only_at_the_third(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
+    first = (await actions.actions("udl", task="F-1.1"))[0]
+    second = await set_action(
+        actions, project="udl", title="Second", task="F-1.1", assignee="user:claude"
+    )
+    third = await set_action(
+        actions, project="udl", title="Third", task="F-1.1", assignee="user:claude"
+    )
+
+    for one in (first, second):
+        await finish(actions, project="udl", key=one.key, result="Done.")
+        still = await tasks.task("udl", "F-1.1")
+        assert still is not None
+        assert still.state != "merged"
+
+    await finish(actions, project="udl", key=third.key, result="Done.")
+    merged = await tasks.task("udl", "F-1.1")
+    assert merged is not None
+    assert merged.state == "merged"
+
+
+async def test_dropping_the_last_open_todo_does_not_close_the_task(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    await assign(tasks, "F-1.1", "user:claude", project="udl")
+    [only] = await actions.actions("udl", task="F-1.1")
+
+    await drop(actions, project="udl", key=only.key, reason="Not needed.")
+
+    still = await tasks.task("udl", "F-1.1")
+    assert still is not None
+    assert still.state != "merged"
+    assert still.assignee == "user:claude"
+    assert [one.key for one in await queue_of(tasks, project="udl", agent="user:claude")] == [
+        "F-1.1"
+    ]
+
+
+async def test_an_already_dropped_sibling_does_not_keep_the_task_open(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    _, first, second = await _two_todos(actions, tasks)
+    await drop(actions, project="udl", key=second.key, reason="Not needed.")
+
+    await finish(actions, project="udl", key=first.key, result="Done.")
+
+    merged = await tasks.task("udl", "F-1.1")
+    assert merged is not None
+    assert merged.state == "merged"
+
+
+async def test_an_action_without_a_task_closes_nothing(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    loose = await set_action(actions, project="udl", title="Loose")
+    before = await tasks.task("udl", "F-1.1")
+
+    finished = await finish(actions, project="udl", key=loose.key, result="Done.")
+
+    assert finished.state == DONE
+    after = await tasks.task("udl", "F-1.1")
+    assert after == before
+
+
+async def test_finishing_a_todo_of_a_done_or_cancelled_task_stays_as_it_is(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    for state in ("done", "cancelled"):
+        task = await tasks.task("udl", "F-1.1")
+        assert task is not None
+        if task.state != state:
+            await tasks.move(
+                task, state, by=Principal(kind="human", name="user:claude", role="merge")
+            )
+        action = await set_action(actions, project="udl", title=f"After {state}", task="F-1.1")
+
+        finished = await finish(actions, project="udl", key=action.key, result="Still done.")
+
+        assert finished.state == DONE
+        after = await tasks.task("udl", "F-1.1")
+        assert after is not None
+        assert after.state == state
+
+
+async def test_what_waits_after_the_task_becomes_due_only_when_the_last_todo_closes_it(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    _, first, second = await _two_todos(actions, tasks)
+    waited = await set_action(actions, project="udl", title="After it", when=AFTER, after="F-1.1")
+
+    await finish(actions, project="udl", key=first.key, result="One done.")
+    found = await actions.action("udl", waited.key)
+    assert found is not None
+    assert found.when == AFTER
+
+    await finish(actions, project="udl", key=second.key, result="Two done.")
+    found = await actions.action("udl", waited.key)
+    assert found is not None
+    assert found.when == NOW
+
+
+async def test_two_todos_finished_at_the_same_moment_both_succeed_and_close_the_task_once(
+    store: tuple[ActionRecords, TaskRecords],
+) -> None:
+    actions, tasks = store
+    _, first, second = await _two_todos(actions, tasks)
+
+    results = await asyncio.gather(
+        finish(actions, project="udl", key=first.key, result="One done."),
+        finish(actions, project="udl", key=second.key, result="Two done."),
+    )
+
+    assert [one.state for one in results] == [DONE, DONE]
+    merged = await tasks.task("udl", "F-1.1")
+    assert merged is not None
+    assert merged.state == "merged"
+    assert [one.key for one in await queue_of(tasks, project="udl", agent="user:claude")] == []

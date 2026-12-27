@@ -3,8 +3,8 @@
  * buttons the caller named.
  */
 
+import { ConfirmDialog } from "@udl/ui";
 import { answer, useQuestion } from "../stores/confirms";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { ConfirmItHost } from "./ConfirmItDialog";
 
 export function ConfirmHost() {

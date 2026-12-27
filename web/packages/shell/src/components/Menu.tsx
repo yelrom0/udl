@@ -6,11 +6,11 @@
  */
 
 import { Link } from "@tanstack/react-router";
+import { Icon } from "@udl/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { cleanPath, hiddenOf, type MenuEntry, menuEntries, menuOf } from "../people/nav";
 import type { NavEntry } from "../plugins/registry";
 import { preferences, usePreferences } from "../stores/preferences";
-import { Icon } from "./Icon";
 import { StartPageSelect } from "./StartPageSelect";
 
 function Count({ count }: { count: number | undefined }) {

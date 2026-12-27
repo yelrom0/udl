@@ -1,5 +1,5 @@
+import { Breadcrumbs } from "@udl/ui";
 import type { Crumb, UIContext } from "@udl/ui-sdk";
-import { Breadcrumbs } from "@udl/ui-sdk/react";
 import { type ReactNode, useEffect } from "react";
 import { SearchBox } from "./searchBox";
 import { openWorkspace } from "./workspace";

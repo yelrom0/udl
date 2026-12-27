@@ -13,6 +13,7 @@
  */
 
 import type { UdlApi } from "@udl/api";
+import { LazyMarkdown } from "@udl/ui/lazy";
 import { useState } from "react";
 import { api as shellApi } from "../api";
 import type { Registry } from "../plugins/registry";
@@ -53,7 +54,7 @@ export function PluginPage({
 		<div className="flex flex-col gap-4">
 			<header>
 				<h2 className="text-2xl font-semibold">{plugin.title}</h2>
-				{plugin.summary !== "" && <p className="opacity-70">{plugin.summary}</p>}
+				{plugin.summary !== "" && <LazyMarkdown compact text={plugin.summary} />}
 			</header>
 			{problems.length > 0 && (
 				<div role="alert" className="alert alert-warning">

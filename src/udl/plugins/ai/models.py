@@ -17,6 +17,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, StringConstraints
 
 # Local Imports
+from udl.core.markdown import Markdown
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
@@ -51,7 +52,7 @@ class SetAIProviderRequest(_Model):
         )
     )
     """Which provider plugin answers for it (its name, e.g. openrouter)."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     options: JsonObject = Field(
         default_factory=dict,
@@ -115,7 +116,7 @@ class AIProviderInfo(_Model):
 
     name: str
     """Its name in udl."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     plugin: str
     """Which provider plugin answers for it."""

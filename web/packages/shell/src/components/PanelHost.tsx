@@ -9,6 +9,7 @@
  * `stores/panels` keeps both in this browser.
  */
 
+import { Icon } from "@udl/ui";
 import type { PanelProps } from "@udl/ui-sdk";
 import { type CSSProperties, useEffect, useRef } from "react";
 import { mayReadPlugin } from "../people/nav";
@@ -28,7 +29,6 @@ import {
 	usePanelWidth,
 } from "../stores/panels";
 import { usePlugins } from "../stores/plugins";
-import { Icon } from "./Icon";
 
 /** Every panel the page has, from the registry (the shell's own, or a test's). */
 function panelsOf(registry: Registry): readonly Contribution<PanelProps>[] {

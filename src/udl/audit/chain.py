@@ -21,7 +21,7 @@ from udl.clock import Clock
 from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
-from udl.errors import DatabaseError
+from udl.errors import Conflict, DatabaseError
 from udl.plugins.databases.base import DatabasePlugin
 
 
@@ -211,15 +211,23 @@ async def write_checkpoint(
     if existing:
         return existing[0]
     signature = sign_checkpoint(private_key, log, head.seq, head.hash)
-    return await db.upsert_record(
-        AuditCheckpoint(
-            log=log,
-            seq=head.seq,
-            hash=head.hash,
-            at=clock.now(),
-            signature=signature,
-        )
+    checkpoint = AuditCheckpoint(
+        log=log,
+        seq=head.seq,
+        hash=head.hash,
+        at=clock.now(),
+        signature=signature,
     )
+    try:
+        return await db.upsert_record(checkpoint)
+    except Conflict:
+        found = await db.list_records(
+            AuditCheckpoint,
+            RecordQuery(where={"log": log, "seq": head.seq}, limit=1),
+        )
+        if found and found[0].hash == head.hash and found[0].signature == signature:
+            return found[0]
+        raise
 
 
 async def checkpoint_due(

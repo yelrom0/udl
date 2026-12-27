@@ -218,13 +218,7 @@ const BATCH_MS = 50;
 const MAX_BATCH = 200;
 const DEFERRED_RETRY_MS = 60_000;
 const STALE_MS = 5 * 60_000;
-const CHANGE_KINDS = [
-	"orch_task",
-	"orch_feature",
-	"orch_question",
-	"orch_action",
-	"orch_link",
-];
+const CHANGE_KINDS = ["orch_task", "orch_feature", "orch_question", "orch_action", "orch_link"];
 const batches = new WeakMap<UIContext, Map<string, Batch>>();
 const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
 const watched = new WeakSet<UIContext>();
@@ -242,8 +236,7 @@ function watch(ctx: UIContext): void {
 	watched.add(ctx);
 	ctx.changes(CHANGE_KINDS, (change) => {
 		const cache = knownFor(ctx);
-		const wildcard =
-			change.kind === "*" || change.resource === "*" || change.workspace === "*";
+		const wildcard = change.kind === "*" || change.resource === "*" || change.workspace === "*";
 		const project = wildcard ? null : projectOfResource(change.resource);
 		if (!wildcard && project === null) {
 			return;

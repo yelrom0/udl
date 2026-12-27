@@ -167,11 +167,6 @@ function inProject(resource: string, project: string): boolean {
 	);
 }
 
-/** What a store subscribes with: each pattern, one subscription, its callback. */
-export function on(ctx: UIContext, patterns: readonly string[], heard: () => void): (() => void)[] {
-	return patterns.map((pattern) => ctx.events.subscribe(pattern, heard));
-}
-
 /** Subscribe to the record kinds a store draws: a change in its project (or the workspace's own
  * kinds) reads it again; a wildcard notice (reconnected or lagged) reads it again too. */
 export function onChanges(

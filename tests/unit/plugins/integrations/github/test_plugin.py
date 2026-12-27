@@ -857,9 +857,7 @@ async def test_its_state_is_the_etags_and_the_pulls_it_saw(
     assert cursor.checks != ""
 
 
-@pytest.mark.parametrize(
-    "value", ["feat/..", "/feat/x", "feat%2e/x", "feat?x", "feat#x"]
-)
+@pytest.mark.parametrize("value", ["feat/..", "/feat/x", "feat%2e/x", "feat?x", "feat#x"])
 async def test_the_operations_refuse_an_unsafe_branch_or_ref(
     github: GitHubIntegration, value: str
 ) -> None:

@@ -17,7 +17,9 @@ did is in the task's history like everything else.
 """
 
 # System Imports
+import asyncio
 import logging
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import JsonValue
@@ -38,6 +40,9 @@ from udl.plugins.apps.orch.events import (
 )
 from udl.plugins.apps.orch.models import (
     AFTER,
+    CANCELLED,
+    DONE,
+    MERGED,
     OPEN,
     ActionState,
     ActionWhen,
@@ -75,6 +80,23 @@ ACTIONS = "A-"
 
 _ORDER: dict[ActionWhen, int] = {ActionWhen.NOW: 0, ActionWhen.AFTER: 1, ActionWhen.LATER: 2}
 """The order actions are due in: now, then after, then later."""
+
+_FINISH_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+"""One lock per (project, task or action key), per event loop: two to-dos finished at the same
+moment on one task cannot both read the other as still open and both leave the task open (45.29).
+A loop's locks go when the loop does, as a queue's do."""
+
+
+def _finish_lock(project: str, subject: str) -> asyncio.Lock:
+    """The lock for finishing to-dos about `subject` (a task key, or an action's own key)."""
+    held = _FINISH_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    key = (project, subject)
+    found = held.get(key)
+    if found is None:
+        found = held[key] = asyncio.Lock()
+    return found
 
 
 class ActionRecords:
@@ -333,8 +355,9 @@ async def finish(
     by: Principal | None = None,
 ) -> HumanAction:
     """Finish the action called `key`: it is `done`, with `result`, which is written as a note on
-    the task it is about — and that task, when it is a person's (`task_kind` `human`), is
-    `merged`.
+    the task it is about — and that task, when it is a person's (`task_kind` `human`) and the
+    finished to-do was its last open one, is `merged` (45.29). A to-do of a task already merged,
+    done or cancelled still finishes and writes its note; the task stays as it is.
 
     Raises DoesNotExist when there is no such action, and NotAllowed when it is not open."""
     action = await _action(actions, project=project, key=key)
@@ -343,51 +366,62 @@ async def finish(
             f"{key!r} is already {action.state.value}",
             hint="Only an open action is finished or dropped.",
         )
-    author = (by.who if by is not None else "") or "human"
-    tasks = TaskRecords(actions.records)
-    if action.task is not None:
-        task = await tasks.task(project, action.task)
-        if task is not None and task.task_kind == "human" and task.state == "merged":
-            # (Before anything is written: a second action about a task that is already done
-            # would write its note and then fail the move.)
+    subject = action.task if action.task is not None else action.key
+    async with _finish_lock(project, subject):
+        action = await _action(actions, project=project, key=key)
+        if action.state is not ActionState.OPEN:
             raise NotAllowed(
-                f"{action.task!r} is already merged",
-                hint="The task this action is about is done; there is nothing left to finish.",
+                f"{key!r} is already {action.state.value}",
+                hint="Only an open action is finished or dropped.",
             )
-        if task is not None:
-            await NoteRecords(actions.records).add(
-                Note(
-                    owner_kind=OwnerKind.TASK,
-                    owner=task.id,
-                    note_kind=NoteKind.PROGRESS,
-                    text=result,
-                    author=author,
+        author = (by.who if by is not None else "") or "human"
+        tasks = TaskRecords(actions.records)
+        if action.task is not None:
+            task = await tasks.task(project, action.task)
+            if task is not None:
+                await NoteRecords(actions.records).add(
+                    Note(
+                        owner_kind=OwnerKind.TASK,
+                        owner=task.id,
+                        note_kind=NoteKind.PROGRESS,
+                        text=result,
+                        author=author,
+                    )
                 )
-            )
-            if task.task_kind == "human":
-                # (A person's task is done when they say it is: there is no PR to merge. It
-                # leaves their list, and the list closes up behind it.)
-                person = task.assignee
-                moved = await tasks.move(
-                    task, "merged", by=Principal(kind="human", name=author, role="merge")
-                )
-                await tasks.save_task(moved.model_copy(update={"assignee": None, "position": None}))
-                if person is not None:
-                    left = await queues.queue_of(tasks, project=project, agent=person)
-                    if left:
-                        await queues.reorder(
-                            tasks,
-                            project=project,
-                            agent=person,
-                            keys=[found.key for found in left],
-                        )
-                # (A person's task merges here, with no PR: what waited `after` it is now due.)
-                await become_now(actions, project=project, task=task.key)
-    saved = await actions.save_action(
-        action.model_copy(update={"state": ActionState.DONE, "result": result})
-    )
-    await actions.say_finished(saved, by=author)
-    return saved
+                closed = task.state in (MERGED, DONE, CANCELLED)
+                siblings = [
+                    one
+                    for one in await actions.actions(project, state=OPEN, task=task.key)
+                    if one.key != action.key
+                ]
+                if task.task_kind == "human" and not closed and not siblings:
+                    # (A person's task is done when they say it is, and only once its last
+                    # open to-do is finished: there is no PR to merge. It leaves their list,
+                    # and the list closes up behind it.)
+                    person = task.assignee
+                    moved = await tasks.move(
+                        task, MERGED, by=Principal(kind="human", name=author, role="merge")
+                    )
+                    await tasks.save_task(
+                        moved.model_copy(update={"assignee": None, "position": None})
+                    )
+                    if person is not None:
+                        left = await queues.queue_of(tasks, project=project, agent=person)
+                        if left:
+                            await queues.reorder(
+                                tasks,
+                                project=project,
+                                agent=person,
+                                keys=[found.key for found in left],
+                            )
+                    # (A person's task merges here, with no PR: what waited `after` it is now
+                    # due.)
+                    await become_now(actions, project=project, task=task.key)
+        saved = await actions.save_action(
+            action.model_copy(update={"state": ActionState.DONE, "result": result})
+        )
+        await actions.say_finished(saved, by=author)
+        return saved
 
 
 async def drop(

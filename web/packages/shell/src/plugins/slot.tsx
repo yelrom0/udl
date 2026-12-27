@@ -5,9 +5,9 @@
  * into an error card in that slot — never the end of the page.
  */
 
+import { ErrorCard } from "@udl/ui";
 import type { Mount, UIPluginSpec } from "@udl/ui-sdk";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ErrorCard } from "../components/ErrorCard";
 import { addError, plugins, type UIPluginInfo } from "../stores/plugins";
 import { shownTheme, theme as themeStore } from "../stores/theme";
 import { contextOf, tokensOf } from "./context";
