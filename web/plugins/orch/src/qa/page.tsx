@@ -1,8 +1,9 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
-import { usePageProject } from "../hooks";
-import { messageOf } from "../json";
+import { useLocatedProject, usePageProject } from "../hooks";
+import { codeOf, messageOf } from "../json";
+import { LocatedChoice } from "../located";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
 import { projectQuery } from "../stores/project";
@@ -21,22 +22,38 @@ export function QuestionPageView({
 	readonly questionKey: string;
 	readonly search: Readonly<Record<string, string>>;
 }) {
-	const page = usePageProject(ctx, "questions/$key", search);
-	const ready = page.loaded && page.error === null;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const liveProject = useRef(page.project);
-	liveProject.current = page.project;
+	const [errorCode, setErrorCode] = useState<string | null>(null);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `question:${questionKey}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
+	const page = usePageProject(ctx, "questions/$key", search);
+	const located = useLocatedProject(ctx, "question", questionKey, search, failed);
+	const ready =
+		page.loaded &&
+		page.error === null &&
+		located.loaded &&
+		!located.choosing &&
+		located.project !== "";
+	const project = page.error !== null ? "" : located.project;
+	useEffect(() => {
+		if (error !== null && found === null && errorCode === "does_not_exist") {
+			setFailedKey(attempt);
+		}
+	}, [error, found, errorCode, attempt]);
+	const liveProject = useRef(project);
+	liveProject.current = project;
 	const openedWith = useRef<string | null>(null);
 	if (ready && openedWith.current === null) {
-		openedWith.current = page.project;
+		openedWith.current = project;
 	}
 
 	const read = useCallback(async (): Promise<void> => {
 		if (!ready) {
 			return;
 		}
-		const asked = page.project;
+		const asked = project;
 		try {
 			const value = await ctx.call("orch_get_question", {
 				key: questionKey,
@@ -45,17 +62,12 @@ export function QuestionPageView({
 			if (liveProject.current === asked) {
 				setFound(questionThreadOf(value));
 				setError(null);
+				setErrorCode(null);
 			}
 		} catch (failure) {
 			if (liveProject.current === asked) {
 				const said = messageOf(failure);
-				const code =
-					typeof failure === "object" &&
-					failure !== null &&
-					"code" in failure &&
-					typeof failure.code === "string"
-						? failure.code
-						: null;
+				const code = codeOf(failure);
 				const status =
 					typeof failure === "object" &&
 					failure !== null &&
@@ -73,16 +85,25 @@ export function QuestionPageView({
 					return;
 				}
 				setError(said);
+				setErrorCode(code);
 			}
 		}
-	}, [ctx, questionKey, page.project, ready]);
+	}, [ctx, questionKey, project, ready]);
 
 	useEffect(() => {
 		setFound(null);
 		setError(null);
+		setErrorCode(null);
 		void read();
 	}, [read]);
 
+	if (located.choosing && page.error === null) {
+		return (
+			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
+				<LocatedChoice ctx={ctx} kind="question" matches={located.matches} />
+			</Page>
+		);
+	}
 	const shownError = page.error ?? error;
 	if (shownError !== null) {
 		return (

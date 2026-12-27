@@ -164,6 +164,14 @@ class ListAIModelsRequest(_Model):
         ),
     )
     """The provider to ask, by name (None: every one udl is set up with)."""
+    fresh: bool = Field(
+        default=False,
+        json_schema_extra=ui_field(
+            label="Read anew",
+            help="Ask the providers again instead of answering from what udl remembers.",
+        ),
+    )
+    """Read anew, not from memory (off by default)."""
 
 
 class AIModel(_Model):
@@ -188,3 +196,5 @@ class AIModelList(_Model):
     """Every model, the providers' in name order, each provider's in its own order."""
     problems: list[str] = Field(default_factory=list[str])
     """The providers that could not be asked, and what they said (`down: …`)."""
+    renewing: bool = False
+    """Whether a newer read is being made behind this answer (the answer is remembered)."""

@@ -10,7 +10,7 @@
  */
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { JsonValue } from "@udl/ui-sdk";
+import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { fakeCtx } from "../testing/fake";
 import { Machines } from "./machines";
@@ -29,6 +29,28 @@ const answer: JsonValue = {
 				plan: "Max",
 				guards: true,
 			},
+			sign_ins: [
+				{
+					name: "Default",
+					folder: "",
+					default: true,
+					signed_in: true,
+					account: "me@example.com",
+					plan: "Max",
+					problems: [],
+					agents: [],
+				},
+				{
+					name: "Work",
+					folder: "/home/me/.local/share/udl/sign-ins/claude-code/Work",
+					default: false,
+					signed_in: true,
+					account: "work@example.com",
+					plan: "Team",
+					problems: [],
+					agents: ["deepseek-b"],
+				},
+			],
 		},
 		{
 			host: "local",
@@ -170,15 +192,70 @@ describe("the machines view (29.9)", () => {
 		expect(await screen.findByText("thevault/opencode: it did not answer")).toBeTruthy();
 	});
 
-	it("reads the list again when asked to", async () => {
+	it("lists a harness's sign-ins and adds, renames and removes one", async () => {
 		const fake = fakeCtx(() => answer);
-		const run = vi.fn(async () => answer);
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />);
+
+		expect(await screen.findByText("Work")).toBeTruthy();
+		expect(screen.getByText("as work@example.com")).toBeTruthy();
+		expect(screen.getByText(/Team/)).toBeTruthy();
+		const name = screen.getByLabelText("New sign-in name for local/claude-code");
+		fireEvent.change(name, { target: { value: "Personal" } });
+		fireEvent.click(screen.getAllByRole("button", { name: "Add a sign-in" })[0] as HTMLElement);
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_add_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Personal" },
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Rename Work" }));
+		const renamed = screen.getByLabelText("New name for Work");
+		fireEvent.change(renamed, { target: { value: "Office" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save name for Work" }));
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_rename_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Work", new_name: "Office" },
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove Work" }));
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_remove_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Work" },
+			}),
+		);
+	});
+
+	it("shows no runner or sign-in buttons to somebody who may not change them", async () => {
+		const readOnly = {
+			...(answer as Record<string, unknown>),
+			may_change: false,
+		} as unknown as JsonValue;
+		const fake = fakeCtx(() => readOnly);
+		render(
+			<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => readOnly} />,
+		);
+
+		expect(await screen.findByText("Work")).toBeTruthy();
+		expect(screen.queryByLabelText("New sign-in name for local/claude-code")).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: /Install|Update|Set up|Sign in|Add a sign-in|Rename|Remove|Sign out/,
+			}),
+		).toBeNull();
+	});
+
+	it("reads the list again, fresh, when asked to", async () => {
+		const fake = fakeCtx(() => answer);
+		const run = vi.fn(async (_request: JsonObject) => answer);
 		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
 
 		await screen.findByRole("heading", { name: "local" });
 		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
 		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+		expect(run.mock.calls[1]?.[0]).toEqual({ fresh: true });
 	});
 
 	it("installs a harness that is not there yet", async () => {

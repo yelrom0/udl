@@ -19,6 +19,7 @@ import {
 	reportOfSignIn,
 	runnerProblemsOf,
 	type SignInReport,
+	type SignInState,
 } from "../model";
 import { coalesced, onChanges } from "../stores/once";
 import { localTime, stateWords } from "../task/tests";
@@ -90,6 +91,15 @@ function hostTestsOf(value: unknown): HostTest[] {
 	});
 }
 
+/** Whether the caller may change runners and sign-ins (the list's own `may_change`). */
+function mayChangeOf(value: JsonValue | undefined): boolean {
+	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
+		string,
+		unknown
+	>;
+	return answer.may_change !== false;
+}
+
 /** One harness's line in its host's card. */
 function Harness({
 	host,
@@ -97,12 +107,14 @@ function Harness({
 	act,
 	onSignIn,
 	busy,
+	mayChange,
 }: {
 	readonly host: string;
 	readonly harness: HarnessState;
 	readonly act: Act;
-	readonly onSignIn: (host: string, runner: string) => void;
+	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
 	readonly busy: string | null;
+	readonly mayChange: boolean;
 }) {
 	const key = `${host}/${harness.runner}`;
 	const working = busy === key;
@@ -137,47 +149,208 @@ function Harness({
 			{harness.detail === null ? null : (
 				<p className="text-base-content/60 text-xs">{harness.detail}</p>
 			)}
-			<div className="flex flex-wrap gap-2">
-				{harness.installed ? null : (
+			<SignIns
+				host={host}
+				runner={harness.runner}
+				signIns={harness.sign_ins}
+				act={act}
+				busy={working}
+				onSignIn={onSignIn}
+				mayChange={mayChange}
+			/>
+			{mayChange && (
+				<div className="flex flex-wrap gap-2">
+					{harness.installed ? null : (
+						<button
+							type="button"
+							className="btn btn-xs"
+							disabled={working}
+							onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						>
+							Install
+						</button>
+					)}
+					{harness.update === null ? null : (
+						<button
+							type="button"
+							className="btn btn-xs"
+							disabled={working}
+							onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						>
+							Update
+						</button>
+					)}
 					<button
 						type="button"
 						className="btn btn-xs"
 						disabled={working}
-						onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						onClick={() => void act("orch_runner_setup", { host, runner: harness.runner })}
 					>
-						Install
+						Set up
 					</button>
-				)}
-				{harness.update === null ? null : (
-					<button
-						type="button"
-						className="btn btn-xs"
-						disabled={working}
-						onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
-					>
-						Update
-					</button>
-				)}
-				<button
-					type="button"
-					className="btn btn-xs"
-					disabled={working}
-					onClick={() => void act("orch_runner_setup", { host, runner: harness.runner })}
-				>
-					Set up
-				</button>
-				{harness.signed_in ? null : (
-					<button
-						type="button"
-						className="btn btn-xs btn-primary"
-						disabled={working}
-						onClick={() => onSignIn(host, harness.runner)}
-					>
-						Sign in
-					</button>
-				)}
-			</div>
+					{harness.signed_in ? null : (
+						<button
+							type="button"
+							className="btn btn-xs btn-primary"
+							disabled={working}
+							onClick={() => onSignIn(host, harness.runner)}
+						>
+							Sign in
+						</button>
+					)}
+				</div>
+			)}
 		</li>
+	);
+}
+
+/** A harness's sign-ins on a host (62.12): each name, account, plan and state, with add, sign
+ * in, sign out, rename and remove. */
+function SignIns({
+	host,
+	runner,
+	signIns,
+	act,
+	busy,
+	onSignIn,
+	mayChange,
+}: {
+	readonly host: string;
+	readonly runner: string;
+	readonly signIns: readonly SignInState[];
+	readonly act: Act;
+	readonly busy: boolean;
+	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
+	readonly mayChange: boolean;
+}) {
+	const [name, setName] = useState("");
+	const [renaming, setRenaming] = useState<string | null>(null);
+	const [newName, setNewName] = useState("");
+	const key = `${host}/${runner}`;
+	return (
+		<div className="mt-1 flex flex-col gap-1" data-sign-ins={key}>
+			{signIns.map((signIn) => (
+				<div className="flex flex-wrap items-center gap-2 text-xs" key={signIn.name}>
+					<span className="font-mono">{signIn.name}</span>
+					<span className="text-base-content/60">
+						{signIn.signed_in ? "signed in" : "not signed in"}
+					</span>
+					{signIn.plan === null ? null : (
+						<span className="text-base-content/60">{signIn.plan} plan</span>
+					)}
+					{signIn.account === null ? null : (
+						<span className="text-base-content/60">as {signIn.account}</span>
+					)}
+					{signIn.agents.length === 0 ? null : (
+						<span className="text-base-content/60">used by {signIn.agents.join(", ")}</span>
+					)}
+					{mayChange && signIn.default
+						? null
+						: mayChange && (
+								<>
+									<button
+										type="button"
+										className="btn btn-ghost btn-xs"
+										disabled={busy}
+										onClick={() => {
+											setRenaming(signIn.name);
+											setNewName(signIn.name);
+										}}
+									>
+										Rename {signIn.name}
+									</button>
+									<button
+										type="button"
+										className="btn btn-ghost btn-xs"
+										disabled={busy}
+										onClick={() =>
+											void act("orch_remove_sign_in", { host, runner, name: signIn.name })
+										}
+									>
+										Remove {signIn.name}
+									</button>
+								</>
+							)}
+					{mayChange &&
+						(signIn.signed_in ? (
+							<button
+								type="button"
+								className="btn btn-ghost btn-xs"
+								disabled={busy}
+								onClick={() =>
+									void act("orch_runner_logout", {
+										host,
+										runner,
+										sign_in: signIn.name,
+										confirm: signIn.name === "Default" ? key : `${key}/${signIn.name}`,
+									})
+								}
+							>
+								Sign out {signIn.name}
+							</button>
+						) : (
+							<button
+								type="button"
+								className="btn btn-ghost btn-xs"
+								disabled={busy}
+								onClick={() =>
+									onSignIn(host, runner, signIn.name === "Default" ? undefined : signIn.name)
+								}
+							>
+								Sign in as {signIn.name}
+							</button>
+						))}
+					{mayChange && renaming === signIn.name ? (
+						<>
+							<input
+								className="input input-bordered input-xs"
+								aria-label={`New name for ${signIn.name}`}
+								value={newName}
+								onChange={(event) => setNewName(event.target.value)}
+							/>
+							<button
+								type="button"
+								className="btn btn-xs"
+								disabled={busy || newName.trim() === ""}
+								onClick={() => {
+									void act("orch_rename_sign_in", {
+										host,
+										runner,
+										name: signIn.name,
+										new_name: newName.trim(),
+									});
+									setRenaming(null);
+								}}
+							>
+								Save name for {signIn.name}
+							</button>
+						</>
+					) : null}
+				</div>
+			))}
+			{mayChange && (
+				<div className="flex flex-wrap items-center gap-2">
+					<input
+						className="input input-bordered input-xs"
+						aria-label={`New sign-in name for ${key}`}
+						placeholder="Add a sign-in"
+						value={name}
+						onChange={(event) => setName(event.target.value)}
+					/>
+					<button
+						type="button"
+						className="btn btn-xs"
+						disabled={busy || name.trim() === ""}
+						onClick={() => {
+							void act("orch_add_sign_in", { host, runner, name: name.trim() });
+							setName("");
+						}}
+					>
+						Add a sign-in
+					</button>
+				</div>
+			)}
+		</div>
 	);
 }
 
@@ -275,44 +448,47 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	const reads = useRef<ReturnType<typeof coalesced> | null>(null);
 	const closeRelay = useCallback(() => setSignIn(null), []);
 
-	const read = useCallback(async () => {
-		const answer = await run({});
-		setAnswered(answer);
-		const hosts = machinesOf(answer).map((one) => one.host);
-		const listed = await Promise.all(
-			hosts.map(async (host) => {
-				try {
-					return [host, hostJobsOf(await ctx.call("orch_gates", { host, limit: 50 }))] as const;
-				} catch {
-					return [host, []] as const;
-				}
-			}),
-		);
-		setJobs(Object.fromEntries(listed));
-		try {
-			const found = await ctx.call("orch_list_tests", { limit: 50 });
-			const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
-				string,
-				unknown
-			>;
-			const items = Array.isArray(raw.items) ? raw.items : [];
-			const hostsOfTests = new Map<string, HostTest[]>();
-			for (const item of items) {
-				const one = (typeof item === "object" && item !== null ? item : {}) as Record<
+	const read = useCallback(
+		async (fresh = false) => {
+			const answer = await run(fresh ? { fresh: true } : {});
+			setAnswered(answer);
+			const hosts = machinesOf(answer).map((one) => one.host);
+			const listed = await Promise.all(
+				hosts.map(async (host) => {
+					try {
+						return [host, hostJobsOf(await ctx.call("orch_gates", { host, limit: 50 }))] as const;
+					} catch {
+						return [host, []] as const;
+					}
+				}),
+			);
+			setJobs(Object.fromEntries(listed));
+			try {
+				const found = await ctx.call("orch_list_tests", { limit: 50 });
+				const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
 					string,
 					unknown
 				>;
-				const host = typeof one.host === "string" ? one.host : "";
-				const parsed = hostTestsOf({ items: [one] })[0];
-				if (parsed !== undefined) {
-					hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
+				const items = Array.isArray(raw.items) ? raw.items : [];
+				const hostsOfTests = new Map<string, HostTest[]>();
+				for (const item of items) {
+					const one = (typeof item === "object" && item !== null ? item : {}) as Record<
+						string,
+						unknown
+					>;
+					const host = typeof one.host === "string" ? one.host : "";
+					const parsed = hostTestsOf({ items: [one] })[0];
+					if (parsed !== undefined) {
+						hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
+					}
 				}
+				setTests([...hostsOfTests.values()].flat());
+			} catch {
+				setTests([]);
 			}
-			setTests([...hostsOfTests.values()].flat());
-		} catch {
-			setTests([]);
-		}
-	}, [ctx, run]);
+		},
+		[ctx, run],
+	);
 
 	useEffect(() => {
 		let stopped = false;
@@ -328,7 +504,15 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 		reads.current = current;
 		const unsubscribe = onChanges(
 			ctx,
-			["orch_gate_job", "orch_host_issue", "orch_agent", "orch_model_outage", "orch_usage_alert"],
+			[
+				"orch_gate_job",
+				"orch_host_issue",
+				"orch_agent",
+				"orch_model_outage",
+				"orch_usage_alert",
+				"sign_in",
+				"host",
+			],
 			() => "",
 			() => {
 				void current.ask();
@@ -429,6 +613,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 
 	const machines: Machine[] = machinesOf(answered);
 	const problems = runnerProblemsOf(answered);
+	const mayChange = mayChangeOf(answered);
 
 	return (
 		<div className="card bg-base-100 shadow-sm" data-machines="">
@@ -441,7 +626,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 					<button
 						type="button"
 						className="btn btn-ghost btn-xs ml-auto"
-						onClick={() => void read()}
+						onClick={() => void read(true)}
 					>
 						Refresh
 					</button>
@@ -464,7 +649,13 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 									harness={harness}
 									act={act}
 									busy={busy}
-									onSignIn={(host, runner) => void act("orch_runner_login", { host, runner })}
+									mayChange={mayChange}
+									onSignIn={(host, runner, signIn) =>
+										void act(
+											"orch_runner_login",
+											signIn === undefined ? { host, runner } : { host, runner, sign_in: signIn },
+										)
+									}
 								/>
 							))}
 						</ul>

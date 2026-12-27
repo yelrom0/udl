@@ -2041,6 +2041,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/add_sign_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a named harness sign-in with its own folder under
+         * @description Make a named harness sign-in with its own folder under
+         *     `~/.local/share/udl/sign-ins/<harness>/<name>`, mode 0700 (62.12).
+         */
+        post: operations["orch_add_sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/answer": {
         parameters: {
             query?: never;
@@ -3031,6 +3052,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_sign_ins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Every harness sign-in on the requested machines and harnesses, with its folder,
+         * @description Every harness sign-in on the requested machines and harnesses, with its folder,
+         *     health and the agents that use it (62.12), only those the caller may use.
+         */
+        post: operations["orch_list_sign_ins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/list_tasks": {
         parameters: {
             query?: never;
@@ -3065,6 +3107,27 @@ export interface paths {
          * @description Tests an agent of udl started in its own terminal that udl found (63.8).
          */
         post: operations["orch_list_tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/locate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Where a bare link's key is, over the projects the caller may read (45.39): one read,
+         * @description Where a bare link's key is, over the projects the caller may read (45.39): one read,
+         *     and a project the caller may not see is never mentioned.
+         */
+        post: operations["orch_locate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3491,6 +3554,48 @@ export interface paths {
          *     finds the one stored).
          */
         post: operations["orch_remove_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/remove_sign_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a named harness sign-in and its folder; refuses while agents use it unless
+         * @description Remove a named harness sign-in and its folder; refuses while agents use it unless
+         *     `force` (62.12).
+         */
+        post: operations["orch_remove_sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/rename_sign_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename a named harness sign-in: its folder moves with it, and the agents that use
+         * @description Rename a named harness sign-in: its folder moves with it, and the agents that use
+         *     it follow (62.12).
+         */
+        post: operations["orch_rename_sign_in"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4899,6 +5004,12 @@ export interface components {
              * @description The providers that could not be asked, and what they said (`down: …`).
              */
             problems?: string[];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * AIProviderInfo
@@ -5019,6 +5130,11 @@ export interface components {
              * @description What was said on it, oldest first (its own text first).
              */
             thread?: components["schemas"]["Message"][];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * AccessNoticeKind
@@ -5345,6 +5461,11 @@ export interface components {
              */
             title: string;
             /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
+            /**
              * @description When it is due: now, after a task, or later.
              * @default now
              */
@@ -5539,6 +5660,24 @@ export interface components {
              */
             text: string;
         };
+        /**
+         * AddSignInRequest
+         * @description Make a named sign-in with its own folder under `~/.local/share/udl/sign-ins`.
+         */
+        AddSignInRequest: {
+            /**
+             * Host
+             * @description The machine it is on.
+             */
+            host: string;
+            /** @description What it is called (`Work`, `Personal Plan`). */
+            name: components["schemas"]["SignInName"];
+            /**
+             * Runner
+             * @description The harness.
+             */
+            runner: string;
+        };
         /** AddToGroupRequestBody */
         AddToGroupRequestBody: {
             /** @description The member to add: `user:<handle>` or `agent:<name>`. */
@@ -5641,6 +5780,11 @@ export interface components {
             /** @description What its runner is given (its own options' fields; a secret is a reference). */
             runner_options?: components["schemas"]["JsonObject"];
             /**
+             * Sign Ins
+             * @description The named sign-ins its sessions may use (62.12); empty: only the Default one.
+             */
+            sign_ins?: components["schemas"]["SignInName"][];
+            /**
              * Title
              * @description How it is shown (e.g. deepseek-b).
              */
@@ -5703,6 +5847,17 @@ export interface components {
              *     its transcript — `orch_get_session` reads that).
              */
             session?: components["schemas"]["AgentSession"] | null;
+            /**
+             * Sign In
+             * @description The sign-in its current session uses (62.12).
+             * @default Default
+             */
+            sign_in: string;
+            /**
+             * Sign Ins
+             * @description The sign-ins it may use, in order (62.12).
+             */
+            sign_ins?: string[];
             /** @description What it is doing now (derived: never stored). */
             status: components["schemas"]["AgentStatus"];
             /**
@@ -5753,6 +5908,12 @@ export interface components {
             outages?: components["schemas"]["ModelOutageShape"][];
             /** @description What it does: implements, manages, or reviews. */
             role: components["schemas"]["AgentRole"];
+            /**
+             * Sign In
+             * @description The sign-in its current session uses (62.12).
+             * @default Default
+             */
+            sign_in: string;
             /**
              * Since
              * @description When its session last changed (when it started, or answered): None when it has none.
@@ -5832,6 +5993,11 @@ export interface components {
              * @description What it says, as markdown.
              */
             text: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * AgentRole
@@ -5972,6 +6138,12 @@ export interface components {
             requests_today: number;
             /** @description The runner it runs. */
             runner: components["schemas"]["Name"];
+            /**
+             * Sign In
+             * @description The sign-in its current session uses (62.12).
+             * @default Default
+             */
+            sign_in: string;
             /**
              * Source
              * @description Where its figures came from: `counted` from its transcript, `provider` from the
@@ -7094,6 +7266,11 @@ export interface components {
             provider: string;
             /** @description The harness it is in. */
             runner: components["schemas"]["Name"];
+            /**
+             * @description Which of the harness's sign-ins the chat uses (62.12).
+             * @default Default
+             */
+            sign_in: components["schemas"]["SignInName"];
             /** @description Where it is: starting, running, idle, failed or ended. */
             state: components["schemas"]["SessionState"];
             /**
@@ -8410,6 +8587,11 @@ export interface components {
              * @description What it is, in a line.
              */
             title: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * FeatureInfo
@@ -8435,6 +8617,11 @@ export interface components {
             tasks?: components["schemas"]["Task"][];
             /** @description The feature's points: what its tasks come to (26.8). */
             totals?: components["schemas"]["Totals"];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * FeatureProgress
@@ -11393,10 +11580,32 @@ export interface components {
          */
         ListRunnersRequest: {
             /**
+             * Fresh
+             * @description Read anew, not from memory (off by default).
+             * @default false
+             */
+            fresh: boolean;
+            /**
              * Host
              * @description Only this host's (None: every host).
              */
             host?: string | null;
+        };
+        /**
+         * ListSignInsRequest
+         * @description List harness sign-ins (62.12).
+         */
+        ListSignInsRequest: {
+            /**
+             * Host
+             * @description Only this machine (None: every machine).
+             */
+            host?: string | null;
+            /**
+             * Runner
+             * @description Only this harness (None: every harness).
+             */
+            runner?: string | null;
         };
         /**
          * ListTasksRequest
@@ -11433,6 +11642,53 @@ export interface components {
              * @description Only the tasks whose title or spec holds this text.
              */
             text?: string | null;
+        };
+        /**
+         * LocateRequest
+         * @description Finding which project a key is in, over every project the caller may read (45.39).
+         */
+        LocateRequest: {
+            /**
+             * Key
+             * @description The key to find.
+             */
+            key: string;
+            /**
+             * Kind
+             * @description What kind of key it is.
+             * @enum {string}
+             */
+            kind: "task" | "feature" | "question" | "action";
+        };
+        /**
+         * Located
+         * @description One project a key was found in (45.39).
+         */
+        Located: {
+            /**
+             * Key
+             * @description Its key within that project.
+             */
+            key: string;
+            /** @description The project it is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Title
+             * @description What it is called, in a line.
+             * @default
+             */
+            title: string;
+        };
+        /**
+         * LocatedKeys
+         * @description Where a key was found (45.39): one, several, or none.
+         */
+        LocatedKeys: {
+            /**
+             * Found
+             * @description The matches, by project name; a project the caller may not read is never here.
+             */
+            found?: components["schemas"]["Located"][];
         };
         /**
          * LockedAccount
@@ -11514,6 +11770,11 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+            /**
+             * @description Which sign-in this attempt is for.
+             * @default Default
+             */
+            sign_in: components["schemas"]["SignInName"];
         };
         /**
          * LoginReplyRequest
@@ -11557,7 +11818,8 @@ export interface components {
         LogoutRunnerRequest: {
             /**
              * Confirm
-             * @description `<host>/<runner>`, so a sign-out is never a typo away.
+             * @description `<host>/<runner>`, or `<host>/<runner>/<name>` for a named sign-in, so a sign-out is
+             *     never a typo away.
              */
             confirm: string;
             /**
@@ -11570,6 +11832,11 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+            /**
+             * @description Which sign-in to sign out of (`Default`: the harness's present folder).
+             * @default Default
+             */
+            sign_in: components["schemas"]["SignInName"];
         };
         /**
          * ManagerPowers
@@ -11906,6 +12173,11 @@ export interface components {
             models?: components["schemas"]["Mentionable"][];
             /** Not Offered */
             not_offered?: string[];
+            /**
+             * Renewing
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * MergeList
@@ -13920,6 +14192,11 @@ export interface components {
              * @default humans
              */
             to: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * QuestionState
@@ -14292,6 +14569,50 @@ export interface components {
              * @description The URL, as it was stored (canonicalised again).
              */
             url: string;
+        };
+        /**
+         * RemoveSignInRequest
+         * @description Remove a named sign-in and its folder.
+         */
+        RemoveSignInRequest: {
+            /**
+             * Force
+             * @description Remove even when agents still use it (the answer names them first).
+             * @default false
+             */
+            force: boolean;
+            /**
+             * Host
+             * @description The machine it is on.
+             */
+            host: string;
+            /** @description Its name. */
+            name: components["schemas"]["SignInName"];
+            /**
+             * Runner
+             * @description The harness.
+             */
+            runner: string;
+        };
+        /**
+         * RenameSignInRequest
+         * @description Rename a named sign-in; its folder moves with it.
+         */
+        RenameSignInRequest: {
+            /**
+             * Host
+             * @description The machine it is on.
+             */
+            host: string;
+            /** @description Its present name. */
+            name: components["schemas"]["SignInName"];
+            /** @description Its new name. */
+            new_name: components["schemas"]["SignInName"];
+            /**
+             * Runner
+             * @description The harness.
+             */
+            runner: string;
         };
         /**
          * ReorderQueueRequest
@@ -15221,6 +15542,21 @@ export interface components {
              */
             account?: string | null;
             /**
+             * Api Key Source
+             * @description Where its API key comes from, when it says (empty for a sign-in without a key).
+             */
+            api_key_source?: string | null;
+            /**
+             * Auth Method
+             * @description How it signed in, when the harness says (e.g. `console`).
+             */
+            auth_method?: string | null;
+            /**
+             * Capabilities
+             * @description What the harness can do beyond a turn (`several_sign_ins`, 62.12).
+             */
+            capabilities?: string[];
+            /**
              * Detail
              * @description Anything else worth showing (a missing sign-in's hint).
              */
@@ -15394,6 +15730,11 @@ export interface components {
              */
             runner: string;
             /**
+             * @description Which sign-in was signed out.
+             * @default Default
+             */
+            sign_in: components["schemas"]["SignInName"];
+            /**
              * Signed Out
              * @description Whether it is signed out now.
              * @default true
@@ -15422,6 +15763,11 @@ export interface components {
              * @description The runner's name (`claude-code`, `opencode`, …).
              */
             runner: string;
+            /**
+             * Sign Ins
+             * @description The harness's sign-ins on this host (62.12).
+             */
+            sign_ins?: components["schemas"]["SignInInfo"][];
         };
         /**
          * RunnerStatusList
@@ -15434,10 +15780,22 @@ export interface components {
              */
             items?: components["schemas"]["RunnerStatus"][];
             /**
+             * May Change
+             * @description Whether the caller may change runners and sign-ins (the page hides controls when false).
+             * @default true
+             */
+            may_change: boolean;
+            /**
              * Problems
              * @description The (host, runner) pairs that could not be asked, and why.
              */
             problems?: string[];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * RuntimeStatus
@@ -16018,6 +16376,12 @@ export interface components {
             project: string;
             /** @description The harness's session: the runner, its id, the folder and the host. */
             ref: components["schemas"]["SessionRef"];
+            /**
+             * Sign In
+             * @description The sign-in this session belongs to (62.12).
+             * @default Default
+             */
+            sign_in: string;
             /** @description Where it is. */
             state: components["schemas"]["SessionState"];
             /**
@@ -16031,6 +16395,17 @@ export interface components {
              * @default
              */
             switched_from: string;
+            /**
+             * Switched From Sign In
+             * @description The sign-in this session took over from, when it switched (62.12).
+             * @default
+             */
+            switched_from_sign_in: string;
+            /**
+             * Switched Sign In At
+             * @description When it switched sign-in (the clock's time, 62.12).
+             */
+            switched_sign_in_at?: string | null;
             /**
              * Task
              * @description The task it works (empty: its manager's standing session).
@@ -16426,6 +16801,11 @@ export interface components {
             runner?: components["schemas"]["Name"] | null;
             /** @description What its runner is given (its own options' fields; a secret is a reference). */
             runner_options?: components["schemas"]["JsonObject"] | null;
+            /**
+             * Sign Ins
+             * @description The named sign-ins its sessions may use (62.12); empty: only the Default one.
+             */
+            sign_ins?: components["schemas"]["SignInName"][] | null;
             /**
              * Title
              * @description How it is shown.
@@ -17024,6 +17404,95 @@ export interface components {
             runner: string;
         };
         /**
+         * SignInInfo
+         * @description One harness sign-in on one machine (62.12): its folder, health, and who uses it.
+         */
+        SignInInfo: {
+            /**
+             * Account
+             * @description The account the harness says it is signed in as.
+             * @default
+             */
+            account: string;
+            /**
+             * Agents
+             * @description The agents that use this sign-in.
+             */
+            agents?: string[];
+            /**
+             * Default
+             * @description Whether this is the built-in Default sign-in.
+             * @default false
+             */
+            default: boolean;
+            /**
+             * Folder
+             * @description Its own folder (empty for Default).
+             * @default
+             */
+            folder: string;
+            /** @description The full health of this sign-in's folder, when it could be asked. */
+            health?: components["schemas"]["RunnerHealth"] | null;
+            /**
+             * Host
+             * @description The machine it is on.
+             */
+            host: string;
+            /** @description Its name; `Default` is the harness's present folder. */
+            name: components["schemas"]["SignInName"];
+            /**
+             * Notice
+             * @description A plain-words note from the last sign-in check (empty when all was well).
+             * @default
+             */
+            notice: string;
+            /**
+             * Offer Sign Out
+             * @description Whether signing this sign-in out is offered (when it took another's answer).
+             * @default false
+             */
+            offer_sign_out: boolean;
+            /**
+             * Plan
+             * @description The plan the harness says it is on.
+             * @default
+             */
+            plan: string;
+            /**
+             * Problems
+             * @description What the harness's own doctor says is wrong.
+             */
+            problems?: string[];
+            /**
+             * Runner
+             * @description The harness (`claude-code`, `codex`, `opencode`).
+             */
+            runner: string;
+            /**
+             * Signed In
+             * @description Whether the harness says it is signed in.
+             * @default false
+             */
+            signed_in: boolean;
+        };
+        /**
+         * SignInList
+         * @description Every sign-in of the requested machines and harnesses.
+         */
+        SignInList: {
+            /**
+             * Items
+             * @description The sign-ins, by machine, harness, then name (Default first).
+             */
+            items?: components["schemas"]["SignInInfo"][];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
+        };
+        /**
          * SignInLockCleared
          * @description Which account or address was cleared.
          */
@@ -17051,6 +17520,31 @@ export interface components {
              * @description Locked client addresses.
              */
             addresses: components["schemas"]["LockedAddress"][];
+        };
+        SignInName: string;
+        /**
+         * SignInRemoved
+         * @description What removing a sign-in did.
+         */
+        SignInRemoved: {
+            /**
+             * Host
+             * @description The machine it was on.
+             */
+            host: string;
+            /** @description Its name. */
+            name: components["schemas"]["SignInName"];
+            /**
+             * Removed
+             * @description Whether it is removed.
+             * @default true
+             */
+            removed: boolean;
+            /**
+             * Runner
+             * @description The harness.
+             */
+            runner: string;
         };
         /**
          * SignInResetLink
@@ -17314,6 +17808,11 @@ export interface components {
             /** @description The harness (`claude-code`); none when a provider is named. */
             runner?: components["schemas"]["Name"] | null;
             /**
+             * @description Which sign-in to use (None: the last one the person used with this harness, else
+             *     Default).
+             */
+            sign_in?: components["schemas"]["SignInName"] | null;
+            /**
              * Text
              * Format: markdown
              * @description What to say first (empty: the chat waits for its first message).
@@ -17347,6 +17846,11 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+            /**
+             * @description Which sign-in to sign in to (`Default`: the harness's present folder).
+             * @default Default
+             */
+            sign_in: components["schemas"]["SignInName"];
         };
         /** @enum {string} */
         State: "open" | "queued" | "in_progress" | "blocked" | "ready" | "merged" | "done" | "moved" | "cancelled";
@@ -18007,6 +18511,11 @@ export interface components {
              */
             updated_by: string;
             /**
+             * Url
+             * @description The task's page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
+            /**
              * Worktree
              * @description The worktree it is done in, once the dispatcher has made one.
              */
@@ -18057,6 +18566,11 @@ export interface components {
             questions?: components["schemas"]["JsonObject"][];
             /** @description The task itself. */
             task: components["schemas"]["Task"];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /** @enum {string} */
         TaskKind: "build" | "human" | "review" | "merge";
@@ -19855,6 +20369,8 @@ export interface operations {
             query?: {
                 /** @description The provider to ask, by name (None: every one udl is set up with). */
                 provider?: components["schemas"]["ProviderName"] | null;
+                /** @description Read anew, not from memory (off by default). */
+                fresh?: boolean;
             };
             header?: never;
             path?: never;
@@ -27148,6 +27664,84 @@ export interface operations {
             };
         };
     };
+    orch_add_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_answer: {
         parameters: {
             query?: never;
@@ -30723,6 +31317,84 @@ export interface operations {
             };
         };
     };
+    orch_list_sign_ins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListSignInsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_list_tasks: {
         parameters: {
             query?: never;
@@ -30821,6 +31493,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FoundTests"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_locate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocatedKeys"];
                 };
             };
             /** @description Bad Request */
@@ -32290,6 +33040,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_remove_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveSignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInRemoved"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_rename_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameSignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInInfo"];
                 };
             };
             /** @description Bad Request */

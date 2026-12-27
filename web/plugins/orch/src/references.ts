@@ -10,7 +10,7 @@
 
 import type { JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
 import { asArray, asObject, asText } from "./json";
-import { projectQuery } from "./stores/project";
+import { projectHref } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
 /** One reference as `orch_references` answers it. */
@@ -535,13 +535,10 @@ export function ownHref(url: string, fallbackProject: string): string | null {
 	const project = pieces[1] ?? fallbackProject;
 	const key = pieces.slice(2).join("/");
 	const encoded = encodeURIComponent(key);
-	const path =
-		kind === "action"
-			? workspaceHref(`/ui/p/orch/${page}`)
-			: workspaceHref(`/ui/p/orch/${page}/${encoded}`);
-	const query = project !== "" ? projectQuery(project) : "";
-	const hash = kind === "action" ? `#${encoded}` : "";
-	return `${path}${query}${hash}`;
+	return projectHref(
+		kind === "action" ? `/ui/p/orch/${page}#${encoded}` : `/ui/p/orch/${page}/${encoded}`,
+		project,
+	);
 }
 
 function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorElement | null {

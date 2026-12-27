@@ -134,6 +134,35 @@ async def test_the_local_host_cannot_be_deleted(service: UDLService) -> None:
         await service.delete_host(HostRequest(host="local"))
 
 
+async def test_changing_or_deleting_a_host_forgets_only_its_runners(
+    service: UDLService,
+) -> None:
+    """45.38: changing or deleting a host forgets that host's remembered harnesses."""
+    from datetime import timedelta
+
+    async def seed(*keys: tuple[str, ...]) -> None:
+        async def answer() -> str:
+            return "x"
+
+        for key in keys:
+            await service.memory.read(key, answer, ttl=timedelta(minutes=10))
+
+    local = ("runner", "local", "claude-code", "health", "Default")
+    remote = ("runner", "thevault", "claude-code", "health", "Default")
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    await seed(local, remote)
+    await service.set_host(SetHostRequest(host=ssh_host(), update={"work_dir": "/srv/other"}))
+    left = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert local in left
+    assert remote not in left
+
+    await seed(remote)
+    await service.delete_host(HostRequest(host="thevault"))
+    left = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert local in left
+    assert remote not in left
+
+
 async def test_a_host_is_deleted(service: UDLService) -> None:
     await service.set_host(SetHostRequest(host=ssh_host()))
 

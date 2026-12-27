@@ -157,6 +157,83 @@ describe("<Comments>", () => {
 		expect(box).toHaveProperty("selectionEnd", "Look at @sonnet ".length);
 	});
 
+	it("opens @ at once with the names remembered here, then corrects them", async () => {
+		localStorage.setItem("udl-comment-models:udl", JSON.stringify(["remembered"]));
+		let finish: ((read: MentionSource) => void) | undefined;
+		const source = vi.fn(
+			() =>
+				new Promise<MentionSource>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		render(
+			<Comments notes={[]} onAdd={async () => {}} item="task:9" project="udl" source={source} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		expect(within(models).getByRole("button", { name: /remembered/ })).toBeTruthy();
+		finish?.({ models: [MODEL], keys: [] });
+		await waitFor(() => {
+			expect(within(models).getByRole("button", { name: /sonnet/ })).toBeTruthy();
+		});
+		expect(localStorage.getItem("udl-comment-models:udl")).toBe(JSON.stringify(["sonnet"]));
+	});
+
+	it("asks once more after 3 seconds while renewing, and keeps the pick", async () => {
+		let read = 0;
+		const source = vi.fn(async (): Promise<MentionSource> => {
+			read += 1;
+			return {
+				models: read === 1 ? [MODEL, { ...MODEL, name: "other" }] : [{ ...MODEL, name: "other" }],
+				keys: [],
+				renewing: read === 1,
+			};
+		});
+		render(
+			<Comments notes={[]} onAdd={async () => {}} item="task:9" project="udl" source={source} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		await screen.findByRole("button", { name: /sonnet/ });
+		expect(source).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(source).toHaveBeenCalledTimes(2), { timeout: 5000 });
+		fireEvent.click(screen.getByRole("button", { name: /other/ }));
+		expect(box).toHaveProperty("value", "@other ");
+		expect(screen.getByRole("button", { name: "Remove @other" })).toBeTruthy();
+	});
+
+	it("takes a chat's text back with the names already there, asking nothing more", async () => {
+		localStorage.setItem("udl-comment-models:udl", JSON.stringify(["sonnet"]));
+		const source = vi.fn(sourceOf());
+		const fake = fakeCtx(chatAnswer());
+		render(
+			<Comments
+				ctx={fake.ctx}
+				notes={[]}
+				onAdd={async () => {}}
+				item="task:9"
+				project="udl"
+				source={source}
+			/>,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask", selectionStart: 3 } });
+		fireEvent.keyDown(box, { key: "j", metaKey: true });
+		await screen.findByRole("region", { name: "Comment chat" });
+		const question = await screen.findByRole("textbox", { name: "Question" });
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(question, { target: { value: "Help" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		const answer = await screen.findByRole("region", { name: "Answer" });
+		const beforeInsert = source.mock.calls.length;
+		fireEvent.click(within(answer).getByRole("button", { name: "Insert" }));
+		expect(box).toHaveProperty("value", "AskUse @sonnet here");
+		expect(source.mock.calls.length).toBe(beforeInsert);
+	});
+
 	it("opens the comment chat, inserts an answer at the cursor and adds its mention", async () => {
 		const fake = fakeCtx(chatAnswer());
 		render(

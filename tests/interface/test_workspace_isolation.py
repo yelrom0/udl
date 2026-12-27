@@ -146,6 +146,7 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     ),
     "orch_host_health": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "orch_list_runners": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
+    "orch_list_sign_ins": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "orch_pr_status": (
         {"DoesNotExist"},
         "names one task; GitHub is not a plugin here and workspace b has no tasks",
@@ -227,6 +228,8 @@ UNPROVEN: dict[str, str] = {
     "plugin_settings": "only read for a registered plugin with settings; gmail is not here",
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
     "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
+    "sign_in": "listed only by orch_list_sign_ins, a local operation refused in a file-only "
+    "workspace",
     "ui_preference": "the owner's own menu; read by /session/preferences, not by an operation",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
     "audit_entry": "read only by the audit log's own operations (list_audit, get_audit_entry)",
@@ -522,7 +525,7 @@ def _identifiers(record: Record | Site | Strategy | DownloadRecord) -> dict[str,
         found["id"] = data["id"]
     if isinstance(data.get("name"), str):
         found["name"] = data["name"]
-    for field_name in ("site", "host", "account", "plugin", "key", "project"):
+    for field_name in ("site", "host", "plugin", "key", "project"):
         value = data.get(field_name)
         if isinstance(value, str) and value:
             found[field_name] = value

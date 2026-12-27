@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { useKeys, usePageProject } from "./hooks";
+import { useKeys, useLocatedProject, usePageProject } from "./hooks";
 import {
 	chooseProject,
 	needsProject,
@@ -140,6 +140,80 @@ describe("the pages that need a project (45.12)", () => {
 		]) {
 			expect([path, needsProject(path)]).toEqual([path, true]);
 		}
+	});
+});
+
+describe("useLocatedProject (45.39)", () => {
+	const THREE = {
+		projects: [
+			{ name: "alpha", title: "Alpha" },
+			{ name: "beta", title: "Beta" },
+			{ name: "platform", title: "Platform" },
+		],
+	};
+
+	it("opens a key found in the third project there, and writes it into the address and choice", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") {
+				return { found: [{ project: "platform", key: "1.1", title: "A task" }] };
+			}
+			return {};
+		});
+		const { result } = renderHook(() =>
+			useLocatedProject(fake.ctx, "task", "1.1", { project: "alpha" }, true),
+		);
+		await waitFor(() => {
+			expect(result.current.project).toBe("platform");
+		});
+		expect(result.current.choosing).toBe(false);
+		expect(window.location.search).toBe("?project=platform");
+		expect(selectedProject()).toBe("platform");
+	});
+
+	it("reads the address's project at once without asking locate", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") return { found: [] };
+			return {};
+		});
+		const { result } = renderHook(() =>
+			useLocatedProject(fake.ctx, "task", "1.1", { project: "alpha" }),
+		);
+		expect(result.current.project).toBe("alpha");
+		expect(result.current.loaded).toBe(true);
+		await Promise.resolve();
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(false);
+	});
+
+	it("shows a choice when a key is found in more than one project", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") {
+				return {
+					found: [
+						{ project: "alpha", key: "1.1", title: "One" },
+						{ project: "beta", key: "1.1", title: "Two" },
+					],
+				};
+			}
+			return {};
+		});
+		const { result } = renderHook(() => useLocatedProject(fake.ctx, "task", "1.1", {}));
+		await waitFor(() => {
+			expect(result.current.choosing).toBe(true);
+		});
+		expect(result.current.matches.map((one) => one.project)).toEqual(["alpha", "beta"]);
+	});
+
+	it("keeps the address short and asks nothing when there is one project", async () => {
+		const fake = fakeCtx(() => ({ projects: [{ name: "only", title: "Only" }] }));
+		const { result } = renderHook(() => useLocatedProject(fake.ctx, "task", "1.1", {}));
+		await waitFor(() => {
+			expect(result.current.project).toBe("only");
+		});
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(false);
+		expect(window.location.search).toBe("");
 	});
 });
 

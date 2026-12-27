@@ -1,11 +1,12 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
-import { useReading, useTask } from "../hooks";
+import { useLocatedProject, useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
+import { LocatedChoice } from "../located";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey, type LastPush } from "../model";
 import { Page, Said } from "../page";
@@ -27,9 +28,24 @@ import { TestsHere } from "./tests";
  * whether that may merge, what it is expected to take and has taken, every link, its notes as a
  * timeline, its questions and its session.
  */
-export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
+export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `task:${key}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
+	const located = useLocatedProject(ctx, "task", key, search, failed);
+	const ready = located.loaded && !located.choosing;
+	const { info, estimate, readiness, session, agents, error, code, refresh } = useTask(
+		ctx,
+		key,
+		located.project,
+		ready,
+	);
+	useEffect(() => {
+		if (error !== null && info === null && code === "does_not_exist") {
+			setFailedKey(attempt);
+		}
+	}, [error, info, code, attempt]);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
@@ -56,6 +72,13 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		entryOf("questions", "Questions"),
 		entryOf("session", "Session"),
 	];
+	if (located.choosing) {
+		return (
+			<Page ctx={ctx} crumbs={taskCrumbs(key, null, null)} title={`Task ${key}`}>
+				<LocatedChoice ctx={ctx} kind="task" matches={located.matches} />
+			</Page>
+		);
+	}
 	return (
 		<Page
 			ctx={ctx}

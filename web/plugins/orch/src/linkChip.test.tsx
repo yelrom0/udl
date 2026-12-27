@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LinkChip } from "./linkChip";
+import { setProjectCount } from "./stores/project";
 
 describe("<LinkChip>", () => {
 	it("draws an open pull as a real link to it, with its number, its checks and the bot's word", () => {
@@ -66,6 +67,18 @@ describe("<LinkChip>", () => {
 		expect(screen.getByRole("link", { name: "Q-8" }).getAttribute("href")).toBe(
 			"/ui/p/orch/questions/Q-8",
 		);
+	});
+
+	it("names the project a udl: link points into when there are several projects (45.39)", () => {
+		setProjectCount(2);
+		try {
+			render(<LinkChip kind="task" url="udl:task/platform/29.2" />);
+			expect(screen.getByRole("link", { name: "29.2" }).getAttribute("href")).toBe(
+				"/ui/p/orch/tasks/29.2?project=platform",
+			);
+		} finally {
+			setProjectCount(0);
+		}
 	});
 
 	it("draws a stitch screen by its title, and a URL that is not one as it is", () => {

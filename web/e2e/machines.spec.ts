@@ -11,13 +11,14 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 test.use({ storageState: SIGNED_IN });
 
 /** One of the plugin's operations, through the API, the way the page calls it. */
-async function call(page: Page, name: string, body: unknown): Promise<void> {
+async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		data: body,
 		// (A write with a session's cookie says where it comes from, as a browser's own does.)
 		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
 	});
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
+	return answer.json();
 }
 
 test("the machines are a card per host, and an import says what it made of the plan", async ({
@@ -68,4 +69,28 @@ test("the machines are a card per host, and an import says what it made of the p
 	await expect(report.getByText("Created 2")).toBeVisible();
 	await expect(report.getByText("Not placed 1")).toBeVisible();
 	await expect(report.getByText(/not a task at all/)).toBeVisible();
+});
+
+test("a second sign-in is added and given to an agent (62.12)", async ({ page }, testInfo) => {
+	await gotoWorkspace(page, "/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	const stamp = `${testInfo.project.name}-${Date.now()}`;
+	const signIn = `Work ${stamp}`;
+	const agent = `sign-in-agent-${stamp}`;
+
+	await call(page, "add_sign_in", { host: "local", runner: "claude-code", name: signIn });
+	await call(page, "set_agent", {
+		name: agent,
+		title: "On the second plan",
+		runner: "claude-code",
+		role: "implementer",
+		sign_ins: [signIn],
+	});
+	await gotoWorkspace(page, `/ui/p/orch/agents/${agent}`);
+	await expect(page.locator(".udl-plugin-slot").getByText(`Sign-in: ${signIn}`)).toBeVisible({
+		timeout: 15_000,
+	});
+
+	await call(page, "pause_agent", { name: agent });
+	await call(page, "delete_agent", { name: agent });
 });

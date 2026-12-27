@@ -202,6 +202,48 @@ async def test_the_models_are_asked_with_the_key_it_was_set_up_with(harness: Har
     assert asked.get_secret_value() == "sk-1"
 
 
+async def test_models_are_remembered_and_fresh_reads_them_again(harness: Harness) -> None:
+    """45.38: a provider's models are remembered; `fresh` asks it again."""
+    FakeAI.asked_with.clear()
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(name="local", plugin="fake", options={"url": DEFAULT_URL})
+        )
+        first = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+        second = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+        third = await service.list_ai_models(ListAIModelsRequest(provider="local", fresh=True))
+
+    assert len(FakeAI.asked_with) == 2
+    assert [one.name for one in first.models] == [one.name for one in second.models]
+    assert [one.name for one in first.models] == [one.name for one in third.models]
+
+
+async def test_changing_or_removing_a_provider_forgets_only_its_models(
+    harness: Harness,
+) -> None:
+    """45.38: saving or deleting a provider forgets its models, and leaves the others."""
+    async with harness.service() as service:
+        for name in ("one", "two"):
+            await service.set_ai_provider(
+                SetAIProviderRequest(name=name, plugin="fake", options={"url": DEFAULT_URL})
+            )
+            await service.list_ai_models(ListAIModelsRequest(provider=name))
+        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        assert ("ai", "one") in keys
+        assert ("ai", "two") in keys
+
+        await service.set_ai_provider(
+            SetAIProviderRequest(name="one", plugin="fake", options={"url": DEFAULT_URL})
+        )
+        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        assert ("ai", "one") not in keys
+        assert ("ai", "two") in keys
+
+        await service.delete_ai_provider(AIProviderRequest(provider="two"))
+        keys = set(service.memory._entries)  # pyright: ignore[reportPrivateUsage]
+        assert ("ai", "two") not in keys
+
+
 async def test_a_key_the_store_cannot_read_is_a_problem_in_the_models(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

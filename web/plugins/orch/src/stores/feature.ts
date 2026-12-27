@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
+import { asArray, asNumber, asObject, asText, codeOf, isRefusal, messageOf } from "../json";
 import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges, orNone } from "./once";
@@ -43,6 +43,7 @@ export interface FeatureState {
 	/** Whether `orch_progress` answered (its forecast is known, even when it gave none). */
 	readonly progressAnswered: boolean;
 	readonly error: string | null;
+	readonly code: string | null;
 	readonly refused: boolean;
 }
 
@@ -74,6 +75,7 @@ export function featureStore(
 	ctx: UIContext,
 	key: string,
 	start?: FeatureState,
+	project = "",
 ): Loaded<FeatureState> {
 	const store = createStore<FeatureState>(
 		() =>
@@ -84,6 +86,7 @@ export function featureStore(
 				pulls: {},
 				progressAnswered: false,
 				error: null,
+				code: null,
 				refused: false,
 			},
 	);
@@ -91,17 +94,17 @@ export function featureStore(
 	let knownProject = "";
 	const reads = coalesced(
 		async () => {
-			const info = await ctx.call("orch_get_feature", { key });
+			const info = await ctx.call("orch_get_feature", project === "" ? { key } : { key, project });
 			// (The project's progress, for its own row: the page does not read the whole project's
 			// burn-up — 29.11's page does. It is asked for the feature's project, which is the
 			// feature's own answer.)
-			const project = asText(asObject(asObject(info).feature).project);
+			const found = asText(asObject(asObject(info).feature).project) || project;
 			// (The progress is beside the feature: if udl cannot answer it, the page says so of its
 			// own card and draws the rest.)
 			const [progress, merge] = await Promise.all([
-				orNone(ctx.call("orch_progress", { project })),
+				orNone(ctx.call("orch_progress", { project: found })),
 				// (Q-8: each task with an open pull wears it as a chip.)
-				orNone(ctx.call("orch_merge_list", { project })),
+				orNone(ctx.call("orch_merge_list", { project: found })),
 			]);
 			if (!stopped) {
 				const feature = featureInfoOf(info);
@@ -113,6 +116,7 @@ export function featureStore(
 					pulls: pullsOf(merge),
 					progressAnswered: progress !== undefined,
 					error: null,
+					code: null,
 					refused: false,
 				});
 			}
@@ -128,9 +132,10 @@ export function featureStore(
 								pulls: {},
 								progressAnswered: false,
 								error: messageOf(error),
+								code: codeOf(error),
 								refused: true,
 							}
-						: { ...was, error: messageOf(error) },
+						: { ...was, error: messageOf(error), code: codeOf(error) },
 				);
 			}
 		},

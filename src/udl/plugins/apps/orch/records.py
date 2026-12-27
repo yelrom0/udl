@@ -55,7 +55,7 @@ from udl.config import Duration
 # Local Imports
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject, utcnow
-from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
+from udl.db.records import Name, Record, RecordQuery, RecordScope, SignInName, SyncRule
 from udl.errors import (
     ConfigError,
     DatabaseError,
@@ -880,6 +880,8 @@ class Agent(Record):
     """The handle of the user who owns it (None: the server's owner)."""
     title: Title
     runner: Name
+    sign_ins: list[SignInName] = Field(default_factory=list[SignInName])
+    """The named sign-ins its sessions may use (62.12); empty: only the Default one."""
 
     @field_validator("owner", mode="before")
     @classmethod
@@ -1006,6 +1008,12 @@ class AgentSession(Record):
     """The model this session took over from, when it switched (44.1)."""
     switched_at: AwareDatetime | None = None
     """When it switched (the clock's time, 44.1)."""
+    sign_in: SignInName = "Default"
+    """The sign-in this session belongs to (62.12): it never changes within a session."""
+    switched_from_sign_in: str = ""
+    """The sign-in this session took over from, when it switched (62.12)."""
+    switched_sign_in_at: AwareDatetime | None = None
+    """When it switched sign-in (the clock's time, 62.12)."""
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost: Decimal | None = None
@@ -1347,6 +1355,8 @@ class Chat(Record):
     """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
+    sign_in: SignInName = "Default"
+    """Which of the harness's sign-ins the chat uses (62.12)."""
     provider: str = ""
     """The AI provider it uses instead of a harness (66.3; empty for a harness)."""
     about: ChatAbout | None = None

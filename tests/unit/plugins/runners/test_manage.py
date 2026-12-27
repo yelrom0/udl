@@ -15,6 +15,7 @@ nothing here runs a harness: the tests say what it prints.
 # System Imports
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,12 +38,16 @@ from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.runners.base import AnAgentRunner, RunnerHealth, RunnerModel
 from udl.plugins.runners.manage import (
     TAIL,
+    AddSignInRequest,
     Harnesses,
     InstallRunnerRequest,
     ListRunnersRequest,
+    ListSignInsRequest,
     LoginReplyRequest,
     LoginStatusRequest,
     LogoutRunnerRequest,
+    RemoveSignInRequest,
+    RenameSignInRequest,
     SetupRunnerRequest,
     StartLoginRequest,
 )
@@ -307,6 +312,7 @@ async def test_a_runner_udl_cannot_make_is_a_problem_not_the_end(
     [claude] = [item for item in listed.items if item.runner == "claude-code"]
     assert claude.health.installed is False
     assert any("no_such_option" in problem for problem in claude.health.problems)
+    assert len(claude.health.problems) == 1
     assert listed.problems == []
     assert any(item.runner == "command" for item in listed.items)
 
@@ -330,6 +336,146 @@ async def test_a_runner_that_cannot_answer_is_a_problem_in_its_row(
     assert claude.models == []
     assert any("its service is not running" in problem for problem in claude.health.problems)
     assert listed.problems == []
+
+
+async def test_harness_health_and_models_are_remembered_until_fresh(hosts: Hosts) -> None:
+    """45.38: a harness is not asked again while its answer is remembered; `fresh` asks anew."""
+    shell = hosts.shell("local")
+    script_claude(shell)
+    await hosts.harnesses.all(ListRunnersRequest(host="local"))
+    asked = len(shell.runs)
+    await hosts.harnesses.all(ListRunnersRequest(host="local"))
+    assert len(shell.runs) == asked
+    await hosts.harnesses.all(ListRunnersRequest(host="local", fresh=True))
+    assert len(shell.runs) > asked
+
+
+async def test_a_slow_first_read_is_still_being_read_not_a_problem(
+    hosts: Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: waiting past the five seconds says it is still being read, with `renewing`."""
+    script_claude(hosts.shell("local"))
+
+    clock = hosts.service.clock
+    assert isinstance(clock, FakeClock)
+
+    async def slow(self: Harnesses, host: str, name: str, sign_in: str) -> RunnerHealth:
+        if name == "claude-code":
+            await clock.sleep(timedelta(seconds=60))
+        return await Harnesses._load_health(  # pyright: ignore[reportPrivateUsage]
+            self, host, name, sign_in
+        )
+
+    monkeypatch.setattr(Harnesses, "_load_health", slow)
+    waiting = asyncio.create_task(hosts.harnesses.all(ListRunnersRequest(host="local")))
+    await clock.asleep(1)
+    await clock.advance(timedelta(seconds=5))
+    await clock.asleep(1)
+    await clock.advance(timedelta(seconds=5))
+    listed = await asyncio.wait_for(waiting, timeout=5)
+
+    [claude] = [item for item in listed.items if item.runner == "claude-code"]
+    assert claude.health.installed is False
+    assert claude.health.detail == "still being read"
+    assert claude.health.problems == []
+    assert listed.renewing is True
+
+
+async def test_changes_forget_only_their_own_harness(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: installing or changing a sign-in forgets that harness, and leaves the others."""
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    script_claude(hosts.shell("thevault"))
+    script_opencode(hosts.shell("local"))
+    memory = hosts.service.memory
+
+    async def seed(*keys: tuple[str, ...]) -> None:
+        async def answer() -> str:
+            return "x"
+
+        for key in keys:
+            await memory.read(key, answer, ttl=timedelta(minutes=10))
+
+    local_claude = ("runner", "local", "claude-code")
+    local_opencode = ("runner", "local", "opencode")
+    remote_claude = ("runner", "thevault", "claude-code")
+
+    await seed(
+        (*local_claude, "health", "Default"),
+        (*local_claude, "models"),
+        (*local_opencode, "health", "Default"),
+        (*remote_claude, "health", "Default"),
+    )
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+    assert any(key[:3] == remote_claude for key in left)
+
+    await seed((*local_claude, "health", "Work"), (*local_claude, "models"))
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Office"), (*local_claude, "models"))
+    await hosts.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="claude-code", name="Office")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Default"), (*local_claude, "models"))
+    await hosts.harnesses.install(InstallRunnerRequest(host="local", runner="claude-code"))
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+    await seed((*local_claude, "health", "Default"), (*local_claude, "models"))
+    await hosts.harnesses.logout(
+        LogoutRunnerRequest(host="local", runner="claude-code", confirm="local/claude-code")
+    )
+    left = set(memory._entries)  # pyright: ignore[reportPrivateUsage]
+    assert not any(key[:3] == local_claude for key in left)
+    assert any(key[:3] == local_opencode for key in left)
+
+
+async def test_two_people_with_different_sign_in_rights_ask_only_for_what_they_may_see(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """45.38: the person with fewer rights asking first does not read or keep a hidden sign-in."""
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    memory = hosts.service.memory
+    work_key = ("runner", "local", "claude-code", "health", "Work")
+
+    fewer, _ = await hosts.harnesses._sign_ins_for(  # pyright: ignore[reportPrivateUsage]
+        "local",
+        "claude-code",
+        allowed=frozenset({"sign_in:local/claude-code/Default"}),
+        checked=True,
+    )
+    assert [one.name for one in fewer] == ["Default"]
+    assert work_key not in memory._entries  # pyright: ignore[reportPrivateUsage]
+
+    both, _ = await hosts.harnesses._sign_ins_for(  # pyright: ignore[reportPrivateUsage]
+        "local",
+        "claude-code",
+        allowed=frozenset({"sign_in:local/claude-code/Default", "sign_in:local/claude-code/Work"}),
+        checked=True,
+    )
+    assert [one.name for one in both] == ["Default", "Work"]
+    assert work_key in memory._entries  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_a_harness_that_never_answers_keeps_its_row(hosts: Hosts) -> None:
@@ -705,3 +851,505 @@ def test_a_sign_in_is_never_an_mcp_tool() -> None:
     assert hints["orch_runner_login_reply"].mcp is False
     assert hints["orch_runner_logout"].mcp is True
     assert hints["orch_runner_logout"].destructive is True
+
+
+# ---------------------------------------------------------------------------------------------
+# Named sign-ins (62.12)
+# ---------------------------------------------------------------------------------------------
+
+
+def _use_home(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """Make `Path.home()` answer `home` in a test."""
+
+    def fake_home() -> Path:
+        return home
+
+    monkeypatch.setattr(Path, "home", fake_home)
+
+
+async def test_a_named_sign_in_gets_its_own_folder_and_variables(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work Plan")
+    )
+    assert Path(made.folder).parent == (
+        tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code"
+    )
+    assert re.fullmatch(r"s-[0-9a-f]{8}", Path(made.folder).name)
+    folder = Path(made.folder)
+    assert await asyncio.to_thread(folder.is_dir)
+    mode = await asyncio.to_thread(lambda: folder.stat().st_mode & 0o777)
+    assert mode == 0o700
+    # Two named sign-ins, each with its own folder, and no variable of one reaching the other.
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Personal")
+    )
+    work = await hosts.harnesses.runner("local", "claude-code", "Work Plan")
+    personal = await hosts.harnesses.runner("local", "claude-code", "Personal")
+    await work.health()
+    assert hosts.shell("local").envs[-1] == {"CLAUDE_CONFIG_DIR": made.folder}
+    await personal.health()
+    assert (
+        hosts.shell("local")
+        .envs[-1]["CLAUDE_CONFIG_DIR"]
+        .startswith(str(tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "s-"))
+    )
+    assert hosts.shell("local").envs[-1]["CLAUDE_CONFIG_DIR"] != made.folder
+
+
+async def test_a_named_sign_in_missing_is_refused_not_default(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    with pytest.raises(DoesNotExist):
+        await hosts.harnesses.runner("local", "claude-code", "Gone")
+
+
+async def test_names_with_spaces_work_and_dotdot_slash_and_long_are_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work Plan")
+    )
+    assert made.name == "Work Plan"
+    from pydantic import ValidationError
+
+    for bad in ("..", "a/b", "x" * 200):
+        with pytest.raises(ValidationError, match=r"String should|sign-in"):
+            AddSignInRequest(host="local", runner="claude-code", name=bad)
+    with pytest.raises(NotAllowed):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name="Default")
+        )
+
+
+async def test_a_runner_without_the_capability_keeps_its_one(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    with pytest.raises(NotAllowed):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="command", name="Work")
+        )
+
+
+async def test_rename_keeps_the_folder_and_follows_agents(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.db.records import RecordQuery
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    agent = orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    await hosts.service.db.upsert_record(agent)
+    renamed = await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    assert renamed.folder == made.folder
+    assert await asyncio.to_thread(Path(renamed.folder).is_dir)
+    saved = await hosts.service.db.list_records(
+        orch_records.Agent, RecordQuery(where={"name": "a1"})
+    )
+    assert saved[0].sign_ins == ["Office"]
+
+
+async def test_remove_refuses_while_an_agent_uses_it_and_force_removes(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    )
+    with pytest.raises(NotAllowed) as refused:
+        await hosts.harnesses.remove_sign_in(
+            RemoveSignInRequest(host="local", runner="claude-code", name="Work")
+        )
+    assert "a1" in str(refused.value)
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+    removed = await hosts.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="claude-code", name="Work", force=True)
+    )
+    assert removed.removed
+    assert not await asyncio.to_thread(Path(made.folder).exists)
+
+
+async def test_logout_keeps_the_folder_and_sign_in_uses_its_variables(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    attempt = await hosts.harnesses.login(
+        StartLoginRequest(host="local", runner="claude-code", sign_in="Work")
+    )
+    assert attempt.sign_in == "Work"
+    assert hosts.shell("local").envs[-1] == {"CLAUDE_CONFIG_DIR": made.folder}
+    await hosts.harnesses.logout(
+        LogoutRunnerRequest(
+            host="local", runner="claude-code", confirm="local/claude-code/Work", sign_in="Work"
+        )
+    )
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    assert [one.name for one in listed.items] == ["Default", "Work"]
+
+
+async def test_the_harness_auth_variables_are_dropped_for_a_named_sign_in(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import signed_in_shell
+
+    _use_home(monkeypatch, tmp_path)
+    shell = hosts.shell("local")
+    wrapped = signed_in_shell(
+        shell,
+        variable="CLAUDE_CONFIG_DIR",
+        folder=str(tmp_path / "folder"),
+        drop=frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}),
+    )
+    await wrapped.run(
+        ["claude", "--version"],
+        env={"ANTHROPIC_API_KEY": "inherited", "CLAUDE_CODE_OAUTH_TOKEN": "inherited"},
+    )
+    assert shell.envs[-1]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "folder")
+    assert "ANTHROPIC_API_KEY" not in shell.envs[-1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in shell.envs[-1]
+
+
+async def test_a_sign_in_folder_with_a_tilde_is_expanded_and_a_bad_one_is_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.records import SignIn
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    folder = tmp_path / "expanded"
+    folder.mkdir()
+    await hosts.service.db.upsert_record(
+        SignIn(machine="local", harness="claude-code", name="Old", folder="~/expanded")
+    )
+    runner = await hosts.harnesses.runner("local", "claude-code", "Old")
+    await runner.health()
+    assert hosts.shell("local").envs[-1]["CLAUDE_CONFIG_DIR"] == str(folder)
+    with pytest.raises(ValueError, match="absolute path"):
+        SignIn(machine="local", harness="claude-code", name="Bad", folder="relative")
+
+
+async def test_sign_ins_are_listed_by_how_few_agents_use_them(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    for name in ("Used", "Free"):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name=name)
+        )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Used", "Free"])
+    )
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    assert [one.name for one in listed.items] == ["Default", "Free", "Used"]
+
+
+async def test_a_folder_through_a_link_is_refused_and_left_alone(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    target = tmp_path / "target"
+    base = tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code"
+    base.mkdir(parents=True)
+    link = base / "s-12345678"
+    link.symlink_to(target, target_is_directory=True)
+
+    def _token_hex(_size: int) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", _token_hex)
+    with pytest.raises(NotAllowed, match="link"):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name="Work")
+        )
+    assert not target.exists()
+
+
+async def test_rename_follows_sessions_and_remove_refuses_a_running_one(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+    from udl.plugins.apps.orch.agents import SessionState
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    )
+    from udl.plugins.runners.base import SessionRef
+
+    session = await hosts.service.db.upsert_record(
+        orch_records.AgentSession(
+            agent="a1",
+            project="udl",
+            ref=SessionRef(runner="claude-code", id="s1", cwd="/w", host="local"),
+            sign_in="Work",
+            state=SessionState.RUNNING,
+        )
+    )
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    from udl.db.records import RecordQuery
+
+    found = await hosts.service.db.list_records(
+        orch_records.AgentSession, RecordQuery(where={"agent": "a1"})
+    )
+    assert [one.sign_in for one in found if one.id == session.id] == ["Office"]
+    with pytest.raises(NotAllowed, match="in use"):
+        await hosts.harnesses.remove_sign_in(
+            RemoveSignInRequest(host="local", runner="claude-code", name="Office", force=True)
+        )
+
+
+async def test_rename_follows_sessions_even_after_the_agents_list_changed(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+    from udl.plugins.apps.orch.agents import SessionState
+    from udl.plugins.runners.base import SessionRef
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    session = await hosts.service.db.upsert_record(
+        orch_records.AgentSession(
+            agent="gone",
+            project="udl",
+            ref=SessionRef(runner="claude-code", id="s1", cwd="/w", host="local"),
+            sign_in="Work",
+            state=SessionState.RUNNING,
+        )
+    )
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    from udl.db.records import RecordQuery
+
+    found = await hosts.service.db.list_records(
+        orch_records.AgentSession, RecordQuery(where={"agent": "gone"})
+    )
+    assert [one.sign_in for one in found if one.id == session.id] == ["Office"]
+
+
+async def test_default_sign_in_lists_the_agents_with_no_list(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="plain", title="Plain", runner="claude-code")
+    )
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    default = next(one for one in listed.items if one.name == "Default")
+    assert default.agents == ["plain"]
+
+
+async def test_a_link_above_udl_sign_ins_is_not_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    real = tmp_path / "real"
+    real.mkdir()
+    linked_home = tmp_path / "home-link"
+    linked_home.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(Path, "home", lambda: linked_home)
+
+    def _token_hex(_size: int) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", _token_hex)
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+
+
+async def test_opencode_keeps_tool_credentials_for_its_agents() -> None:
+    from udl.plugins.runners.opencode import OpenCode
+
+    kept = {"GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_CLOUD_PROJECT"}
+    assert kept.isdisjoint(OpenCode.auth_variables)
+    assert "OPENAI_API_KEY" in OpenCode.auth_variables
+
+
+async def test_a_new_sign_in_that_is_signed_in_reports_nothing(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+
+    def token_hex(_size: int = 8) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
+    folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
+    hosts.shell("local").answer_in(
+        folder,
+        ["claude", "auth", "status"],
+        '{"loggedIn": true, "email": "work@example.com", "subscriptionType": "max"}',
+    )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert made.signed_in is True
+    assert made.notice == ""
+    assert made.offer_sign_out is False
+
+
+async def test_a_new_sign_in_that_changed_another_is_said_on_both(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    from udl.db.records import RecordQuery
+    from udl.plugins.runners.records import SignIn
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    shell = hosts.shell("local")
+    ids = iter(["aaaa", "bbbb"])
+
+    def token_hex(_size: int = 8) -> str:
+        return next(ids)
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
+    work = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-aaaa")
+    personal = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-bbbb")
+    shell.answer_in_sequence(
+        work,
+        ["claude", "auth", "status"],
+        [
+            '{"loggedIn": true, "email": "work@example.com"}',
+            '{"loggedIn": true, "email": "work@example.com"}',
+            '{"loggedIn": false}',
+        ],
+    )
+    shell.answer_in(
+        personal,
+        ["claude", "auth", "status"],
+        '{"loggedIn": true, "email": "personal@example.com"}',
+    )
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Personal")
+    )
+    assert "Work" in made.notice
+    assert made.offer_sign_out is True
+    records = await hosts.service.db.list_records(SignIn, RecordQuery(where={"name": "Work"}))
+    assert records
+    assert "Personal" in records[0].notice
+    assert records[0].offer_sign_out is True
+
+
+async def test_a_new_sign_in_whose_answer_cannot_be_read_is_said(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+
+    def token_hex(_size: int = 8) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
+    folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
+    hosts.shell("local").folder_answers[("claude auth status", folder)] = (
+        hosts.shell("local")
+        .answers["claude --version"]
+        .model_copy(update={"returncode": 127, "stdout": "", "stderr": "not found"})
+    )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert "could not read" in made.notice
+    assert made.offer_sign_out is True
+    assert made.signed_in is False
+
+
+async def test_closing_and_stopping_end_a_private_opencode_server(hosts: Hosts) -> None:
+    from support.opencode import FakeShell as OpenCodeShell
+    from udl.plugins.runners.base import signed_in_shell
+    from udl.plugins.runners.manage import _Made  # pyright: ignore[reportPrivateUsage]
+    from udl.plugins.runners.opencode import OpenCode, OpenCodeOptions
+
+    shell = OpenCodeShell()
+    wrapped = signed_in_shell(
+        shell,
+        variable="XDG_DATA_HOME",
+        folder="/sign-ins/One",
+        drop=OpenCode.auth_variables,
+    )
+    runner = OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+    await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 1
+    harnesses = hosts.harnesses
+    harnesses._runners[("local", "opencode", "One")] = _Made(  # pyright: ignore[reportPrivateUsage]
+        runner=runner,
+        options=OpenCodeOptions(),
+        host=host("local"),
+    )
+    await harnesses._close_sign_in_runner(  # pyright: ignore[reportPrivateUsage]
+        "local", "opencode", "One"
+    )
+    assert shell.interactions[0].closed is True
+    second = OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+    await second._service()  # pyright: ignore[reportPrivateUsage]
+    harnesses._runners[("local", "opencode", "Two")] = _Made(  # pyright: ignore[reportPrivateUsage]
+        runner=second,
+        options=OpenCodeOptions(),
+        host=host("local"),
+    )
+    await harnesses.stop()
+    assert all(one.closed for one in shell.interactions)

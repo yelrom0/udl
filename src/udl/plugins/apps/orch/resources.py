@@ -11,7 +11,7 @@ by the plugin's operations and filters, its reports and its change notices.
 # Local Imports
 from udl.people.policy import WORKSPACE
 
-__all__ = ["WORKSPACE", "agent", "feature", "host", "project", "task"]
+__all__ = ["WORKSPACE", "agent", "feature", "host", "project", "sign_in", "task"]
 
 
 def project(name: str) -> str:
@@ -37,3 +37,8 @@ def agent(name: str) -> str:
 def host(name: str) -> str:
     """The resource of a host."""
     return f"host:{name}"
+
+
+def sign_in(host: str, runner: str, name: str) -> str:
+    """The resource of a harness sign-in on a host."""
+    return f"sign_in:{host}/{runner}/{name}"

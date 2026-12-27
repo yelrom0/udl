@@ -174,6 +174,18 @@ async def _session(db: DBManager, record: Record) -> str:
     return resources.agent(getattr(record, "agent", ""))
 
 
+async def _sign_in(record: Record) -> str:
+    return resources.sign_in(
+        str(getattr(record, "machine", "")),
+        str(getattr(record, "harness", "")),
+        str(getattr(record, "name", "")),
+    )
+
+
+async def _sign_in_of(_db: DBManager, record: Record) -> str:
+    return await _sign_in(record)
+
+
 async def _host_issue(db: DBManager, record: Record) -> str:
     project = str(getattr(record, "project", ""))
     if project:
@@ -209,6 +221,7 @@ def change_kinds() -> tuple[ChangeKind, ...]:
         ChangeKind("orch_gate_job", "orch.read", _gate_job, plugin="orch"),
         ChangeKind("orch_agent", "orch.read", _agent, plugin="orch"),
         ChangeKind("orch_agent_session", "orch.read", _session, plugin="orch"),
+        ChangeKind("sign_in", "orch.read", _sign_in_of, plugin="orch"),
         ChangeKind("orch_host_issue", "orch.read", _host_issue, plugin="orch"),
         ChangeKind("orch_model_outage", "orch.read", _model_outage, plugin="orch"),
         ChangeKind("orch_usage_alert", "orch.read", _usage_alert, plugin="orch"),

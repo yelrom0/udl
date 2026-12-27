@@ -72,6 +72,12 @@
             },
             "title": "Problems",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "AIModelList",
@@ -279,6 +285,18 @@
             },
             "title": "Thread",
             "type": "array"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -851,6 +869,18 @@
             "title": "Title",
             "type": "string"
           },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
+          },
           "when": {
             "$ref": "#/components/schemas/ActionWhen",
             "default": "now",
@@ -1172,6 +1202,33 @@
         "title": "AddNoteRequest",
         "type": "object"
       },
+      "AddSignInRequest": {
+        "additionalProperties": false,
+        "description": "Make a named sign-in with its own folder under `~/.local/share/udl/sign-ins`.",
+        "properties": {
+          "host": {
+            "description": "The machine it is on.",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "What it is called (`Work`, `Personal Plan`)."
+          },
+          "runner": {
+            "description": "The harness.",
+            "title": "Runner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "runner",
+          "name"
+        ],
+        "title": "AddSignInRequest",
+        "type": "object"
+      },
       "AddToGroupRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -1337,6 +1394,14 @@
             "$ref": "#/components/schemas/JsonObject",
             "description": "What its runner is given (its own options' fields; a secret is a reference)."
           },
+          "sign_ins": {
+            "description": "The named sign-ins its sessions may use (62.12); empty: only the Default one.",
+            "items": {
+              "$ref": "#/components/schemas/SignInName"
+            },
+            "title": "Sign Ins",
+            "type": "array"
+          },
           "title": {
             "description": "How it is shown (e.g. deepseek-b).",
             "minLength": 1,
@@ -1427,6 +1492,20 @@
             ],
             "description": "Its current session, when it has one (the record: where it got to and what it cost, not\nits transcript \u2014 `orch_get_session` reads that)."
           },
+          "sign_in": {
+            "default": "Default",
+            "description": "The sign-in its current session uses (62.12).",
+            "title": "Sign In",
+            "type": "string"
+          },
+          "sign_ins": {
+            "description": "The sign-ins it may use, in order (62.12).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Sign Ins",
+            "type": "array"
+          },
           "status": {
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What it is doing now (derived: never stored)."
@@ -1495,6 +1574,12 @@
           "role": {
             "$ref": "#/components/schemas/AgentRole",
             "description": "What it does: implements, manages, or reviews."
+          },
+          "sign_in": {
+            "default": "Default",
+            "description": "The sign-in its current session uses (62.12).",
+            "title": "Sign In",
+            "type": "string"
           },
           "since": {
             "anyOf": [
@@ -1638,6 +1723,18 @@
             "minLength": 1,
             "title": "Text",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -1880,6 +1977,12 @@
           "runner": {
             "$ref": "#/components/schemas/Name",
             "description": "The runner it runs."
+          },
+          "sign_in": {
+            "default": "Default",
+            "description": "The sign-in its current session uses (62.12).",
+            "title": "Sign In",
+            "type": "string"
           },
           "source": {
             "default": "none",
@@ -4042,6 +4145,11 @@
           "runner": {
             "$ref": "#/components/schemas/Name",
             "description": "The harness it is in."
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInName",
+            "default": "Default",
+            "description": "Which of the harness's sign-ins the chat uses (62.12)."
           },
           "state": {
             "$ref": "#/components/schemas/SessionState",
@@ -6434,6 +6542,18 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -6479,6 +6599,18 @@
           "totals": {
             "$ref": "#/components/schemas/Totals",
             "description": "The feature's points: what its tasks come to (26.8)."
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -11766,6 +11898,12 @@
         "additionalProperties": false,
         "description": "Which harnesses to show.",
         "properties": {
+          "fresh": {
+            "default": false,
+            "description": "Read anew, not from memory (off by default).",
+            "title": "Fresh",
+            "type": "boolean"
+          },
           "host": {
             "anyOf": [
               {
@@ -11780,6 +11918,38 @@
           }
         },
         "title": "ListRunnersRequest",
+        "type": "object"
+      },
+      "ListSignInsRequest": {
+        "additionalProperties": false,
+        "description": "List harness sign-ins (62.12).",
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only this machine (None: every machine).",
+            "title": "Host"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only this harness (None: every harness).",
+            "title": "Runner"
+          }
+        },
+        "title": "ListSignInsRequest",
         "type": "object"
       },
       "ListTasksRequest": {
@@ -11869,6 +12039,77 @@
           }
         },
         "title": "ListTasksRequest",
+        "type": "object"
+      },
+      "LocateRequest": {
+        "additionalProperties": false,
+        "description": "Finding which project a key is in, over every project the caller may read (45.39).",
+        "properties": {
+          "key": {
+            "description": "The key to find.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What kind of key it is.",
+            "enum": [
+              "task",
+              "feature",
+              "question",
+              "action"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "LocateRequest",
+        "type": "object"
+      },
+      "Located": {
+        "additionalProperties": false,
+        "description": "One project a key was found in (45.39).",
+        "properties": {
+          "key": {
+            "description": "Its key within that project.",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it is in."
+          },
+          "title": {
+            "default": "",
+            "description": "What it is called, in a line.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "key"
+        ],
+        "title": "Located",
+        "type": "object"
+      },
+      "LocatedKeys": {
+        "additionalProperties": false,
+        "description": "Where a key was found (45.39): one, several, or none.",
+        "properties": {
+          "found": {
+            "description": "The matches, by project name; a project the caller may not read is never here.",
+            "items": {
+              "$ref": "#/components/schemas/Located"
+            },
+            "title": "Found",
+            "type": "array"
+          }
+        },
+        "title": "LocatedKeys",
         "type": "object"
       },
       "LockedAccount": {
@@ -11980,6 +12221,11 @@
             "description": "The runner's name.",
             "title": "Runner",
             "type": "string"
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInName",
+            "default": "Default",
+            "description": "Which sign-in this attempt is for."
           }
         },
         "required": [
@@ -12048,7 +12294,7 @@
         "description": "Sign a harness out.",
         "properties": {
           "confirm": {
-            "description": "`<host>/<runner>`, so a sign-out is never a typo away.",
+            "description": "`<host>/<runner>`, or `<host>/<runner>/<name>` for a named sign-in, so a sign-out is\nnever a typo away.",
             "title": "Confirm",
             "type": "string"
           },
@@ -12061,6 +12307,11 @@
             "description": "The runner's name.",
             "title": "Runner",
             "type": "string"
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInName",
+            "default": "Default",
+            "description": "Which sign-in to sign out of (`Default`: the harness's present folder)."
           }
         },
         "required": [
@@ -12726,6 +12977,11 @@
             },
             "title": "Not Offered",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "MentionableList",
@@ -16041,6 +16297,18 @@
             "description": "Who it is asked of: an agent's name (its manager), or `humans`.",
             "title": "To",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -16728,6 +16996,71 @@
           "url"
         ],
         "title": "RemoveLinkRequest",
+        "type": "object"
+      },
+      "RemoveSignInRequest": {
+        "additionalProperties": false,
+        "description": "Remove a named sign-in and its folder.",
+        "properties": {
+          "force": {
+            "default": false,
+            "description": "Remove even when agents still use it (the answer names them first).",
+            "title": "Force",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "The machine it is on.",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "Its name."
+          },
+          "runner": {
+            "description": "The harness.",
+            "title": "Runner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "runner",
+          "name"
+        ],
+        "title": "RemoveSignInRequest",
+        "type": "object"
+      },
+      "RenameSignInRequest": {
+        "additionalProperties": false,
+        "description": "Rename a named sign-in; its folder moves with it.",
+        "properties": {
+          "host": {
+            "description": "The machine it is on.",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "Its present name."
+          },
+          "new_name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "Its new name."
+          },
+          "runner": {
+            "description": "The harness.",
+            "title": "Runner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "runner",
+          "name",
+          "new_name"
+        ],
+        "title": "RenameSignInRequest",
         "type": "object"
       },
       "ReorderQueueRequest": {
@@ -18452,6 +18785,38 @@
             "description": "The account it is signed in as (shown, never logged).",
             "title": "Account"
           },
+          "api_key_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its API key comes from, when it says (empty for a sign-in without a key).",
+            "title": "Api Key Source"
+          },
+          "auth_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How it signed in, when the harness says (e.g. `console`).",
+            "title": "Auth Method"
+          },
+          "capabilities": {
+            "description": "What the harness can do beyond a turn (`several_sign_ins`, 62.12).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
           "detail": {
             "anyOf": [
               {
@@ -18729,6 +19094,11 @@
             "title": "Runner",
             "type": "string"
           },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInName",
+            "default": "Default",
+            "description": "Which sign-in was signed out."
+          },
           "signed_out": {
             "default": true,
             "description": "Whether it is signed out now.",
@@ -18768,6 +19138,14 @@
             "description": "The runner's name (`claude-code`, `opencode`, \u2026).",
             "title": "Runner",
             "type": "string"
+          },
+          "sign_ins": {
+            "description": "The harness's sign-ins on this host (62.12).",
+            "items": {
+              "$ref": "#/components/schemas/SignInInfo"
+            },
+            "title": "Sign Ins",
+            "type": "array"
           }
         },
         "required": [
@@ -18790,6 +19168,12 @@
             "title": "Items",
             "type": "array"
           },
+          "may_change": {
+            "default": true,
+            "description": "Whether the caller may change runners and sign-ins (the page hides controls when false).",
+            "title": "May Change",
+            "type": "boolean"
+          },
           "problems": {
             "description": "The (host, runner) pairs that could not be asked, and why.",
             "items": {
@@ -18797,6 +19181,12 @@
             },
             "title": "Problems",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "RunnerStatusList",
@@ -19760,6 +20150,12 @@
             "$ref": "#/components/schemas/SessionRef",
             "description": "The harness's session: the runner, its id, the folder and the host."
           },
+          "sign_in": {
+            "default": "Default",
+            "description": "The sign-in this session belongs to (62.12).",
+            "title": "Sign In",
+            "type": "string"
+          },
           "state": {
             "$ref": "#/components/schemas/SessionState",
             "description": "Where it is."
@@ -19782,6 +20178,25 @@
             "description": "The model this session took over from, when it switched (44.1).",
             "title": "Switched From",
             "type": "string"
+          },
+          "switched_from_sign_in": {
+            "default": "",
+            "description": "The sign-in this session took over from, when it switched (62.12).",
+            "title": "Switched From Sign In",
+            "type": "string"
+          },
+          "switched_sign_in_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it switched sign-in (the clock's time, 62.12).",
+            "title": "Switched Sign In At"
           },
           "task": {
             "default": "",
@@ -20534,6 +20949,21 @@
               }
             ],
             "description": "What its runner is given (its own options' fields; a secret is a reference)."
+          },
+          "sign_ins": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SignInName"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The named sign-ins its sessions may use (62.12); empty: only the Default one.",
+            "title": "Sign Ins"
           },
           "title": {
             "anyOf": [
@@ -22029,6 +22459,124 @@
         "title": "SetupRunnerRequest",
         "type": "object"
       },
+      "SignInInfo": {
+        "additionalProperties": false,
+        "description": "One harness sign-in on one machine (62.12): its folder, health, and who uses it.",
+        "properties": {
+          "account": {
+            "default": "",
+            "description": "The account the harness says it is signed in as.",
+            "title": "Account",
+            "type": "string"
+          },
+          "agents": {
+            "description": "The agents that use this sign-in.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "default": {
+            "default": false,
+            "description": "Whether this is the built-in Default sign-in.",
+            "title": "Default",
+            "type": "boolean"
+          },
+          "folder": {
+            "default": "",
+            "description": "Its own folder (empty for Default).",
+            "title": "Folder",
+            "type": "string"
+          },
+          "health": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunnerHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The full health of this sign-in's folder, when it could be asked."
+          },
+          "host": {
+            "description": "The machine it is on.",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "Its name; `Default` is the harness's present folder."
+          },
+          "notice": {
+            "default": "",
+            "description": "A plain-words note from the last sign-in check (empty when all was well).",
+            "title": "Notice",
+            "type": "string"
+          },
+          "offer_sign_out": {
+            "default": false,
+            "description": "Whether signing this sign-in out is offered (when it took another's answer).",
+            "title": "Offer Sign Out",
+            "type": "boolean"
+          },
+          "plan": {
+            "default": "",
+            "description": "The plan the harness says it is on.",
+            "title": "Plan",
+            "type": "string"
+          },
+          "problems": {
+            "description": "What the harness's own doctor says is wrong.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "runner": {
+            "description": "The harness (`claude-code`, `codex`, `opencode`).",
+            "title": "Runner",
+            "type": "string"
+          },
+          "signed_in": {
+            "default": false,
+            "description": "Whether the harness says it is signed in.",
+            "title": "Signed In",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "runner",
+          "name"
+        ],
+        "title": "SignInInfo",
+        "type": "object"
+      },
+      "SignInList": {
+        "additionalProperties": false,
+        "description": "Every sign-in of the requested machines and harnesses.",
+        "properties": {
+          "items": {
+            "description": "The sign-ins, by machine, harness, then name (Default first).",
+            "items": {
+              "$ref": "#/components/schemas/SignInInfo"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
+          }
+        },
+        "title": "SignInList",
+        "type": "object"
+      },
       "SignInLockCleared": {
         "additionalProperties": false,
         "description": "Which account or address was cleared.",
@@ -22086,6 +22634,44 @@
           "addresses"
         ],
         "title": "SignInLocks",
+        "type": "object"
+      },
+      "SignInName": {
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$",
+        "type": "string"
+      },
+      "SignInRemoved": {
+        "additionalProperties": false,
+        "description": "What removing a sign-in did.",
+        "properties": {
+          "host": {
+            "description": "The machine it was on.",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/SignInName",
+            "description": "Its name."
+          },
+          "removed": {
+            "default": true,
+            "description": "Whether it is removed.",
+            "title": "Removed",
+            "type": "boolean"
+          },
+          "runner": {
+            "description": "The harness.",
+            "title": "Runner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "runner",
+          "name"
+        ],
+        "title": "SignInRemoved",
         "type": "object"
       },
       "SignInResetLink": {
@@ -22557,6 +23143,17 @@
             ],
             "description": "The harness (`claude-code`); none when a provider is named."
           },
+          "sign_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignInName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which sign-in to use (None: the last one the person used with this harness, else\nDefault)."
+          },
           "text": {
             "default": "",
             "description": "What to say first (empty: the chat waits for its first message).",
@@ -22601,6 +23198,11 @@
             "description": "The runner's name.",
             "title": "Runner",
             "type": "string"
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInName",
+            "default": "Default",
+            "description": "Which sign-in to sign in to (`Default`: the harness's present folder)."
           }
         },
         "required": [
@@ -23794,6 +24396,18 @@
             "title": "Updated By",
             "type": "string"
           },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task's page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
+          },
           "worktree": {
             "anyOf": [
               {
@@ -23897,6 +24511,18 @@
           "task": {
             "$ref": "#/components/schemas/Task",
             "description": "The task itself."
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -26585,6 +27211,22 @@
               "x-udl-ui": {
                 "help": "The provider to ask (none: every one udl is set up with).",
                 "label": "Provider"
+              }
+            }
+          },
+          {
+            "description": "Read anew, not from memory (off by default).",
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Read anew, not from memory (off by default).",
+              "title": "Fresh",
+              "type": "boolean",
+              "x-udl-ui": {
+                "help": "Ask the providers again instead of answering from what udl remembers.",
+                "label": "Read anew"
               }
             }
           }
@@ -36425,6 +37067,103 @@
         ]
       }
     },
+    "/plugins/orch/add_sign_in": {
+      "post": {
+        "description": "Make a named harness sign-in with its own folder under\n`~/.local/share/udl/sign-ins/<harness>/<name>`, mode 0700 (62.12).",
+        "operationId": "orch_add_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Make a named harness sign-in with its own folder under",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/answer": {
       "post": {
         "description": "Answer a question: the answer is written as a `decision` note on every task and\nfeature it names, and a task it blocked is queued again at the front.\n\nAn agent answers only what was asked of it (a manager its reports' questions); a person\nanswers any.",
@@ -40867,6 +41606,103 @@
         ]
       }
     },
+    "/plugins/orch/list_sign_ins": {
+      "post": {
+        "description": "Every harness sign-in on the requested machines and harnesses, with its folder,\nhealth and the agents that use it (62.12), only those the caller may use.",
+        "operationId": "orch_list_sign_ins",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListSignInsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Every harness sign-in on the requested machines and harnesses, with its folder,",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/list_tasks": {
       "post": {
         "description": "A project's tasks, by key, narrowed by feature, state, assignee and text.",
@@ -41056,6 +41892,103 @@
           }
         ],
         "summary": "Tests an agent of udl started in its own terminal that udl found (63.8).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/locate": {
+      "post": {
+        "description": "Where a bare link's key is, over the projects the caller may read (45.39): one read,\nand a project the caller may not see is never mentioned.",
+        "operationId": "orch_locate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocatedKeys"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Where a bare link's key is, over the projects the caller may read (45.39): one read,",
         "tags": [
           "orch"
         ]
@@ -42879,6 +43812,200 @@
           }
         ],
         "summary": "Unlink something from what it hangs on (canonicalised again, so any form of the URL",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/remove_sign_in": {
+      "post": {
+        "description": "Remove a named harness sign-in and its folder; refuses while agents use it unless\n`force` (62.12).",
+        "operationId": "orch_remove_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveSignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove a named harness sign-in and its folder; refuses while agents use it unless",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/rename_sign_in": {
+      "post": {
+        "description": "Rename a named harness sign-in: its folder moves with it, and the agents that use\nit follow (62.12).",
+        "operationId": "orch_rename_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameSignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Rename a named harness sign-in: its folder moves with it, and the agents that use",
         "tags": [
           "orch"
         ]

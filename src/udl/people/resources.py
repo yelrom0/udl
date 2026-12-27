@@ -39,8 +39,9 @@ _KIND_RE: Final = re.compile(r"^[a-z][a-z0-9_-]*$")
 _SEGMENT_RE: Final = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.:@-]*\*?|\*)$")
 _FORMS: Final = (
     "A resource pattern is *, workspace, hub or <kind>:<segments>: project:P, "
-    "feature:P/F, feature:P/F/T, or another kind with one segment; a segment is a name or a "
-    "name's beginning with one * at its end (no ?, no [...], no * in front, and * never crosses /)"
+    "feature:P/F, feature:P/F/T, sign_in:H/R/N, or another kind with one segment; a segment is a "
+    "name or a name's beginning with one * at its end (no ?, no [...], no * in front, and * never "
+    "crosses /)"
 )
 
 
@@ -56,6 +57,8 @@ def validate_resource_pattern(value: str) -> str:
         counts = (1,)
     elif kind == "feature":
         counts = (2, 3)
+    elif kind == "sign_in":
+        counts = (3,)
     else:
         counts = (1,)
     if len(segments) not in counts:

@@ -432,6 +432,7 @@ describe("an agent's page (29.6)", () => {
 		expect(info.session).toEqual({
 			id: "0b9a1f8e-0000-4000-8000-000000000001",
 			task: "29.6",
+			sign_in: "Default",
 			state: "running",
 			turns: 3,
 			tokens_in: 1200,
@@ -602,6 +603,47 @@ describe("an agent's page (29.6)", () => {
 		expect(runnersOf(undefined)).toEqual([]);
 	});
 
+	it("counts a harness as signed in when any of its sign-ins there is (62.12, 62.19)", () => {
+		const runners = runnersOf({
+			items: [
+				{
+					host: "jeff-wiggle",
+					runner: "claude-code",
+					health: { installed: true, signed_in: false, version: "2.0.0" },
+					models: [],
+					sign_ins: [
+						{ name: "Default", default: true, signed_in: false },
+						{ name: "", default: false, signed_in: false },
+						{ name: "Work", default: false, signed_in: true },
+					],
+				},
+				{
+					host: "jeff-wiggle",
+					runner: "codex",
+					health: { installed: true, signed_in: false, version: "1.0.0" },
+					models: [],
+					sign_ins: [{ name: "Default", default: true, signed_in: false }],
+				},
+				{
+					host: "jeff-wiggle",
+					runner: "opencode",
+					health: { installed: true, signed_in: true, version: "1.0.0" },
+					models: [],
+					sign_ins: [{ name: "Default", default: true, signed_in: false }],
+				},
+			],
+		});
+
+		expect(runners[0]?.signed_in).toBe(true);
+		expect(runners[0]?.sign_ins).toEqual([
+			{ name: "Default", signed_in: false },
+			{ name: "Work", signed_in: true },
+		]);
+		expect(runners[1]?.signed_in).toBe(false);
+		expect(runners[1]?.sign_ins).toEqual([{ name: "Default", signed_in: false }]);
+		expect(runners[2]?.signed_in).toBe(false);
+	});
+
 	it("walks up the tree from an agent to the humans", () => {
 		const tree = agentsOf({
 			items: [
@@ -748,6 +790,34 @@ describe("the machines (29.9)", () => {
 
 		expect(one?.harnesses[0]?.version).toBeNull();
 		expect(one?.harnesses[0]?.update).toBeNull();
+	});
+
+	it("reads each sign-in's account and plan, and none when empty (62.12)", () => {
+		const [one] = machinesOf({
+			items: [
+				{
+					host: "jeff-wiggle",
+					runner: "claude-code",
+					health: { installed: true },
+					sign_ins: [
+						{
+							name: "Default",
+							default: true,
+							signed_in: true,
+							account: "me@example.com",
+							plan: "Pro",
+						},
+						{ name: "Work", default: false, signed_in: false },
+					],
+				},
+			],
+		});
+
+		expect(one?.harnesses[0]?.sign_ins[0]).toMatchObject({
+			account: "me@example.com",
+			plan: "Pro",
+		});
+		expect(one?.harnesses[0]?.sign_ins[1]).toMatchObject({ account: null, plan: null });
 	});
 
 	it("says when a harness is a version behind", () => {

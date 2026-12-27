@@ -489,6 +489,8 @@ export interface SessionSummary {
 	readonly tokens_out: number;
 	readonly cost: number | null;
 	readonly last_text: string;
+	/** The sign-in this session belongs to (62.12). */
+	readonly sign_in: string;
 }
 
 /** One thing a session's runner said, as its transcript holds it (27.9's `AnAgentEvent`). */
@@ -577,6 +579,8 @@ export interface Chat {
 	readonly model: string;
 	readonly permission_mode: string;
 	readonly host: string;
+	/** Which sign-in of its harness it uses (62.12). */
+	readonly sign_in: string;
 	readonly directory: string;
 	/** `starting`, `running`, `idle`, `limited`, `failed` or `ended`. */
 	readonly state: string;
@@ -614,6 +618,7 @@ export interface AgentDetail {
 	readonly runner: string;
 	readonly model: string;
 	readonly fallbacks: readonly string[];
+	readonly sign_ins: readonly string[];
 	readonly host: string;
 	readonly role: string;
 	/** The agent it reports to (null: the humans). */
@@ -690,6 +695,10 @@ export interface AgentInfo {
 	readonly switched_from: string;
 	/** The models that are out for it now, earliest back first (44.2). */
 	readonly outages: readonly ModelOutage[];
+	/** The sign-in its current session uses (62.12). */
+	readonly sign_in: string;
+	/** The sign-ins it may use, in order (62.12). */
+	readonly sign_ins: readonly string[];
 	/** Whether the caller may use this agent as `like` (62.14). */
 	readonly can_like: boolean;
 	/** Whether the caller may pause, edit, delete or issue a token for it. */
@@ -717,6 +726,8 @@ export interface FreeUsage {
 export interface AgentUsage {
 	readonly agent: string;
 	readonly runner: string;
+	/** The sign-in its current session uses (62.12). */
+	readonly sign_in?: string;
 	readonly model: string;
 	readonly paid: KeyUsage | null;
 	readonly free: FreeUsage | null;
@@ -737,14 +748,37 @@ export interface RunnerModel {
 	readonly name: string;
 }
 
+/** One sign-in of a harness on a host (62.12): its name, account, plan and state. */
+export interface SignInState {
+	readonly name: string;
+	readonly folder: string;
+	readonly default: boolean;
+	readonly signed_in: boolean;
+	readonly account: string | null;
+	readonly plan: string | null;
+	readonly problems: readonly string[];
+	readonly agents: readonly string[];
+}
+
+/** One sign-in of a harness, as a chat offers it (62.12, 62.19). */
+export interface RunnerSignIn {
+	readonly name: string;
+	readonly signed_in: boolean;
+}
+
 /** A harness on a host: whether it is there, signed in, and what it can run. */
 export interface Runner {
 	readonly host: string;
 	readonly runner: string;
 	readonly installed: boolean;
+	/** Whether any of its sign-ins on this host is signed in (62.12, 62.19). */
 	readonly signed_in: boolean;
 	readonly version: string;
 	readonly models: readonly RunnerModel[];
+	/** The sign-ins this harness has on this host that the person may use (62.12, 62.19). */
+	readonly sign_ins: readonly RunnerSignIn[];
+	/** What the harness's own doctor says is wrong, or why it could not be asked. */
+	readonly problems: readonly string[];
 }
 
 /** One row of a merge list, as the operation sends it. */
@@ -1311,6 +1345,7 @@ function sessionSummaryOf(value: JsonValue | undefined): SessionSummary | null {
 		tokens_out: asNumber(one.tokens_out),
 		cost: asDecimal(one.cost),
 		last_text: asText(one.last_text),
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 	};
 }
 
@@ -1335,6 +1370,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		runner: asText(one.runner),
 		model: asText(one.model),
 		fallbacks: asArray(one.fallbacks).map((fallback) => asText(fallback)),
+		sign_ins: asArray(one.sign_ins).map((signIn) => asText(signIn)),
 		host: asText(one.host),
 		role: asText(one.role),
 		manager: typeof one.manager === "string" && one.manager !== "" ? one.manager : null,
@@ -1390,6 +1426,8 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		current_model: asText(info.current_model),
 		switched_from: asText(info.switched_from),
 		outages: asArray(info.outages).map(modelOutageOf),
+		sign_in: asText(info.sign_in) === "" ? "Default" : asText(info.sign_in),
+		sign_ins: asArray(info.sign_ins).map((name) => asText(name)),
 		can_like: info.can_like === true,
 		can_control: info.can_control === true,
 	};
@@ -1486,16 +1524,27 @@ export function runnersOf(value: JsonValue | undefined): Runner[] {
 	return asArray(asObject(value).items).map((item) => {
 		const one = asObject(item);
 		const health = asObject(one.health);
+		const signIns = asArray(one.sign_ins).map((signIn) => asObject(signIn));
 		return {
 			host: asText(one.host),
 			runner: asText(one.runner),
 			installed: asFlag(health.installed),
-			signed_in: asFlag(health.signed_in),
+			signed_in:
+				signIns.length === 0
+					? asFlag(health.signed_in)
+					: signIns.some((signIn) => asFlag(signIn.signed_in)),
 			version: asText(health.version),
 			models: asArray(one.models).map((model) => {
 				const each = asObject(model);
 				return { id: asText(each.id), name: asText(each.name) };
 			}),
+			sign_ins: signIns
+				.map((signIn) => ({
+					name: asText(signIn.name),
+					signed_in: asFlag(signIn.signed_in),
+				}))
+				.filter((one) => one.name !== ""),
+			problems: asArray(health.problems).map((problem) => asText(problem)),
 		};
 	});
 }
@@ -1518,6 +1567,8 @@ export interface HarnessState {
 	readonly problems: readonly string[];
 	/** Anything else worth showing (a missing sign-in's hint). */
 	readonly detail: string | null;
+	/** The harness's sign-ins on this host (62.12). */
+	readonly sign_ins: readonly SignInState[];
 }
 
 /** A host and the harnesses it runs: the Machines view's card (29.9). */
@@ -1548,6 +1599,19 @@ export function machinesOf(value: JsonValue | undefined): Machine[] {
 			limited_until: asText(health.limited_until) === "" ? null : asText(health.limited_until),
 			problems: asArray(health.problems).map((problem) => asText(problem)),
 			detail: asText(health.detail) === "" ? null : asText(health.detail),
+			sign_ins: asArray(one.sign_ins).map((raw) => {
+				const each = asObject(raw);
+				return {
+					name: asText(each.name),
+					folder: asText(each.folder),
+					default: asFlag(each.default),
+					signed_in: asFlag(each.signed_in),
+					account: asText(each.account) === "" ? null : asText(each.account),
+					plan: asText(each.plan) === "" ? null : asText(each.plan),
+					problems: asArray(each.problems).map((problem) => asText(problem)),
+					agents: asArray(each.agents).map((agent) => asText(agent)),
+				};
+			}),
 		};
 		const found = machines.find((machine) => machine.host === host);
 		if (found === undefined) {
@@ -1678,6 +1742,7 @@ export function sessionOf(value: JsonValue | undefined): Session {
 		last_text: asText(one.last_text),
 		created_at: asText(one.created_at),
 		limited_until: typeof one.limited_until === "string" ? one.limited_until : null,
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 		ref: {
 			runner: asText(ref.runner),
 			id: asText(ref.id),
@@ -1950,6 +2015,7 @@ export function chatOf(value: JsonValue | undefined): Chat {
 		model: asText(one.model),
 		permission_mode: asText(one.permission_mode, "manual"),
 		host: asText(one.host, "local"),
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 		directory: asText(one.directory),
 		state: asText(one.state),
 		title: asText(one.title),

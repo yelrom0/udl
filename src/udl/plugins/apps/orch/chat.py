@@ -44,7 +44,7 @@ from pydantic import (
 # Local Imports
 from udl.clock import Clock
 from udl.db.models import JsonObject
-from udl.db.records import Name
+from udl.db.records import Name, RecordQuery, SignInName
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
 from udl.interfaces.security import CHAT_PREFIX
 from udl.people.principals import Principal as PeoplePrincipal
@@ -175,6 +175,8 @@ class ChatInfo(_Model):
     """The harness's permission mode."""
     host: HostName = "local"
     """The host its harness runs on."""
+    sign_in: SignInName = "Default"
+    """Which of the harness's sign-ins the chat uses (62.12)."""
     directory: str = ""
     """The folder it works in."""
     state: SessionState
@@ -228,6 +230,9 @@ class StartChatRequest(_Model):
     """The model (empty: the harness's own default)."""
     host: HostName = "local"
     """The host it runs on."""
+    sign_in: SignInName | None = None
+    """Which sign-in to use (None: the last one the person used with this harness, else
+    Default)."""
     text: MarkdownText = ""
     """What to say first (empty: the chat waits for its first message)."""
     draft: MarkdownText = ""
@@ -493,7 +498,15 @@ class Chats:
             return await self.info(chat)
         if request.runner is None:  # (validated by StartChatRequest)
             raise NotAllowed("Name a harness runner or an AI provider")
-        runner = await self._harnesses.runner(request.host, request.runner)
+        sign_in = request.sign_in or await self._last_sign_in(owner, request.host, request.runner)
+        if not await reading.sign_in_allowed(
+            self._service, self._records, owner, request.host, request.runner, sign_in
+        ):
+            raise NotAllowed(
+                f"You may not use the sign-in {sign_in!r} for {request.runner} on {request.host}",
+                hint="Ask a workspace admin for access to it, or choose another sign-in.",
+            )
+        runner = await self._harnesses.runner(request.host, request.runner, sign_in)
         directory = request.directory
         temporary = False
         if not directory:
@@ -524,6 +537,7 @@ class Chats:
                 model=request.model,
                 permission_mode="manual",  # (a label: udl passes no mode to the harness)
                 host=request.host,
+                sign_in=sign_in,
                 directory=directory,
                 temporary=temporary,
                 state=SessionState.STARTING,
@@ -574,17 +588,37 @@ class Chats:
         )
         # (The harnesses know the chat's session, on the object that started it, so its turn and
         # its stop go to that one even if the settings change next (27.7).)
-        self._harnesses.started(chat.host, chat.runner, ref.id, on=runner)
+        self._harnesses.started(chat.host, chat.runner, ref.id, on=runner, sign_in=chat.sign_in)
         await self._live(chat, "orch.chat.started", {"chat": str(chat.id), "runner": chat.runner})
         if request.text.strip():
             return await self.send(chat, request.text, draft=request.draft)
         return await self.info(chat)
 
+    async def _last_sign_in(self, owner: str, host: str, runner: str) -> str:
+        """The sign-in this person last used with this harness on this host, else Default."""
+        chats = await self._records.list(stored.Chat, RecordQuery(where={"owner": owner}))
+        matching = [
+            chat
+            for chat in chats
+            if chat.host == host and chat.runner == runner and not chat.provider
+        ]
+        if not matching:
+            return "Default"
+        matching.sort(key=lambda chat: (chat.updated_at, chat.created_at), reverse=True)
+        name = matching[0].sign_in
+        if name == "Default":
+            return name
+        try:
+            await self._harnesses.sign_in_record(host, runner, name)
+        except DoesNotExist:
+            return "Default"
+        return name
+
     async def _codex_driver(self, chat: stored.Chat) -> CodexChat:
         """The `app-server` driver of `chat`: `codex app-server`, which relays its approvals
         (27.11). A Codex that cannot is refused rather than run without approvals — a chat that
         cannot ask is a chat that acts on the person's machine unwatched (O-C15)."""
-        runner = await self._harnesses.runner(chat.host, "codex")
+        runner = await self._harnesses.runner(chat.host, "codex", chat.sign_in)
         driver = CodexChat(
             cli=runner.options.cli,  # (a Codex's own options: its `cli` is the program)
             shell=runner.shell,
@@ -733,7 +767,7 @@ class Chats:
             return
         if chat.ref is None:  # (a chat with a turn is a chat whose harness started)
             return
-        runner = await self._harnesses.runner_for(chat.host, chat.runner, chat.ref.id)
+        runner = await self._harnesses.runner_for(chat.host, chat.runner, chat.ref.id, chat.sign_in)
         driver = self._codex.get(chat.id)
         if chat.runner == "codex" and driver is None:
             # (A Codex chat whose server is gone is not handed to the `codex exec` runner: that
@@ -951,7 +985,7 @@ class Chats:
                     await driver.stop(current.ref)
             else:
                 runner = await self._harnesses.runner_for(
-                    current.host, current.runner, current.ref.id
+                    current.host, current.runner, current.ref.id, current.sign_in
                 )
                 with contextlib.suppress(PluginError, UDLError):
                     await runner.stop(current.ref)
@@ -1307,6 +1341,7 @@ def _info(
         model=chat.model,
         permission_mode=chat.permission_mode,
         host=chat.host,
+        sign_in=chat.sign_in,
         directory=chat.directory,
         state=chat.state,
         title=chat.title,

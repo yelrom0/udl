@@ -1,6 +1,6 @@
 import { useNow } from "../inbox/now";
 import type { OpenTask } from "../model";
-import { workspaceHref } from "../workspace";
+import { projectHref } from "../stores/project";
 
 /** How long something has been so, in words: `4 min`, `2 h`, `1 d`. */
 export function elapsedWords(since: string | null, now: number): string {
@@ -54,8 +54,8 @@ export function waitWords(task: OpenTask, now: number): string {
 }
 
 /** Where a gate job's output is read: its task's Tests section (63.5). */
-export function gateHref(taskKey: string): string {
-	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`);
+export function gateHref(taskKey: string, project = ""): string {
+	return projectHref(`/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`, project);
 }
 
 /** One open task's line: its key, what it waits for in words, and its job and pull (63.5). */
@@ -64,7 +64,7 @@ export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly 
 		<li className="flex flex-wrap items-center gap-2 text-xs">
 			<a
 				className="link link-hover font-mono"
-				href={workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(task.key)}`)}
+				href={projectHref(`/ui/p/orch/tasks/${encodeURIComponent(task.key)}`, task.project)}
 			>
 				{task.key}
 			</a>
@@ -74,7 +74,7 @@ export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly 
 				<span className="opacity-60">{`stacked on ${task.stacked_on}`}</span>
 			)}
 			{task.job !== null && (
-				<a className="link link-hover" href={gateHref(task.key)}>
+				<a className="link link-hover" href={gateHref(task.key, task.project)}>
 					job output
 				</a>
 			)}
