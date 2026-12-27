@@ -104,6 +104,10 @@ export function AgentEditor({
 	const save = async (): Promise<void> => {
 		setSaving(true);
 		try {
+			const originalSignIns = agent?.sign_ins ?? NEW.sign_ins;
+			const signInsChanged =
+				signIns.length !== originalSignIns.length ||
+				signIns.some((one, at) => one !== originalSignIns[at]);
 			await ctx.call("orch_set_agent", {
 				name,
 				...(like === "" ? {} : { like }),
@@ -112,7 +116,7 @@ export function AgentEditor({
 				host,
 				model,
 				fallbacks: fallbacks.filter((one) => one !== model),
-				sign_ins: [...signIns],
+				...(signInsChanged ? { sign_ins: [...signIns] } : {}),
 				role,
 				brief,
 				max_open_tasks: maxOpen,
@@ -339,7 +343,7 @@ export function AgentEditor({
 								<button
 									type="button"
 									className="btn btn-ghost btn-xs"
-									disabled={at === 0}
+									disabled={!canAdmin || at === 0}
 									onClick={() => {
 										const next = [...signIns];
 										const before = next[at - 1];
@@ -356,6 +360,7 @@ export function AgentEditor({
 								<button
 									type="button"
 									className="btn btn-ghost btn-xs"
+									disabled={!canAdmin}
 									onClick={() => setSignIns(signIns.filter((one) => one !== name))}
 								>
 									Remove {name}
