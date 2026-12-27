@@ -213,10 +213,24 @@ async def _may_hear(
     cache: dict[tuple[str, str], tuple[float, ResourceFilter]] | None = None,
 ) -> bool:
     """Whether the stream's caller may read the resource a change notice names."""
+    who = current_principal.get()
+    if notice.kind == "*" and notice.resource == "*":
+        current = service.workspace or "default"
+        if notice.workspace in (current, "*"):
+            return True
+        if who is None or who.is_owner or who.is_hub_admin:
+            return True
+        workspaces = getattr(request.app.state, "workspace_services", None)
+        if workspaces is None:
+            return False
+        cached = workspaces.cached(notice.workspace)
+        if cached is None:
+            return False
+        found = await readable(who, "events.read", service=cached)
+        return found.allows("workspace")
     kind = drawn_kinds(service.registry).get(notice.kind) or ANNOUNCED.get(notice.kind)
     if kind is None:
         return False
-    who = current_principal.get()
     if kind.own:
         if who is None or who.is_hub_admin:
             return True

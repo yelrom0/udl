@@ -76,3 +76,17 @@ describe("the page's change source", () => {
 		stop();
 	});
 });
+
+
+describe("a workspace reload hint", () => {
+	it("reaches listeners of every kind", () => {
+		const changes = changesOf();
+		const tasks: ChangeNotice[] = [];
+		const stop = changes(["orch_task"], (change) => tasks.push(change));
+
+		publishChange({ workspace: "alpha", kind: "*", resource: "*" });
+
+		expect(tasks).toEqual([{ workspace: "alpha", kind: "*", resource: "*" }]);
+		stop();
+	});
+});

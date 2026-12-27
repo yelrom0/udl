@@ -43,6 +43,7 @@ from udl.automations.runs import ActionRun, RunStatus
 from udl.automations.subscriptions import Subscription, matches
 from udl.clock import Clock
 from udl.config import AutomationsSettings
+from udl.db.changes import ChangeNotice
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
@@ -293,6 +294,10 @@ class EventBus:
                 EventRecord, RecordQuery(where={"status": EventStatus.PENDING})
             )
             batch = list(reversed(pending))[:BATCH]
+            if any(event.id not in self._told for event in batch):
+                self.db.changes.publish(
+                    ChangeNotice(workspace=self.db.workspace, kind="*", resource="*")
+                )
             for event in batch:
                 await self.dispatch(event)
             dispatched += len(batch)

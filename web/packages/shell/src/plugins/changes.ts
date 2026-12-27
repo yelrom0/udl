@@ -30,7 +30,7 @@ export function publishChange(change: unknown): void {
 	}
 	const notice: ChangeNotice = { workspace, kind, resource };
 	for (const listener of [...listeners]) {
-		if (!listener.kinds.has(kind) && !listener.kinds.has("*")) {
+		if (kind !== "*" && !listener.kinds.has(kind) && !listener.kinds.has("*")) {
 			continue;
 		}
 		try {

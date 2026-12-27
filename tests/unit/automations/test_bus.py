@@ -728,3 +728,28 @@ async def test_a_source_filter_for_an_integration_without_one_is_refused(tmp_pat
                     name="x", events=["plain.*"], source_filter={"contains": "x"}, actions=["hello"]
                 )
             )
+
+
+async def test_an_event_another_udl_published_sends_one_workspace_reload_hint(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(tmp_path)
+    async with harness.service() as cli, harness.service() as server:
+        await action(server.db)
+        await subscribe(server.db)
+        for n in range(2):
+            await cli.bus.publish(hello(dedupe_key=f"k{n}"))
+        heard: list[Any] = []
+        stream = server.db.changes.notices()
+
+        async def listen() -> None:
+            async for notice in stream:
+                heard.append(notice)
+
+        task = asyncio.create_task(listen())
+        assert await server.bus.dispatch_pending() == 2
+        await asyncio.sleep(0.25)
+        server.db.changes.close()
+        await asyncio.wait_for(task, 1)
+
+    assert [(n.workspace, n.kind, n.resource) for n in heard] == [("default", "*", "*")]
