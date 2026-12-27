@@ -1150,7 +1150,7 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
             password = secrets.token_urlsafe(24)
             interaction = await self.shell.interact(
                 [*self.options.cli, "serve", "--hostname", "127.0.0.1"],
-                env={"OPENCODE_PASSWORD": password, "OPENCODE_SERVER_PASSWORD": password},
+                secret_env={"OPENCODE_PASSWORD": password, "OPENCODE_SERVER_PASSWORD": password},
                 within=timedelta(days=1),
             )
             url: str | None = None
@@ -1162,7 +1162,7 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
                     break
                 if not interaction.running:
                     break
-                await asyncio.sleep(0.1)
+                await self.clock.sleep(timedelta(milliseconds=100))
             if url is None:
                 await interaction.close()
                 raise ToolUnavailable("opencode's private server did not say its URL")

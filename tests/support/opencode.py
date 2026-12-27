@@ -145,6 +145,10 @@ class FakeShell(HostShell):
         """Passwords given to private `opencode serve` processes it started."""
         self.started_envs: list[dict[str, str]] = []
         """Every environment it was given when starting a program."""
+        self.started_secret_envs: list[dict[str, str]] = []
+        """Every secret environment it was given when starting a program."""
+        self.serve_says_url: bool = True
+        """Whether a private `opencode serve` prints its URL (False: it never does)."""
         self.interactions: list[FakeInteraction] = []
         """Every sign-in it started, in order."""
         self._serve_ports = iter(range(49375, 49500))
@@ -276,12 +280,17 @@ class FakeShell(HostShell):
     ) -> Interaction:
         self.started.append(list(argv))
         self.started_envs.append(dict(env or {}))
+        self.started_secret_envs.append(dict(secret_env or {}))
         if "serve" in argv:
             port = next(self._serve_ports)
-            if env and env.get("OPENCODE_PASSWORD"):
-                self.private_passwords.add(env["OPENCODE_PASSWORD"])
-                _PRIVATE_PASSWORDS.add(env["OPENCODE_PASSWORD"])
-            started = FakeInteraction([f"server listening on http://127.0.0.1:{port}\n"])
+            password = (env or {}).get("OPENCODE_PASSWORD") or (secret_env or {}).get(
+                "OPENCODE_PASSWORD"
+            )
+            if password:
+                self.private_passwords.add(password)
+                _PRIVATE_PASSWORDS.add(password)
+            said = f"server listening on http://127.0.0.1:{port}\n" if self.serve_says_url else ""
+            started = FakeInteraction([said] if said else [])
         else:
             started = FakeInteraction()
         self.interactions.append(started)
