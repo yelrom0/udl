@@ -658,9 +658,12 @@ async def test_forty_slow_lookups_at_once_start_sixteen_requests(
     fake.delay = 3.0
     fake.calls.clear()
 
-    answers = await asyncio.gather(
-        *(service.call("orch_references", {"project": "udl", "refs": [url]}) for url in urls)
-    )
+    answers = [
+        References.model_validate(one)
+        for one in await asyncio.gather(
+            *(service.call("orch_references", {"project": "udl", "refs": [url]}) for url in urls)
+        )
+    ]
 
     assert all(answer.later == [url] for answer, url in zip(answers, urls, strict=True))
     await asyncio.sleep(2.0)

@@ -278,8 +278,8 @@ async def test_keep_bounds_a_family_to_the_newest_entries_and_drops_their_genera
         await memory.read(("github-reference", str(index)), load, ttl=TTL, keep=256)
     entries = [
         key
-        for key in memory._entries
-        if key[0] == "github-reference"  # pyright: ignore[reportPrivateUsage]
+        for key in memory._entries  # pyright: ignore[reportPrivateUsage]
+        if key[0] == "github-reference"
     ]
     assert len(entries) == 256
     assert ("github-reference", "0") not in memory._entries  # pyright: ignore[reportPrivateUsage]
