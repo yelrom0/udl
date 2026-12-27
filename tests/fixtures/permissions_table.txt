@@ -185,6 +185,7 @@ owner	orch_list_tasks	orch.read	project:demo	True
 owner	orch_list_tasks	orch.read	project:other	True
 owner	orch_list_tests	orch.read	project:demo	True
 owner	orch_list_tests	orch.read	project:other	True
+owner	orch_locate	orch.read	workspace	True
 owner	orch_mark_answers_seen	orch.read	project:demo	True
 owner	orch_mark_answers_seen	orch.read	project:other	True
 owner	orch_merge	decide.merge	project:demo	True
@@ -509,6 +510,7 @@ admin	orch_list_tasks	orch.read	project:demo	True
 admin	orch_list_tasks	orch.read	project:other	True
 admin	orch_list_tests	orch.read	project:demo	True
 admin	orch_list_tests	orch.read	project:other	True
+admin	orch_locate	orch.read	workspace	True
 admin	orch_mark_answers_seen	orch.read	project:demo	True
 admin	orch_mark_answers_seen	orch.read	project:other	True
 admin	orch_merge	decide.merge	project:demo	True
@@ -833,6 +835,7 @@ member	orch_list_tasks	orch.read	project:demo	True
 member	orch_list_tasks	orch.read	project:other	True
 member	orch_list_tests	orch.read	project:demo	True
 member	orch_list_tests	orch.read	project:other	True
+member	orch_locate	orch.read	workspace	True
 member	orch_mark_answers_seen	orch.read	project:demo	True
 member	orch_mark_answers_seen	orch.read	project:other	True
 member	orch_merge	decide.merge	project:demo	False
@@ -1157,6 +1160,7 @@ guest	orch_list_tasks	orch.read	project:demo	False
 guest	orch_list_tasks	orch.read	project:other	False
 guest	orch_list_tests	orch.read	project:demo	False
 guest	orch_list_tests	orch.read	project:other	False
+guest	orch_locate	orch.read	workspace	False
 guest	orch_mark_answers_seen	orch.read	project:demo	False
 guest	orch_mark_answers_seen	orch.read	project:other	False
 guest	orch_merge	decide.merge	project:demo	False
@@ -1481,6 +1485,7 @@ guest (project demo)	orch_list_tasks	orch.read	project:demo	True
 guest (project demo)	orch_list_tasks	orch.read	project:other	False
 guest (project demo)	orch_list_tests	orch.read	project:demo	True
 guest (project demo)	orch_list_tests	orch.read	project:other	False
+guest (project demo)	orch_locate	orch.read	workspace	False
 guest (project demo)	orch_mark_answers_seen	orch.read	project:demo	True
 guest (project demo)	orch_mark_answers_seen	orch.read	project:other	False
 guest (project demo)	orch_merge	decide.merge	project:demo	False
@@ -1805,6 +1810,7 @@ maintainer (project demo)	orch_list_tasks	orch.read	project:demo	True
 maintainer (project demo)	orch_list_tasks	orch.read	project:other	False
 maintainer (project demo)	orch_list_tests	orch.read	project:demo	True
 maintainer (project demo)	orch_list_tests	orch.read	project:other	False
+maintainer (project demo)	orch_locate	orch.read	workspace	False
 maintainer (project demo)	orch_mark_answers_seen	orch.read	project:demo	True
 maintainer (project demo)	orch_mark_answers_seen	orch.read	project:other	False
 maintainer (project demo)	orch_merge	decide.merge	project:demo	True
@@ -2129,6 +2135,7 @@ contributor (project demo)	orch_list_tasks	orch.read	project:demo	True
 contributor (project demo)	orch_list_tasks	orch.read	project:other	False
 contributor (project demo)	orch_list_tests	orch.read	project:demo	True
 contributor (project demo)	orch_list_tests	orch.read	project:other	False
+contributor (project demo)	orch_locate	orch.read	workspace	False
 contributor (project demo)	orch_mark_answers_seen	orch.read	project:demo	True
 contributor (project demo)	orch_mark_answers_seen	orch.read	project:other	False
 contributor (project demo)	orch_merge	decide.merge	project:demo	False
@@ -2453,6 +2460,7 @@ viewer (project demo)	orch_list_tasks	orch.read	project:demo	True
 viewer (project demo)	orch_list_tasks	orch.read	project:other	False
 viewer (project demo)	orch_list_tests	orch.read	project:demo	True
 viewer (project demo)	orch_list_tests	orch.read	project:other	False
+viewer (project demo)	orch_locate	orch.read	workspace	False
 viewer (project demo)	orch_mark_answers_seen	orch.read	project:demo	True
 viewer (project demo)	orch_mark_answers_seen	orch.read	project:other	False
 viewer (project demo)	orch_merge	decide.merge	project:demo	False
