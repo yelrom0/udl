@@ -14,7 +14,7 @@ import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
 import { findInRoot } from "../root";
-import { workspaceHref } from "../workspace";
+import { projectHref } from "../stores/project";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
 export interface ActionsProps {
@@ -58,7 +58,7 @@ function Row({
 			</span>
 			{action.text !== "" && <Markdown text={action.text} />}
 			{action.task !== null && (
-				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
+				<a className="link text-xs" href={projectHref(`/ui/p/orch/tasks/${action.task}`, project)}>
 					{action.task}
 				</a>
 			)}

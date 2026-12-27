@@ -1,5 +1,5 @@
 import type { PullState } from "./model";
-import { workspaceHref } from "./workspace";
+import { projectHref } from "./stores/project";
 
 /** What `<LinkChip>` is given: what it points at, and what is known about it. */
 export interface LinkChipProps {
@@ -51,10 +51,12 @@ function fileOf(url: string): string {
 	return /\/blob\/[^/]+\/(.+)$/.exec(url)?.[1] ?? tail(url);
 }
 
-/** A `udl:` URL's own page: `udl:task/udl/29.2` → `/ui/p/orch/tasks/29.2`. */
+/** A `udl:` URL's own page: `udl:task/udl/29.2` → `/ui/p/orch/tasks/29.2?project=udl`. */
 function ownPage(kind: string, url: string): string {
 	const key = tail(url);
-	return workspaceHref(`/ui/p/orch/${OWN[kind] ?? "tasks"}/${encodeURIComponent(key)}`);
+	const rest = url.replace(/^udl:[^/]+\//, "");
+	const project = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : "";
+	return projectHref(`/ui/p/orch/${OWN[kind] ?? "tasks"}/${encodeURIComponent(key)}`, project);
 }
 
 /** Whether the chip's URL is the shell's own (`udl:`): its page is drawn, not opened. */

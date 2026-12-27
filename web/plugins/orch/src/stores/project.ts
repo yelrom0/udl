@@ -7,7 +7,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
 import { asArray, asObject, asText, messageOf } from "../json";
-import { openWorkspace, scopedKey } from "../workspace";
+import { openWorkspace, scopedKey, workspaceHref } from "../workspace";
 
 /** Where the chosen project is kept, per workspace. */
 const KEY = "udl.orch.project";
@@ -110,6 +110,19 @@ export function hasProjectChoice(): boolean {
 /** The `?project=<name>` part of a link, when there is a project to choose from. */
 export function projectQuery(project: string): string {
 	return project !== "" && hasProjectChoice() ? `?project=${encodeURIComponent(project)}` : "";
+}
+
+/** One link the plugin draws (45.39): its workspace, its path and its project when there is a
+ * choice of projects. */
+export function projectHref(path: string, project: string): string {
+	const href = workspaceHref(path);
+	const query = projectQuery(project);
+	if (query === "") {
+		return href;
+	}
+	const [base = href, hash = ""] = href.split("#");
+	const joined = `${base}${base.includes("?") ? "&" : "?"}${query.slice(1)}`;
+	return hash === "" ? joined : `${joined}#${hash}`;
 }
 
 /** A project as the pages and the menu need it: its name and how it is shown. */

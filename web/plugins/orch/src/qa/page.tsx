@@ -23,7 +23,7 @@ export function QuestionPageView({
 	readonly search: Readonly<Record<string, string>>;
 }) {
 	const located = useLocatedProject(ctx, "question", questionKey, search);
-	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const ready = located.loaded && !located.choosing;
 	const project = located.project;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);

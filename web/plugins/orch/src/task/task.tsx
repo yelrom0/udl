@@ -30,7 +30,7 @@ import { TestsHere } from "./tests";
 export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
 	const located = useLocatedProject(ctx, "task", key, search);
-	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const ready = located.loaded && !located.choosing;
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(
 		ctx,
 		key,

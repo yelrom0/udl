@@ -498,7 +498,7 @@ export function useLocatedProject(
 		project,
 		matches: choosing ? matches : [],
 		choosing,
-		loaded: list.loaded && list.error === null && settled,
+		loaded: list.loaded && (list.error !== null || settled),
 	};
 }
 

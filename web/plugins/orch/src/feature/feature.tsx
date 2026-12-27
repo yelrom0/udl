@@ -35,7 +35,7 @@ function likely(forecast: string | null): string {
 export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
 	const located = useLocatedProject(ctx, "feature", key, search);
-	const ready = located.loaded && located.project !== "" && !located.choosing;
+	const ready = located.loaded && !located.choosing;
 	const { info, points, pulls, error, refresh } = useFeature(ctx, key, located.project, ready);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
