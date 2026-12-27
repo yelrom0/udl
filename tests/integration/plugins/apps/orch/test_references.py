@@ -11,7 +11,7 @@ and GitHub, in the order asked, and leaves out the ones that are missing.
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Package Imports
@@ -19,6 +19,7 @@ import pytest
 from pydantic import SecretStr
 
 # Local Imports
+from support.clock import FakeClock
 from support.engine import registry as base_registry
 from support.engine import settings
 from support.github import BASE, FakeGitHub, repo_body
@@ -544,10 +545,13 @@ async def test_twelve_pulls_are_all_found_after_at_most_two_asks(
     assert all(one.checks is None and one.review is None for one in first.refs + second.refs)
 
 
-async def test_a_failure_is_not_remembered(
+async def test_a_failure_is_remembered_for_30_seconds(
     references_service: tuple[UDLService, FakeGitHub],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, fake = references_service
+    clock = FakeClock()
+    monkeypatch.setattr(service.memory, "_clock", clock)
     url = "https://github.com/acme/widgets/pull/7"
     fake.refuse = True
     first = References.model_validate(
@@ -559,12 +563,108 @@ async def test_a_failure_is_not_remembered(
     await asyncio.sleep(0.05)
     assert len(fake.calls) == calls
 
-    fake.refuse = False
-    second = References.model_validate(
+    again = References.model_validate(
         await service.call("orch_references", {"project": "udl", "refs": [url]})
     )
-    assert [one.ref for one in second.refs] == [url]
+    assert again.refs == []
+    assert again.later == [url]
+    assert len(fake.calls) == calls
+
+    fake.refuse = False
+    await clock.advance(timedelta(seconds=31))
+    third = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert third.refs == []
+    assert third.later == [url]
+    await asyncio.sleep(0.05)
+    fourth = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.ref for one in fourth.refs] == [url]
     assert len(fake.calls) > calls
+
+
+async def test_a_known_answer_stays_while_it_renews_and_after_a_failed_renewal(
+    references_service: tuple[UDLService, FakeGitHub],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, fake = references_service
+    clock = FakeClock()
+    monkeypatch.setattr(service.memory, "_clock", clock)
+    url = "https://github.com/acme/widgets/pull/7"
+    first = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.title for one in first.refs] == ["Add a widget"]
+
+    fake.pulls[REPO][0] = fake.pulls[REPO][0].model_copy(update={"title": "Renamed pull"})
+    await clock.advance(timedelta(seconds=301))
+    stale = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.title for one in stale.refs] == ["Add a widget"]
+    assert stale.later == []
+    await asyncio.sleep(0.05)
+    renewed = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.title for one in renewed.refs] == ["Renamed pull"]
+
+    fake.refuse = True
+    await clock.advance(timedelta(seconds=301))
+    failed = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.title for one in failed.refs] == ["Renamed pull"]
+    assert failed.later == []
+    await asyncio.sleep(0.05)
+    kept = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+    assert [one.title for one in kept.refs] == ["Renamed pull"]
+    assert kept.later == []
+
+
+async def test_remembered_answers_cost_no_budget(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    refs: list[str] = []
+    for index in range(40):
+        sha = f"{index:07x}a"
+        fake.add_commit(REPO, sha, message=f"Commit {index}")
+        refs.append(f"https://github.com/{REPO}/commit/{sha}")
+    found: set[str] = set()
+    for _ in range(3):
+        answer = References.model_validate(
+            await service.call("orch_references", {"project": "udl", "refs": refs})
+        )
+        found.update(one.ref for one in answer.refs)
+        if len(found) == 40:
+            assert answer.later == []
+            break
+    assert found == set(refs)
+
+
+async def test_forty_slow_lookups_at_once_start_sixteen_requests(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    urls: list[str] = []
+    for number in range(200, 240):
+        fake.open_pull(repo=REPO, number=number, title=f"Pull {number}")
+        urls.append(f"https://github.com/acme/widgets/pull/{number}")
+    fake.delay = 3.0
+    fake.calls.clear()
+
+    answers = await asyncio.gather(
+        *(service.call("orch_references", {"project": "udl", "refs": [url]}) for url in urls)
+    )
+
+    assert all(answer.later == [url] for answer, url in zip(answers, urls, strict=True))
+    await asyncio.sleep(2.0)
+    assert len(fake.calls) == 16
 
 
 async def test_many_github_refs_make_at_most_a_few_requests(

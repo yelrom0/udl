@@ -263,6 +263,34 @@ async def test_forgotten_while_waiting_answers_renewing() -> None:
     await memory.close()
 
 
+async def test_keep_bounds_a_family_to_the_newest_entries_and_drops_their_generations() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        return "answer"
+
+    for index in range(300):
+        key = ("github-reference", str(index))
+        await memory.read(key, load, ttl=TTL, keep=256)
+        memory.forget(*key)
+    for index in range(1000):
+        await memory.read(("github-reference", str(index)), load, ttl=TTL, keep=256)
+    entries = [
+        key
+        for key in memory._entries
+        if key[0] == "github-reference"  # pyright: ignore[reportPrivateUsage]
+    ]
+    assert len(entries) == 256
+    assert ("github-reference", "0") not in memory._entries  # pyright: ignore[reportPrivateUsage]
+    assert ("github-reference", "999") in memory._entries  # pyright: ignore[reportPrivateUsage]
+    assert all(
+        key in memory._entries  # pyright: ignore[reportPrivateUsage]
+        for key in memory._generations  # pyright: ignore[reportPrivateUsage]
+    )
+    await memory.close()
+
+
 async def test_close_cancels_and_waits_for_a_read_still_running() -> None:
     clock = FakeClock()
     memory = Remembered(clock)

@@ -49,6 +49,8 @@ from udl.core.operations import (
     UISpec,
     project_resource,
 )
+from udl.core.remembered import Found as RememberedFound
+from udl.core.remembered import ReadFailed
 from udl.db.changes import ChangeKind
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
@@ -625,6 +627,12 @@ class OrchContext(Protocol):
 
 _REF_CACHE_SECONDS: Final = 300.0
 """How long a GitHub answer for a reference is kept (45.22)."""
+
+_REF_CACHE_MAX: Final = 256
+"""How many GitHub answers for references are remembered at most."""
+
+_REF_BEHIND_MAX: Final = 16
+"""How many references look-ups may run behind answers in udl at the same time."""
 
 _REF_GITHUB_TIMEOUT: Final = 1.5
 """How long one GitHub answer may take while resolving references."""
@@ -2157,6 +2165,8 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
+        self._reference_behind: int = 0
+        """GitHub reference look-ups running behind answers right now (45.22)."""
         self._provider_problems: dict[str, str] = {}
         """The last problem logged for each provider connection (27.17): the same problem is
         logged once, and again only after the provider was fine or the problem changed."""
@@ -6536,8 +6546,9 @@ class Orch(AppPlugin[OrchSettings]):
     ) -> BaseModel | None:
         """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
         has spent its few requests. A successful answer (or a missing one) is remembered for a
-        few minutes; a timeout or failure is not, and the read goes on behind the answer, so
-        the next ask has it. A ref still waiting is named in `later`."""
+        few minutes; a timeout or failure goes on behind the answer or is remembered as a
+        failed read for 30 seconds, and a known answer stays while it renews. A ref still
+        waiting is named in `later`."""
         service = state.service
         if service is None:
             return None
@@ -6546,37 +6557,48 @@ class Orch(AppPlugin[OrchSettings]):
             if ref:
                 state.deferred.add(ref)
             return None
-        if state.github_budget < 1:
-            if ref:
-                state.deferred.add(ref)
-            return None
         remaining = state.github_deadline - now
         if remaining <= 0:
             if ref:
                 state.deferred.add(ref)
             return None
-        state.github_budget -= 1
         key = ("github-reference", state.workspace, name, repr(sorted(request.items())))
         # (udl reads GitHub on its own behalf once the caller's rights to the reference are
         # checked: a guest who may read the task it hangs on is not given GitHub's operations.)
         from udl.people.principals import current_principal
 
-        async def load() -> BaseModel | None:
+        def may_start() -> bool:
+            if state.github_budget < 1 or self._reference_behind >= _REF_BEHIND_MAX:
+                return False
+            state.github_budget -= 1
+            self._reference_behind += 1
+            return True
+
+        async def load() -> RememberedFound[BaseModel | None]:
             try:
-                return await service.call(name, request)
-            except DoesNotExist:
-                return None
-            except NotAllowed:
-                if answer_on_refusal:
-                    return None
-                raise asyncio.CancelledError from None
-            except Exception:  # noqa: BLE001 - (a failure is not remembered: the next ask tries again)
-                raise asyncio.CancelledError from None
+                try:
+                    return RememberedFound(await service.call(name, request))
+                except DoesNotExist:
+                    return RememberedFound(None)
+                except NotAllowed:
+                    if answer_on_refusal:
+                        return RememberedFound(None)
+                    raise ReadFailed("not allowed") from None
+                except Exception as error:
+                    raise ReadFailed(type(error).__name__) from error
+            finally:
+                self._reference_behind -= 1
 
         calling = current_principal.set(None)
         try:
             result = await asyncio.wait_for(
-                service.memory.read(key, load, ttl=timedelta(seconds=_REF_CACHE_SECONDS)),
+                service.memory.read(
+                    key,
+                    load,
+                    ttl=timedelta(seconds=_REF_CACHE_SECONDS),
+                    keep=_REF_CACHE_MAX,
+                    may_start=may_start,
+                ),
                 timeout=min(_REF_GITHUB_TIMEOUT, remaining),
             )
         except TimeoutError:
@@ -6585,11 +6607,11 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         finally:
             current_principal.reset(calling)
-        if result.renewing or result.problem is not None:
+        if result.value is None:
             if ref:
                 state.deferred.add(ref)
             return None
-        return result.value
+        return result.value.found
 
     def _link_reference(
         self, ref: str, link: stored.Link, state: _ReferenceState

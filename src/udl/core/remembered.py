@@ -39,6 +39,13 @@ class ReadFailed(Exception):
 
 
 @dataclass(frozen=True)
+class Found[T]:
+    """What a read found: the answer, or None when the thing is not there."""
+
+    found: T | None
+
+
+@dataclass(frozen=True)
 class RememberedAnswer[T]:
     """What memory could answer now, and whether a new read is still behind it."""
 
@@ -63,6 +70,7 @@ class Remembered:
         self._entries: dict[Key, _Entry[object]] = {}
         self._tasks: dict[Key, asyncio.Task[None]] = {}
         self._generations: dict[Key, int] = {}
+        self._keeps: dict[Key, int] = {}
         self._closed = False
 
     async def read[T](
@@ -72,23 +80,43 @@ class Remembered:
         *,
         ttl: timedelta,
         fresh: bool = False,
+        keep: int | None = None,
+        may_start: Callable[[], bool] | None = None,
     ) -> RememberedAnswer[T]:
-        """The remembered answer for `key`, or load it. `fresh` reads anew and waits for it."""
+        """The remembered answer for `key`, or load it. `fresh` reads anew and waits for it.
+        `keep` bounds a family (the key's first part) to its newest entries; `may_start`
+        decides whether a new read may begin (otherwise the caller gets what is known now)."""
         if self._closed:
             return RememberedAnswer(None, False, "udl is closing")
+        if keep is None:
+            self._keeps.pop(key, None)
+        else:
+            self._keeps[key] = keep
         generation = self._generations.get(key, 0)
         entry = self._entries.get(key)
         if not fresh and entry is not None:
             limit = FAILED_RETRY if entry.problem is not None else ttl
             stale = self._clock.now() - entry.at > limit
             if stale:
-                self._start(key, load, generation)
+                running = self._tasks.get(key)
+                if (running is None or running.done()) and (may_start is None or may_start()):
+                    self._start(key, load, generation)
             return RememberedAnswer(
                 cast(T, entry.value),
-                renewing=stale or key in self._tasks,
+                renewing=key in self._tasks,
                 problem=entry.problem,
             )
-        task = self._start(key, load, generation)
+        running = self._tasks.get(key)
+        if running is not None and not running.done():
+            task = running
+        else:
+            if may_start is not None and not may_start():
+                if entry is not None:
+                    return RememberedAnswer(
+                        cast(T, entry.value), renewing=False, problem=entry.problem
+                    )
+                return RememberedAnswer(None, renewing=True, problem=None)
+            task = self._start(key, load, generation)
         if fresh:
             await asyncio.wait({task})
         else:
@@ -123,6 +151,7 @@ class Remembered:
     def _forget_key(self, key: Key) -> None:
         self._generations[key] = self._generations.get(key, 0) + 1
         self._entries.pop(key, None)
+        self._keeps.pop(key, None)
         task = self._tasks.pop(key, None)
         if task is not None and not task.done():
             task.cancel()
@@ -161,15 +190,34 @@ class Remembered:
                 self._tasks.pop(key, None)
         if self._generations.get(key, 0) != generation:
             return
-        self._entries[key] = _Entry(cast(object, value), self._clock.now(), None)
+        self._store(key, _Entry(cast(object, value), self._clock.now(), None))
+
+    def _store(self, key: Key, entry: _Entry[object]) -> None:
+        """Keep an entry, newest first, and drop the oldest beyond its family's bound."""
+        self._entries.pop(key, None)
+        self._entries[key] = entry
+        self._trim(key)
+
+    def _trim(self, key: Key) -> None:
+        keep = self._keeps.get(key)
+        if keep is None:
+            return
+        family = key[0]
+        same = [one for one in self._entries if one[0] == family]
+        while len(same) > keep:
+            oldest = same.pop(0)
+            self._entries.pop(oldest, None)
+            self._generations.pop(oldest, None)
+            self._keeps.pop(oldest, None)
 
     def _record_failure(self, key: Key, reason: str) -> None:
         old = self._entries.get(key)
         if old is not None and old.value is not None:
             old.problem = reason
             old.at = self._clock.now()
+            self._store(key, old)
         else:
-            self._entries[key] = _Entry(None, self._clock.now(), reason)
+            self._store(key, _Entry(None, self._clock.now(), reason))
 
     async def close(self) -> None:
         """Cancel and wait for every read still running (the service is going down)."""
@@ -182,3 +230,4 @@ class Remembered:
             with contextlib.suppress(Exception):
                 await asyncio.gather(*tasks, return_exceptions=True)
         self._entries.clear()
+        self._keeps.clear()
