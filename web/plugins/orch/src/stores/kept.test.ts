@@ -3,7 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { fakeCtx, settle } from "../testing/fake";
 import type { Loaded } from "./inbox";
-import { clearKept, keptCount, keptKeys, openKept, setKeptWorkspace, warmKept } from "./kept";
+import {
+	cachedModelNames,
+	clearKept,
+	keptCount,
+	keptKeys,
+	openKept,
+	rememberModelNames,
+	setKeptWorkspace,
+	warmKept,
+} from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
 function counter(
@@ -32,6 +41,16 @@ function counter(
 afterEach(() => {
 	clearKept();
 	setKeptWorkspace("default");
+	localStorage.clear();
+});
+
+describe("the names kept for @", () => {
+	it("are forgotten when the kept stores are cleared at sign-out", () => {
+		rememberModelNames("udl", [{ name: "sonnet" }]);
+		expect(cachedModelNames("udl")).toEqual(["sonnet"]);
+		clearKept();
+		expect(cachedModelNames("udl")).toBeNull();
+	});
 });
 
 describe("stores kept while the tab is open", () => {

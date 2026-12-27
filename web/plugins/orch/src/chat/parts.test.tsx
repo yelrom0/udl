@@ -358,6 +358,25 @@ describe("a new chat", () => {
 		);
 	});
 
+	it("keeps the chosen harness when the list renews and reorders (45.38)", () => {
+		const local = runner({ host: "local" });
+		const remote = runner({ host: "jeff-wiggle" });
+		const view = render(<NewChat runners={[local, remote]} started onStart={async () => {}} />);
+		fireEvent.change(screen.getByLabelText("Harness"), {
+			target: { value: "jeff-wiggle/claude-code" },
+		});
+		view.rerender(
+			<NewChat
+				runners={[runner({ host: "other" }), remote, local]}
+				started
+				onStart={async () => {}}
+			/>,
+		);
+		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe(
+			"jeff-wiggle/claude-code",
+		);
+	});
+
 	it("starts on the last chat's machine and harness, else the first signed in (62.19)", () => {
 		const runners = [
 			runner({ host: "local", runner: "codex", signed_in: false }),

@@ -1,6 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { asArray, asFlag, asObject, asText, messageOf } from "../json";
 import { type Runner, runnersOf } from "../model";
 import type { Loaded } from "./inbox";
 
@@ -12,8 +12,12 @@ export interface RunnersState {
 	/** Whether a host answered at all: with none, an editor takes the runner's name as text. */
 	readonly answered: boolean;
 	readonly loaded: boolean;
+	readonly renewing: boolean;
 	readonly error: string | null;
 }
+
+const RENEW_MS = 3000;
+const RENEW_AT_MOST = 10;
 
 /**
  * The harnesses a person may name for an agent, as `orch_list_runners` answers them (25.11).
@@ -27,36 +31,51 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 		problems: [],
 		answered: false,
 		loaded: false,
+		renewing: false,
 		error: null,
 	}));
 	let stopped = false;
-	const read = async (): Promise<void> => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let renewals = 0;
+	const read = async (again = true): Promise<void> => {
+		if (again) renewals = 0;
 		try {
 			const answer = asObject(
 				await ctx.call("orch_list_runners", host === undefined ? {} : { host }),
 			);
-			if (!stopped) {
-				store.setState({
-					items: runnersOf(answer),
-					problems: asArray(answer.problems).map((one) => asText(one)),
-					answered: true,
-					loaded: true,
-					error: null,
-				});
+			if (stopped) return;
+			const renewing = asFlag(answer.renewing);
+			store.setState({
+				items: runnersOf(answer),
+				problems: asArray(answer.problems).map((one) => asText(one)),
+				answered: true,
+				loaded: !renewing,
+				renewing,
+				error: null,
+			});
+			if (renewing && renewals < RENEW_AT_MOST) {
+				renewals += 1;
+				if (timer !== undefined) clearTimeout(timer);
+				timer = setTimeout(() => {
+					timer = undefined;
+					void read(false);
+				}, RENEW_MS);
 			}
 		} catch (failure) {
 			// (A host that cannot be asked is not the editor's failure: it takes a name instead.)
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(failure) });
+				store.setState({ loaded: true, renewing: false, error: messageOf(failure) });
 			}
 		}
 	};
 	void read();
 	return {
 		store,
-		refresh: read,
+		refresh: () => read(true),
 		stop: () => {
 			stopped = true;
+			if (timer !== undefined) clearTimeout(timer);
+			timer = undefined;
 		},
 	};
 }
@@ -75,16 +94,21 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 		problems: [],
 		answered: false,
 		loaded: false,
+		renewing: false,
 		error: null,
 	}));
 	let stopped = false;
 	let generation = 0;
-	const read = async (): Promise<void> => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let renewals = 0;
+	const read = async (again = true): Promise<void> => {
+		if (again) renewals = 0;
 		generation += 1;
 		const mine = generation;
 		const items = new Map<string, Runner>();
 		const problems: string[] = [];
 		let answered = false;
+		let renewing = false;
 		let failed: string | null = null;
 		let done = 0;
 		let total = 0;
@@ -97,9 +121,18 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 				items: [...items.values()],
 				problems: [...problems],
 				answered,
-				loaded: started && done === total,
+				loaded: started && done === total && !renewing,
+				renewing,
 				error,
 			});
+			if (started && done === total && renewing && renewals < RENEW_AT_MOST) {
+				renewals += 1;
+				if (timer !== undefined) clearTimeout(timer);
+				timer = setTimeout(() => {
+					timer = undefined;
+					void read(false);
+				}, RENEW_MS);
+			}
 		};
 		const ask = async (host: string | undefined): Promise<void> => {
 			try {
@@ -117,6 +150,7 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 						problems.push(problem);
 					}
 				}
+				renewing = renewing || asFlag(answer.renewing);
 				answered = true;
 			} catch (failure) {
 				if (stopped || mine !== generation) {
@@ -171,9 +205,11 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 	void read();
 	return {
 		store,
-		refresh: read,
+		refresh: () => read(true),
 		stop: () => {
 			stopped = true;
+			if (timer !== undefined) clearTimeout(timer);
+			timer = undefined;
 		},
 	};
 }

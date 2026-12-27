@@ -1,5 +1,5 @@
 import type { JsonObject } from "@udl/ui-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { chatRunnersStore, runnersStore } from "./runners";
 
@@ -109,6 +109,62 @@ function listed(host: string, runner: string, over: JsonObject = {}): JsonObject
 function hosts(...names: string[]): JsonObject {
 	return { hosts: names.map((name) => ({ name })) };
 }
+
+describe("a renewing list", () => {
+	const flush = async (): Promise<void> => {
+		for (let i = 0; i < 8; i += 1) await Promise.resolve();
+	};
+
+	it("asks again after 3 seconds while renewing, and loaded waits for a real answer", async () => {
+		vi.useFakeTimers();
+		try {
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				asked += 1;
+				if (name === "list_hosts") return hosts("local");
+				return { ...ANSWER, renewing: asked < 2 } as never;
+			});
+			const loaded = runnersStore(fake.ctx, "local");
+			await flush();
+			expect(loaded.store.getState().renewing).toBe(true);
+			expect(loaded.store.getState().loaded).toBe(false);
+			const before = fake.calls.length;
+			await vi.advanceTimersByTimeAsync(3000);
+			await flush();
+			expect(fake.calls.length).toBeGreaterThan(before);
+			expect(loaded.store.getState().renewing).toBe(false);
+			expect(loaded.store.getState().loaded).toBe(true);
+			loaded.stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a chat's renewing machines are asked again, at most ten times and not after stop", async () => {
+		vi.useFakeTimers();
+		try {
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "list_hosts") return hosts("local");
+				asked += 1;
+				return { items: [listed("local", "opencode")], problems: [], renewing: true } as never;
+			});
+			const loaded = chatRunnersStore(fake.ctx);
+			await flush();
+			expect(loaded.store.getState().renewing).toBe(true);
+			expect(loaded.store.getState().loaded).toBe(false);
+			await vi.advanceTimersByTimeAsync(3000 * 12);
+			await flush();
+			expect(asked).toBe(11);
+			loaded.stop();
+			await vi.advanceTimersByTimeAsync(3000);
+			await flush();
+			expect(asked).toBe(11);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
 
 describe("a chat's harnesses (62.19)", () => {
 	it("reads the machines first, then asks each once at the same time", async () => {

@@ -447,44 +447,47 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	const [tests, setTests] = useState<HostTest[]>([]);
 	const closeRelay = useCallback(() => setSignIn(null), []);
 
-	const read = useCallback(async () => {
-		const answer = await run({});
-		setAnswered(answer);
-		const hosts = machinesOf(answer).map((one) => one.host);
-		const listed = await Promise.all(
-			hosts.map(async (host) => {
-				try {
-					return [host, hostJobsOf(await ctx.call("orch_gates", { host, limit: 50 }))] as const;
-				} catch {
-					return [host, []] as const;
-				}
-			}),
-		);
-		setJobs(Object.fromEntries(listed));
-		try {
-			const found = await ctx.call("orch_list_tests", { limit: 50 });
-			const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
-				string,
-				unknown
-			>;
-			const items = Array.isArray(raw.items) ? raw.items : [];
-			const hostsOfTests = new Map<string, HostTest[]>();
-			for (const item of items) {
-				const one = (typeof item === "object" && item !== null ? item : {}) as Record<
+	const read = useCallback(
+		async (fresh = false) => {
+			const answer = await run(fresh ? { fresh: true } : {});
+			setAnswered(answer);
+			const hosts = machinesOf(answer).map((one) => one.host);
+			const listed = await Promise.all(
+				hosts.map(async (host) => {
+					try {
+						return [host, hostJobsOf(await ctx.call("orch_gates", { host, limit: 50 }))] as const;
+					} catch {
+						return [host, []] as const;
+					}
+				}),
+			);
+			setJobs(Object.fromEntries(listed));
+			try {
+				const found = await ctx.call("orch_list_tests", { limit: 50 });
+				const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
 					string,
 					unknown
 				>;
-				const host = typeof one.host === "string" ? one.host : "";
-				const parsed = hostTestsOf({ items: [one] })[0];
-				if (parsed !== undefined) {
-					hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
+				const items = Array.isArray(raw.items) ? raw.items : [];
+				const hostsOfTests = new Map<string, HostTest[]>();
+				for (const item of items) {
+					const one = (typeof item === "object" && item !== null ? item : {}) as Record<
+						string,
+						unknown
+					>;
+					const host = typeof one.host === "string" ? one.host : "";
+					const parsed = hostTestsOf({ items: [one] })[0];
+					if (parsed !== undefined) {
+						hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
+					}
 				}
+				setTests([...hostsOfTests.values()].flat());
+			} catch {
+				setTests([]);
 			}
-			setTests([...hostsOfTests.values()].flat());
-		} catch {
-			setTests([]);
-		}
-	}, [ctx, run]);
+		},
+		[ctx, run],
+	);
 
 	useEffect(() => {
 		let stopped = false;
@@ -615,7 +618,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 					<button
 						type="button"
 						className="btn btn-ghost btn-xs ml-auto"
-						onClick={() => void read()}
+						onClick={() => void read(true)}
 					>
 						Refresh
 					</button>

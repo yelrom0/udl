@@ -89,6 +89,7 @@ const NO_RUNNERS: RunnersState = {
 	problems: [],
 	answered: false,
 	loaded: false,
+	renewing: false,
 	error: null,
 };
 

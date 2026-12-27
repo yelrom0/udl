@@ -1,5 +1,45 @@
 import type { UIContext } from "@udl/ui-sdk";
+import { scopedKey } from "../workspace";
 import type { Loaded } from "./inbox";
+
+const MODELS_CACHE = "udl-comment-models:";
+
+/** The names this browser kept for `@` in one project, or null when it has none. */
+export function cachedModelNames(project: string): readonly string[] | null {
+	try {
+		const raw = localStorage.getItem(scopedKey(`${MODELS_CACHE}${project}`));
+		if (raw === null) return null;
+		const names: unknown = JSON.parse(raw);
+		return Array.isArray(names) && names.every((one) => typeof one === "string")
+			? (names as readonly string[])
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/** Keep the names of `models` for `@` in one project. */
+export function rememberModelNames(project: string, models: readonly { name: string }[]): void {
+	try {
+		localStorage.setItem(
+			scopedKey(`${MODELS_CACHE}${project}`),
+			JSON.stringify(models.map((one) => one.name)),
+		);
+	} catch {
+		// (Private mode: no cache.)
+	}
+}
+
+/** Forget every project's kept model names (signing out, another workspace). */
+function forgetModelCaches(): void {
+	try {
+		for (const key of Object.keys(localStorage)) {
+			if (key.includes(MODELS_CACHE)) localStorage.removeItem(key);
+		}
+	} catch {
+		// (Private mode: nothing to forget.)
+	}
+}
 
 /** How many stores one tab keeps: the pages visited last. */
 const MAX = 20;
@@ -61,6 +101,7 @@ function watchShell(ctx: UIContext): void {
 
 /** Forget every kept store (signing out, another person, another workspace). */
 export function clearKept(): void {
+	forgetModelCaches();
 	for (const held of warm.values()) {
 		clearTimeout(held.timer);
 		held.loaded.stop();

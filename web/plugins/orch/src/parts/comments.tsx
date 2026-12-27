@@ -7,6 +7,7 @@ import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, MentionRun, Note } from "../model";
 import { Section } from "../sections";
+import { cachedModelNames, rememberModelNames } from "../stores/kept";
 import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
 
@@ -18,49 +19,6 @@ export interface MentionSource {
 	readonly models: readonly Mentionable[];
 	readonly keys: readonly string[];
 	readonly renewing?: boolean;
-}
-
-const MODELS_CACHE = "udl-comment-models:";
-
-function modelsCacheKey(project: string): string {
-	return scopedKey(`${MODELS_CACHE}${project}`);
-}
-
-function cachedModelNames(project: string): readonly string[] | null {
-	try {
-		const raw = localStorage.getItem(modelsCacheKey(project));
-		if (raw === null) return null;
-		const names: unknown = JSON.parse(raw);
-		return Array.isArray(names) && names.every((one) => typeof one === "string")
-			? (names as readonly string[])
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-function rememberModelNames(project: string, models: readonly Mentionable[]): void {
-	try {
-		localStorage.setItem(modelsCacheKey(project), JSON.stringify(models.map((one) => one.name)));
-	} catch {
-		// (Private mode: no cache.)
-	}
-}
-
-function forgetModelCaches(): void {
-	try {
-		for (const key of Object.keys(localStorage)) {
-			if (key.startsWith(MODELS_CACHE)) localStorage.removeItem(key);
-		}
-	} catch {
-		// (Private mode: nothing to forget.)
-	}
-}
-
-function personId(value: unknown): string | null {
-	if (typeof value !== "object" || value === null || !("id" in value)) return null;
-	const id = (value as { readonly id?: unknown }).id;
-	return typeof id === "string" ? id : null;
 }
 
 export interface CommentDraft {
@@ -503,20 +461,6 @@ export function Comments({
 	const found = completing(text, caret);
 	const asking = picking && found !== null && found.kind === "@" ? found : null;
 	const isAsking = asking !== null;
-
-	useEffect(() => {
-		if (ctx === undefined) return;
-		const person = ctx.stores.person;
-		if (person === undefined) return;
-		let was = personId(person.getState());
-		return person.subscribe((next) => {
-			const now = personId(next);
-			if (now !== was) {
-				was = now;
-				forgetModelCaches();
-			}
-		});
-	}, [ctx]);
 
 	useEffect(() => {
 		if (!isAsking || source === undefined) return;

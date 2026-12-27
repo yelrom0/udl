@@ -10,7 +10,7 @@
  */
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { JsonValue } from "@udl/ui-sdk";
+import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { fakeCtx } from "../testing/fake";
 import { Machines } from "./machines";
@@ -246,15 +246,16 @@ describe("the machines view (29.9)", () => {
 		).toBeNull();
 	});
 
-	it("reads the list again when asked to", async () => {
+	it("reads the list again, fresh, when asked to", async () => {
 		const fake = fakeCtx(() => answer);
-		const run = vi.fn(async () => answer);
+		const run = vi.fn(async (_request: JsonObject) => answer);
 		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
 
 		await screen.findByRole("heading", { name: "local" });
 		fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
 		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+		expect(run.mock.calls[1]?.[0]).toEqual({ fresh: true });
 	});
 
 	it("installs a harness that is not there yet", async () => {
