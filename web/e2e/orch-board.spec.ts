@@ -99,24 +99,25 @@ test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ pag
 test("a feature whose tasks have no sizes counts its tasks, not 0 of 0 points (45.19)", async ({
 	page,
 }, testInfo) => {
+	const project = `board-${run(testInfo)}`;
 	const feature = `unsized-${run(testInfo)}`;
 	await gotoWorkspace(page, "/ui/");
-	await call(page, "set_project", { name: "udl", title: "udl" });
-	await call(page, "set_feature", { project: "udl", key: feature, title: "Unsized things" });
+	await call(page, "set_project", { name: project, title: project });
+	await call(page, "set_feature", { project, key: feature, title: "Unsized things" });
 	await call(page, "set_task", {
-		project: "udl",
+		project,
 		key: `${feature}.1`,
 		feature,
 		title: "First unsized",
 	});
 	await call(page, "set_task", {
-		project: "udl",
+		project,
 		key: `${feature}.2`,
 		feature,
 		title: "Second unsized",
 	});
 
-	await gotoWorkspace(page, "/ui/p/orch/board");
+	await gotoWorkspace(page, `/ui/p/orch/board?project=${project}`);
 	const block = named(page, `${feature} · Unsized things`);
 	await expect(block).toBeVisible();
 	await expect(block).toContainText("0 of 2 tasks");
