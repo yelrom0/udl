@@ -336,6 +336,8 @@ export interface PageProject {
 	readonly none: boolean;
 	/** What is wrong, in one sentence, or null. */
 	readonly error: string | null;
+	/** udl's code for the error, when it has one (`does_not_exist` for an unknown project). */
+	readonly errorCode: string | null;
 }
 
 const NO_PAGE_PROJECT: PageProject = {
@@ -345,6 +347,7 @@ const NO_PAGE_PROJECT: PageProject = {
 	loaded: false,
 	none: false,
 	error: null,
+	errorCode: null,
 };
 
 /**
@@ -365,8 +368,10 @@ export function usePageProject(
 	const projects = needed ? list.projects : [];
 	const loaded = needed ? list.loaded : false;
 	const listError = needed ? list.error : null;
+	const listErrorCode = needed ? list.errorCode : null;
 	let project = "";
 	let error = listError;
+	let errorCode = listErrorCode;
 	let none = false;
 	if (needed && loaded && listError === null) {
 		if (requested !== "") {
@@ -375,6 +380,7 @@ export function usePageProject(
 			} else {
 				// (The requested name is not repeated: it may be one the person may not see.)
 				error = "That project isn't available. Choose another project.";
+				errorCode = "does_not_exist";
 			}
 		} else {
 			const kept = projects.some((one) => one.name === selected) ? selected : "";
@@ -402,7 +408,7 @@ export function usePageProject(
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}
-	return { needed, project, projects, loaded, none, error };
+	return { needed, project, projects, loaded, none, error, errorCode };
 }
 
 /** One project a bare key was found in (45.39). */
@@ -527,13 +533,6 @@ export function useLocatedProject(
 		choosing,
 		loaded,
 	};
-}
-
-/** Whether a read failed because the key is not there (not a network error), 45.39. */
-export function isMissingError(error: string): boolean {
-	return /There is no (task|feature|question|project|to-do|action)|isn't available|does not exist|doesn't exist|no such/i.test(
-		error,
-	);
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */

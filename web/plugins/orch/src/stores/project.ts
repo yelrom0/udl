@@ -6,7 +6,7 @@
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { asArray, asObject, asText, codeOf, messageOf } from "../json";
 import { openWorkspace, scopedKey, workspaceHref } from "../workspace";
 import { onChanges } from "./once";
 
@@ -153,9 +153,11 @@ export interface ProjectListState {
 	readonly projects: readonly ProjectOption[];
 	readonly loaded: boolean;
 	readonly error: string | null;
+	/** udl's code for the failure, when it has one. */
+	readonly errorCode: string | null;
 }
 
-const NO_LIST: ProjectListState = { projects: [], loaded: false, error: null };
+const NO_LIST: ProjectListState = { projects: [], loaded: false, error: null, errorCode: null };
 
 let listState: ProjectListState = NO_LIST;
 let listWorkspace = "";
@@ -214,13 +216,18 @@ export function loadProjectList(ctx: UIContext, force = false): Promise<void> {
 			if (generation !== listGeneration || key !== listWorkspace) {
 				return;
 			}
-			setList({ projects: projectsOf(answer), loaded: true, error: null });
+			setList({ projects: projectsOf(answer), loaded: true, error: null, errorCode: null });
 		} catch (error) {
 			if (generation !== listGeneration || key !== listWorkspace) {
 				return;
 			}
 			if (!listState.loaded) {
-				setList({ projects: [], loaded: true, error: messageOf(error) });
+				setList({
+					projects: [],
+					loaded: true,
+					error: messageOf(error),
+					errorCode: codeOf(error),
+				});
 			}
 		} finally {
 			if (generation === listGeneration) {

@@ -11,7 +11,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { isMissingError, useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
+import { useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
 import { LocatedChoice } from "../located";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
@@ -129,11 +129,11 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 			hashKey !== "" &&
 			inbox !== null &&
 			!hasAction &&
-			(pageProject.error === null || isMissingError(pageProject.error))
+			(pageProject.error === null || pageProject.errorCode === "does_not_exist")
 		) {
 			setFailedKey(attempt);
 		}
-	}, [hashKey, inbox, hasAction, attempt, pageProject.error]);
+	}, [hashKey, inbox, hasAction, attempt, pageProject.error, pageProject.errorCode]);
 	const finishedHere =
 		hashKey !== "" &&
 		inbox !== null &&
