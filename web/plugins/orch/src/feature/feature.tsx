@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useFeature, useLocatedProject, useReading } from "../hooks";
+import { isMissingError, useFeature, useLocatedProject, useReading } from "../hooks";
 import { LocatedChoice } from "../located";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
@@ -34,15 +34,17 @@ function likely(forecast: string | null): string {
  */
 export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const [failed, setFailed] = useState(false);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `feature:${key}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
 	const located = useLocatedProject(ctx, "feature", key, search, failed);
 	const ready = located.loaded && !located.choosing;
 	const { info, points, pulls, error, refresh } = useFeature(ctx, key, located.project, ready);
 	useEffect(() => {
-		if (error !== null && info === null) {
-			setFailed(true);
+		if (error !== null && info === null && isMissingError(error)) {
+			setFailedKey(attempt);
 		}
-	}, [error, info]);
+	}, [error, info, attempt]);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)

@@ -19,7 +19,6 @@ import { type ProgressState, progressStore } from "./stores/progress";
 import {
 	chooseProject,
 	needsProject,
-	newestProject,
 	type ProjectOption,
 	putProjectInAddress,
 	useProjectCount,
@@ -371,7 +370,7 @@ export function usePageProject(
 			}
 		} else {
 			const kept = projects.some((one) => one.name === selected) ? selected : "";
-			project = kept !== "" ? kept : newestProject(projects);
+			project = kept !== "" ? kept : (projects[0]?.name ?? "");
 			if (project === "") {
 				none = true;
 			}
@@ -410,6 +409,8 @@ export interface LocatedProject {
 	readonly project: string;
 	/** The projects it was found in (several: the page shows a short choice). */
 	readonly matches: readonly LocatedMatch[];
+	/** Every project the key was found in, whether or not a choice is shown. */
+	readonly found: readonly LocatedMatch[];
 	/** Whether there is more than one match to choose between. */
 	readonly choosing: boolean;
 	/** Whether the project list and the look-up have answered. */
@@ -423,7 +424,7 @@ export interface LocatedProject {
  */
 export function useLocatedProject(
 	ctx: UIContext,
-	kind: "task" | "feature" | "question" | "action" | "session",
+	kind: "task" | "feature" | "question" | "action",
 	key: string,
 	search: Readonly<Record<string, string>>,
 	failed = false,
@@ -475,7 +476,7 @@ export function useLocatedProject(
 		};
 	}, [ctx, kind, key, needLookup, list.loaded, list.error]);
 	const knownSelected = projects.some((one) => one.name === selected) ? selected : "";
-	const fallback = knownSelected !== "" ? knownSelected : newestProject(projects);
+	const fallback = knownSelected !== "" ? knownSelected : (projects[0]?.name ?? "");
 	let project = "";
 	let choosing = false;
 	let loaded = false;
@@ -514,9 +515,17 @@ export function useLocatedProject(
 	return {
 		project,
 		matches: choosing ? matches : [],
+		found: matches,
 		choosing,
 		loaded,
 	};
+}
+
+/** Whether a read failed because the key is not there (not a network error), 45.39. */
+export function isMissingError(error: string): boolean {
+	return /There is no (task|feature|question|project|to-do|action)|isn't available|does not exist|doesn't exist|no such/i.test(
+		error,
+	);
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */

@@ -11,7 +11,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
+import { isMissingError, useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
 import { LocatedChoice } from "../located";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
@@ -107,7 +107,9 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 		hashKey = "";
 	}
 	const pageProject = usePageProject(ctx, "actions", search, true);
-	const [failed, setFailed] = useState(false);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `action:${hashKey}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
 	const located = useLocatedProject(ctx, "action", hashKey, search, failed);
 	const project =
 		pageProject.error !== null
@@ -121,11 +123,22 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	const inbox = none ? EMPTY_INBOX : readInbox;
 	const shownError = none ? null : (pageProject.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
+	const hasAction = inbox?.actions.some((one) => one.key === hashKey) ?? false;
 	useEffect(() => {
-		if (error !== null && inbox === null && hashKey !== "") {
-			setFailed(true);
+		if (
+			hashKey !== "" &&
+			inbox !== null &&
+			!hasAction &&
+			(pageProject.error === null || isMissingError(pageProject.error))
+		) {
+			setFailedKey(attempt);
 		}
-	}, [error, inbox, hashKey]);
+	}, [hashKey, inbox, hasAction, attempt, pageProject.error]);
+	const finishedHere =
+		hashKey !== "" &&
+		inbox !== null &&
+		!hasAction &&
+		located.found.some((one) => one.project === inbox.project);
 
 	if (located.choosing && pageProject.error === null) {
 		return (
@@ -154,6 +167,11 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
+			{finishedHere && (
+				<p role="status" className="text-sm opacity-70">
+					{`${hashKey} is done.`}
+				</p>
+			)}
 			<Actions
 				actions={inbox.actions}
 				ctx={ctx}

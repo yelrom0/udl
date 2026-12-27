@@ -41,7 +41,7 @@ from pydantic import (
 from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
-from udl.db.models import JsonObject, utcnow
+from udl.db.models import JsonObject
 from udl.db.records import Name
 
 # Local Imports
@@ -967,8 +967,6 @@ class Project(_Model):
     """The container image for its guards that run in a container."""
     containerfile: str | None = None
     """A Containerfile path in the repo, for its guards that run in a container."""
-    updated_at: AwareDatetime = Field(default_factory=utcnow)
-    """When the project last changed (the default project is the newest change, 45.39)."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Project:
@@ -3173,8 +3171,8 @@ class GetTaskRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
-LocateKind = Literal["task", "feature", "question", "action", "session"]
-"""What a bare link names: a task, a feature, a question, a to-do or an agent session."""
+LocateKind = Literal["task", "feature", "question", "action"]
+"""What a bare link names: a task, a feature, a question or a to-do."""
 
 
 class LocateRequest(_Model):
@@ -3194,7 +3192,7 @@ class Located(_Model):
     key: str
     """Its key within that project."""
     title: str = ""
-    """What it is called, in a line (the session's task, or its agent)."""
+    """What it is called, in a line."""
 
 
 class LocatedKeys(_Model):

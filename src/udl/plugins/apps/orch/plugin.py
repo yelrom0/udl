@@ -4410,12 +4410,7 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.ProjectRecords(self.records).projects()
             if read.may_see(f"project:{one.name}")
         ]
-        return Projects(
-            projects=[
-                as_shape(Project, one).model_copy(update={"updated_at": one.updated_at})
-                for one in found
-            ]
-        )
+        return Projects(projects=[as_shape(Project, one) for one in found])
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:
         """A project, with its repos."""
@@ -4987,25 +4982,6 @@ class Orch(AppPlugin[OrchSettings]):
         and a project the caller may not see is never mentioned."""
         read = await self._read_filter()
         found: list[Located] = []
-        if request.kind == "session":
-            try:
-                session_id = UUID(request.key)
-            except ValueError:
-                return LocatedKeys(found=[])
-            session = await stored.SessionRecords(self.records).session(session_id)
-            if (
-                session is not None
-                and read.allows(f"project:{session.project}" if session.project else WORKSPACE)
-                and (not session.agent or read.allows(f"agent:{session.agent}"))
-            ):
-                found.append(
-                    Located(
-                        project=session.project,
-                        key=str(session.id),
-                        title=session.task or session.agent,
-                    )
-                )
-            return LocatedKeys(found=found)
         query = RecordQuery(where={"key": request.key})
         if request.kind == "task":
             tasks = await self.records.list(stored.Task, query)
@@ -5810,9 +5786,7 @@ class Orch(AppPlugin[OrchSettings]):
                 ReportWritten(project=project, author=author, id=str(saved.id)),
                 dedupe_key=str(saved.id),
             )
-        return as_shape(AgentReportInfo, saved).model_copy(
-            update={"url": self._url_for("reports", project)}
-        )
+        return as_shape(AgentReportInfo, saved)
 
     async def reports(self, request: ReportsRequest) -> Reports:
         """Supervisor reports, newest first, in pages (45.33), for one project or for every
@@ -5845,12 +5819,7 @@ class Orch(AppPlugin[OrchSettings]):
         )
         return Reports(
             project=request.project,
-            reports=[
-                as_shape(AgentReportInfo, one).model_copy(
-                    update={"url": self._url_for("reports", one.project)}
-                )
-                for one in page
-            ],
+            reports=[as_shape(AgentReportInfo, one) for one in page],
             total=total,
             newer=total - filtered if request.until is not None else 0,
             oldest_at=await reports.oldest_at(projects=projects),

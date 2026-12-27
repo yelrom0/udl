@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
-import { useLocatedProject, useReading, useTask } from "../hooks";
+import { isMissingError, useLocatedProject, useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { LocatedChoice } from "../located";
 import { specHeadings } from "../markdown";
@@ -29,7 +29,9 @@ import { TestsHere } from "./tests";
  */
 export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const [failed, setFailed] = useState(false);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `task:${key}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
 	const located = useLocatedProject(ctx, "task", key, search, failed);
 	const ready = located.loaded && !located.choosing;
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(
@@ -39,10 +41,10 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		ready,
 	);
 	useEffect(() => {
-		if (error !== null && info === null) {
-			setFailed(true);
+		if (error !== null && info === null && isMissingError(error)) {
+			setFailedKey(attempt);
 		}
-	}, [error, info]);
+	}, [error, info, attempt]);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)

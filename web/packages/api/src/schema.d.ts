@@ -11260,7 +11260,7 @@ export interface components {
              * @description What kind of key it is.
              * @enum {string}
              */
-            kind: "task" | "feature" | "question" | "action" | "session";
+            kind: "task" | "feature" | "question" | "action";
         };
         /**
          * Located
@@ -11276,7 +11276,7 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Title
-             * @description What it is called, in a line (the session's task, or its agent).
+             * @description What it is called, in a line.
              * @default
              */
             title: string;
@@ -13064,12 +13064,6 @@ export interface components {
              * @description How it is shown (e.g. udl).
              */
             title: string;
-            /**
-             * Updated At
-             * Format: date-time
-             * @description When the project last changed (the default project is the newest change, 45.39).
-             */
-            updated_at?: string;
         };
         /**
          * ProjectInfo

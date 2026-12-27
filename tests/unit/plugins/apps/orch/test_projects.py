@@ -187,8 +187,13 @@ def test_a_shape_and_its_record_agree_on_every_field(model: type[BaseModel]) -> 
     # (The same fields, and the same type for each: the record is not looser than the shape.)
     record = record_model(model)
 
-    assert set(record.model_fields) >= set(model.model_fields)
+    answer_only = {"url"} if model in (data.Feature, data.Task) else set()
+    assert set(record.model_fields) >= set(model.model_fields) - answer_only
+    for name in answer_only:
+        assert name not in record.model_fields
     for name, field in model.model_fields.items():
+        if name in answer_only:
+            continue
         assert record.model_fields[name].annotation == field.annotation, name
 
 

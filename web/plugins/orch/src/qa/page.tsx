@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
-import { useLocatedProject, usePageProject } from "../hooks";
+import { isMissingError, useLocatedProject, usePageProject } from "../hooks";
 import { messageOf } from "../json";
 import { LocatedChoice } from "../located";
 import { type QuestionThread, questionThreadOf } from "../model";
@@ -24,7 +24,9 @@ export function QuestionPageView({
 }) {
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [failed, setFailed] = useState(false);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `question:${questionKey}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
 	const page = usePageProject(ctx, "questions/$key", search);
 	const located = useLocatedProject(ctx, "question", questionKey, search, failed);
 	const ready =
@@ -35,10 +37,10 @@ export function QuestionPageView({
 		located.project !== "";
 	const project = page.error !== null ? "" : located.project;
 	useEffect(() => {
-		if (error !== null && found === null) {
-			setFailed(true);
+		if (error !== null && found === null && isMissingError(error)) {
+			setFailedKey(attempt);
 		}
-	}, [error, found]);
+	}, [error, found, attempt]);
 	const liveProject = useRef(project);
 	liveProject.current = project;
 	const openedWith = useRef<string | null>(null);

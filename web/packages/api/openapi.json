@@ -11690,8 +11690,7 @@
               "task",
               "feature",
               "question",
-              "action",
-              "session"
+              "action"
             ],
             "title": "Kind",
             "type": "string"
@@ -11719,7 +11718,7 @@
           },
           "title": {
             "default": "",
-            "description": "What it is called, in a line (the session's task, or its agent).",
+            "description": "What it is called, in a line.",
             "title": "Title",
             "type": "string"
           }
@@ -14738,12 +14737,6 @@
             "description": "How it is shown (e.g. udl).",
             "minLength": 1,
             "title": "Title",
-            "type": "string"
-          },
-          "updated_at": {
-            "description": "When the project last changed (the default project is the newest change, 45.39).",
-            "format": "date-time",
-            "title": "Updated At",
             "type": "string"
           }
         },

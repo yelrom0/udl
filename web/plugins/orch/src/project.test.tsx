@@ -112,8 +112,8 @@ describe("the chosen project (45.12)", () => {
 				projects: [{ name: "zebra" }, { title: "No name" }, { name: "alpha", title: "Alpha" }],
 			}),
 		).toEqual([
-			{ name: "alpha", title: "Alpha", updatedAt: "" },
-			{ name: "zebra", title: "zebra", updatedAt: "" },
+			{ name: "alpha", title: "Alpha" },
+			{ name: "zebra", title: "zebra" },
 		]);
 		expect(projectsOf(null)).toEqual([]);
 	});
