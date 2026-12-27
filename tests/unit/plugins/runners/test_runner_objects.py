@@ -30,7 +30,12 @@ from udl.plugins.apps.orch.chat import ChatInfo
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
 from udl.plugins.runners.base import SessionSpec, TurnEnded, TurnReason
-from udl.plugins.runners.manage import Harnesses
+from udl.plugins.runners.manage import (
+    Harnesses,
+    LogoutRunnerRequest,
+    RenameSignInRequest,
+)
+from udl.plugins.runners.records import SignIn
 
 
 class Hosts:
@@ -251,6 +256,68 @@ async def test_a_second_change_keeps_both_retired_objects(hosts: Hosts) -> None:
         assert any(
             isinstance(event, TurnEnded) and event.reason is TurnReason.DONE for event in said
         ), (ref, said)
+
+
+@pytest.mark.parametrize("way", ["settings", "rename", "logout"])
+@pytest.mark.parametrize("running", [0, 1, 2])
+async def test_a_replaced_runner_is_closed_only_when_its_last_session_ends(
+    hosts: Hosts, tmp_path: Path, way: str, running: int
+) -> None:
+    sign_in = "One" if way == "rename" else "Default"
+    if way == "rename":
+        await hosts.service.db.upsert_record(
+            SignIn(
+                machine="local",
+                harness="per-object",
+                name="One",
+                folder=str(tmp_path / "signins" / "s-1"),
+            )
+        )
+    old = await hosts.harnesses.runner("local", "per-object", sign_in)
+    refs = [await old.start(SessionSpec(cwd="/w")) for _ in range(running)]
+    for ref in refs:
+        hosts.harnesses.started("local", "per-object", ref.id, on=old, sign_in=sign_in)
+    if way == "settings":
+        await hosts.service.set_plugin_settings(
+            SetPluginSettingsRequest(name="per-object", values={"answer": "changed"})
+        )
+        new = await hosts.harnesses.runner("local", "per-object", sign_in)
+    elif way == "rename":
+        await hosts.harnesses.rename_sign_in(
+            RenameSignInRequest(
+                host="local", runner="per-object", name="One", new_name="Two"
+            )
+        )
+        new = await hosts.harnesses.runner("local", "per-object", "Two")
+    else:
+        await hosts.harnesses.logout(
+            LogoutRunnerRequest(host="local", runner="per-object", confirm="local/per-object")
+        )
+        new = await hosts.harnesses.runner("local", "per-object", sign_in)
+    assert new is not old
+    if running == 0:
+        assert old.close_calls == 1
+        assert hosts.harnesses.retired("local", "per-object") is False
+    else:
+        assert old.close_calls == 0
+        assert hosts.harnesses.retired("local", "per-object") is True
+        for ref in refs:
+            mine = await hosts.harnesses.runner_for("local", "per-object", ref.id)
+            assert mine is old
+            said = [event async for event in mine.send(ref, "go")]
+            assert any(
+                isinstance(event, TurnEnded) and event.reason is TurnReason.DONE
+                for event in said
+            ), said
+        for ref in refs:
+            hosts.harnesses.ended("local", "per-object", ref.id)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert old.close_calls == 1
+        assert hosts.harnesses.retired("local", "per-object") is False
+    await hosts.harnesses.stop()
+    assert old.close_calls == 1
+    assert new.close_calls == 1
 
 
 async def test_a_tests_runner_is_never_a_real_one(hosts: Hosts) -> None:

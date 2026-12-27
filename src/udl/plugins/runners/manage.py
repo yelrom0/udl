@@ -17,9 +17,9 @@ the program is here or on another machine.
 # System Imports
 import asyncio
 import contextlib
+import logging
 import re
 import secrets
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -98,6 +98,9 @@ MODELS_TTL = timedelta(minutes=10)
 """How long harness health and models are remembered (45.38)."""
 
 
+log = logging.getLogger(__name__)
+
+
 @dataclass
 class _Made:
     """One runner object, what it was made from, and the sessions it is on (27.7)."""
@@ -107,6 +110,8 @@ class _Made:
     host: Host | None
     """The host it was made for, None for an object kept only for a session it started."""
     sessions: set[str] = field(default_factory=set[str])
+    closed: bool = False
+    """Whether close() has already been called on this object."""
 
 
 class _Model(BaseModel):
@@ -452,6 +457,8 @@ class Harnesses:
         second object would not find the session the first one started."""
         self._retired: dict[tuple[str, str, str], list[_Made]] = {}
         """The objects a change replaced, in order, each kept while its sessions run."""
+        self._closing: set[asyncio.Task[None]] = set()
+        """Tasks closing retired objects whose last session has ended."""
         self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
         """One lock per (host, runner, sign-in): two callers that arrive together make one."""
         self._sign_in_checks: dict[tuple[str, str, str], RunnerHealth] = {}
@@ -640,8 +647,7 @@ class Harnesses:
         # back for their turns and their stop: a session started before the change ends on the
         # object it began on, and a new session begins on the new one.)
         if kept is not None:
-            await kept.runner.close()
-            self._retired.setdefault(key, []).append(kept)
+            await self._retire(key, kept)
         shell = self._service.hosts.shell_of(found)
         if sign_in != "Default":
             record = await self._sign_in_record(host, name, sign_in)
@@ -752,16 +758,49 @@ class Harnesses:
         for key in list(self._sessions):
             if key[:2] == (host, runner):
                 self._sessions[key].discard(session)
+                gone: list[_Made] = []
+                kept: list[_Made] = []
                 for made in self._retired.get(key, ()):
                     made.sessions.discard(session)
-                if not self._sessions.get(key):
-                    self._retired.pop(key, None)
+                    if made.sessions:
+                        kept.append(made)
+                    else:
+                        gone.append(made)
+                if kept:
+                    self._retired[key] = kept
                 else:
-                    self._retired[key] = [
-                        made for made in self._retired.get(key, ()) if made.sessions
-                    ]
-                    if not self._retired[key]:
-                        self._retired.pop(key, None)
+                    self._retired.pop(key, None)
+                for made in gone:
+                    self._schedule_close(made)
+
+    async def _retire(self, key: tuple[str, str, str], made: _Made) -> None:
+        """Keep an object with running sessions for them, or close it at once."""
+        if made.sessions:
+            self._retired.setdefault(key, []).append(made)
+            return
+        await self._close_once(made)
+
+    async def _close_once(self, made: _Made) -> None:
+        """Close an object once."""
+        if made.closed:
+            return
+        made.closed = True
+        await made.runner.close()
+
+    def _schedule_close(self, made: _Made) -> None:
+        """Close an object whose last session has ended, keeping the task for stop()."""
+        if made.closed:
+            return
+
+        async def closing() -> None:
+            try:
+                await self._close_once(made)
+            except Exception as error:  # noqa: BLE001 - (a close failure must not be lost)
+                log.warning("Could not close a retired runner: %s", error)
+
+        task = asyncio.create_task(closing(), name="udl close retired runner")
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     def retired(self, host: str, runner: str, sign_in: str = "Default") -> bool:
         """Whether a replaced object is still kept for its running sessions (27.7)."""
@@ -1479,7 +1518,7 @@ class Harnesses:
             )
         runner = await self.runner(request.host, request.runner, request.sign_in)
         await runner.logout()
-        await runner.close()
+        await self._close_sign_in_runner(request.host, request.runner, request.sign_in)
         if request.sign_in != "Default":
             record = await self._sign_in_record(request.host, request.runner, request.sign_in)
             await self._records().save(
@@ -1552,11 +1591,11 @@ class Harnesses:
             self._forget_runner(running.host, running.runner)
 
     async def _close_sign_in_runner(self, host: str, runner: str, sign_in: str) -> None:
-        """Close the current runner object of one sign-in, if there is one."""
+        """Retire or close the current runner object of one sign-in, if there is one."""
         key = (host, runner, sign_in)
         kept = self._runners.pop(key, None)
         if kept is not None:
-            await kept.runner.close()
+            await self._retire(key, kept)
 
     async def stop(self) -> None:
         """End every sign-in that is running and close every runner (the service is going
@@ -1569,12 +1608,22 @@ class Harnesses:
             return_exceptions=True,
         )
         for made in list(self._runners.values()):
-            await made.runner.close()
+            try:
+                await self._close_once(made)
+            except Exception as error:  # noqa: BLE001 - (still close the rest)
+                log.warning("Could not close a runner: %s", error)
         self._runners.clear()
         for retired in self._retired.values():
             for made in retired:
-                await made.runner.close()
+                try:
+                    await self._close_once(made)
+                except Exception as error:  # noqa: BLE001 - (still close the rest)
+                    log.warning("Could not close a retired runner: %s", error)
         self._retired.clear()
+        closing = list(self._closing)
+        if closing:
+            await asyncio.gather(*closing, return_exceptions=True)
+        self._closing.clear()
 
 
 class _Ended:
