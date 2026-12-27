@@ -73,6 +73,8 @@ from udl.plugins.integrations.github.client import (
     GitHubClient,
     MergeMethod,
     PullStateFilter,
+    check_reference,
+    check_sha,
     new_client,
     repo_name,
     web_base,
@@ -1282,6 +1284,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         self, account: AccountHandle[GitHubOptions], request: GetCommitRequest
     ) -> CommitInfo:
         """Read one commit: its message, its author and when it was committed."""
+        check_sha(request.sha)
         client = await self._client(account)
         repo = _wanted(account.options, request.repo)
         return CommitInfo.of(repo, request.sha, await client.get_commit(repo, request.sha))
@@ -1298,6 +1301,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         self, account: AccountHandle[GitHubOptions], request: GetBranchRequest
     ) -> BranchInfo:
         """Read one branch: the commit at its head."""
+        check_reference(request.branch)
         client = await self._client(account)
         repo = _wanted(account.options, request.repo)
         return BranchInfo.of(repo, await client.get_branch(repo, request.branch))
@@ -1318,6 +1322,8 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         client = await self._client(account)
         repo = _wanted(account.options, request.repo)
         ref = request.ref
+        if ref:
+            check_reference(ref, "ref")
         if not ref:
             owner, _, name = repo.partition("/")
             ref = (await client.get_repo(owner, name)).default_branch

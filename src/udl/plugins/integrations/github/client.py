@@ -98,6 +98,7 @@ A_MINUTE: Final = 60.0
 # A repository, as GitHub names one: an owner, a slash, a name (no more, so nothing can climb
 # out of /repos/ with a ".." segment or reach another endpoint).
 _REPO: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+_SHA: Final = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 _REAUTH_HINT: Final = (
     "GitHub refused the token: check it is current, and that it may write pull requests to the "
@@ -160,6 +161,36 @@ def web_base(api_url: str | None) -> str:
         return api[: -len("/api/v3")]
     parts = urlsplit(api)
     return f"{parts.scheme}://{parts.netloc}"
+
+
+def safe_reference(value: str) -> bool:
+    """Whether a branch, path or fragment is safe to put in a GitHub address: no leading `/`,
+    `..`, `%`, `?`, `#` or control character."""
+    if value.startswith("/"):
+        return False
+    if any(character in value for character in ("..", "?", "#", "%")):
+        return False
+    return not any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
+def check_sha(sha: str) -> str:
+    """`sha` as a commit sha (7 to 40 hex digits), checked; raises ConfigError otherwise."""
+    if _SHA.fullmatch(sha) is None:
+        raise ConfigError(
+            f"{sha!r} is not a commit sha: it is 7 to 40 hex digits",
+            hint="Check the commit's sha.",
+        )
+    return sha
+
+
+def check_reference(value: str, what: str = "branch") -> str:
+    """`value` as a safe branch or ref, checked; raises ConfigError otherwise."""
+    if not safe_reference(value):
+        raise ConfigError(
+            f"{value!r} is not a safe {what} name",
+            hint="Check the name: no leading /, .., %, ? or #.",
+        )
+    return value
 
 
 def repo_name(repo: str) -> str:
@@ -281,7 +312,9 @@ class GitHubClient:
 
     async def get_commit(self, repo: str, sha: str) -> GhCommit:
         """One commit (GET /repos/{repo}/commits/{sha}): who committed it, and when."""
-        return await self._get(f"/repos/{repo_name(repo)}/commits/{sha}", GhCommit)
+        return await self._get(
+            f"/repos/{repo_name(repo)}/commits/{check_sha(sha)}", GhCommit
+        )
 
     async def get_issue(self, repo: str, number: int) -> GhIssue:
         """One issue (GET /repos/{repo}/issues/{number})."""
@@ -289,12 +322,12 @@ class GitHubClient:
 
     async def get_branch(self, repo: str, branch: str) -> GhBranch:
         """One branch (GET /repos/{repo}/branches/{branch})."""
-        quoted = quote(branch, safe="/")
+        quoted = quote(check_reference(branch), safe="/")
         return await self._get(f"/repos/{repo_name(repo)}/branches/{quoted}", GhBranch)
 
     async def list_paths(self, repo: str, ref: str) -> GhTree:
         """The files of a branch or commit (GET /repos/{repo}/git/trees/{ref}?recursive=1)."""
-        quoted = quote(ref, safe="/")
+        quoted = quote(check_reference(ref, "ref"), safe="/")
         path = f"/repos/{repo_name(repo)}/git/trees/{quoted}?recursive=1"
         return await self._get(path, GhTree)
 

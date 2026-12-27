@@ -19,6 +19,9 @@ from urllib.parse import urlsplit
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
+# Local Imports
+from udl.plugins.integrations.github.client import safe_reference
+
 __all__ = [
     "BRANCH_PREFIXES",
     "BranchAnswer",
@@ -258,14 +261,6 @@ class ParsedFile:
     """The file's path in the repository."""
     fragment: str = ""
     """The part after `#` (a line number or range), when it has one."""
-
-
-def safe_reference(value: str) -> bool:
-    """Whether a branch, path or fragment is safe to put in a GitHub address: no `..`, `?`,
-    `#` or control character."""
-    if any(character in value for character in ("..", "?", "#")):
-        return False
-    return not any(ord(character) < 32 or ord(character) == 127 for character in value)
 
 
 def parse_commit(text: str) -> str | None:

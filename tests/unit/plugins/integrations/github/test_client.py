@@ -1136,3 +1136,25 @@ async def test_an_error_that_is_not_retryable_is_not_retried_at_all() -> None:
 
     with pytest.raises(DoesNotExist):
         await client.get_pull(REPO, 7)
+
+
+@pytest.mark.parametrize(
+    "value", ["feat/..", "/feat/x", "feat%2e/x", "feat?x", "feat#x", "feat/x\x00"]
+)
+async def test_a_branch_or_ref_with_an_unsafe_name_is_refused(
+    client: GitHubClient, gh: FakeGitHub, value: str
+) -> None:
+    with pytest.raises(ConfigError):
+        await client.get_branch(REPO, value)
+    with pytest.raises(ConfigError):
+        await client.list_paths(REPO, value)
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "g" * 7, "a" * 41, "abc123/../x"])
+async def test_a_commit_sha_that_is_not_7_to_40_hex_is_refused(
+    client: GitHubClient, gh: FakeGitHub, sha: str
+) -> None:
+    with pytest.raises(ConfigError):
+        await client.get_commit(REPO, sha)
+    assert gh.calls == []

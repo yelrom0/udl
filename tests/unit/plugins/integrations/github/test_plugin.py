@@ -855,3 +855,23 @@ async def test_its_state_is_the_etags_and_the_pulls_it_saw(
     assert cursor.checks_etag is not None
     assert cursor.comments_etag is not None
     assert cursor.checks != ""
+
+
+@pytest.mark.parametrize(
+    "value", ["feat/..", "/feat/x", "feat%2e/x", "feat?x", "feat#x"]
+)
+async def test_the_operations_refuse_an_unsafe_branch_or_ref(
+    github: GitHubIntegration, value: str
+) -> None:
+    with pytest.raises(ConfigError):
+        await github.get_branch(handle(), GetBranchRequest(repo=REPO, branch=value))
+    with pytest.raises(ConfigError):
+        await github.list_paths(handle(), ListPathsRequest(repo=REPO, ref=value))
+
+
+@pytest.mark.parametrize("sha", ["abc", "g" * 7, "a" * 41])
+async def test_the_operation_refuses_a_sha_that_is_not_7_to_40_hex(
+    github: GitHubIntegration, sha: str
+) -> None:
+    with pytest.raises(ConfigError):
+        await github.get_commit(handle(), GetCommitRequest(repo=REPO, sha=sha))
