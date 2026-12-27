@@ -25,6 +25,7 @@ from fnmatch import fnmatch
 from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
@@ -256,6 +257,9 @@ from udl.plugins.apps.orch.models import (
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
+    Located,
+    LocatedKeys,
+    LocateRequest,
     ManagerVerdict,
     MarkAnswersSeenRequest,
     Mention,
@@ -1570,6 +1574,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "search": _filtered_project_resource,
     "list_agents": _filtered_project_resource,
     "list_projects": _anywhere_resource,
+    "locate": _anywhere_resource,
     "find_links": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
@@ -2287,6 +2292,12 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Find tasks by a word of their key or title, or by a tag",
                 hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "search"), arguments=("query",)),
+            ),
+            cls.operation(
+                "locate",
+                title="Find which project a key is in",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "locate"), arguments=("kind", "key")),
             ),
             cls.operation(
                 "get_task",
@@ -4807,7 +4818,12 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.TaskRecords(self.records).tasks(project)
             if read.allows(_task_resource_of(one))
         ]
-        shapes = [as_shape(Feature, one) for one in found]
+        shapes = [
+            as_shape(Feature, one).model_copy(
+                update={"url": self._url_for("features", project, one.key)}
+            )
+            for one in found
+        ]
         if request.brief:
             shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Features(
@@ -4831,12 +4847,19 @@ class Orch(AppPlugin[OrchSettings]):
         ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
+        url = self._url_for("features", project, found.key)
         return FeatureInfo(
-            feature=as_shape(Feature, found),
-            tasks=[as_shape(Task, one) for one in tasks],
+            feature=as_shape(Feature, found).model_copy(update={"url": url}),
+            tasks=[
+                as_shape(Task, one).model_copy(
+                    update={"url": self._url_for("tasks", project, one.key)}
+                )
+                for one in tasks
+            ],
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             totals=Totals.of(tasks),
+            url=url,
         )
 
     async def set_feature(self, request: SetFeatureRequest) -> Feature:
@@ -4855,7 +4878,10 @@ class Orch(AppPlugin[OrchSettings]):
             found = stored.Feature(project=project, key=request.key, **given)
         else:
             found = found.model_copy(update=given)
-        return as_shape(Feature, await features.save_feature(found))
+        saved = await features.save_feature(found)
+        return as_shape(Feature, saved).model_copy(
+            update={"url": self._url_for("features", saved.project, saved.key)}
+        )
 
     async def progress(self, request: ProgressRequest) -> Progress:
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
@@ -4904,7 +4930,10 @@ class Orch(AppPlugin[OrchSettings]):
                 for task in found
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
-        shapes = [as_shape(Task, one) for one in found]
+        shapes = [
+            as_shape(Task, one).model_copy(update={"url": self._url_for("tasks", project, one.key)})
+            for one in found
+        ]
         if request.brief:
             shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Tasks(project=project, tasks=shapes, brief=request.brief)
@@ -4944,6 +4973,44 @@ class Orch(AppPlugin[OrchSettings]):
             ],
         )
 
+    async def locate(self, request: LocateRequest) -> LocatedKeys:
+        """Where a bare link's key is, over the projects the caller may read (45.39): one read,
+        and a project the caller may not see is never mentioned."""
+        read = await self._read_filter()
+        found: list[Located] = []
+        if request.kind == "session":
+            try:
+                session_id = UUID(request.key)
+            except ValueError:
+                return LocatedKeys(found=[])
+            session = await stored.SessionRecords(self.records).session(session_id)
+            if session is not None and read.may_see(f"project:{session.project}"):
+                found.append(
+                    Located(
+                        project=session.project,
+                        key=str(session.id),
+                        title=session.task or session.agent,
+                    )
+                )
+            return LocatedKeys(found=found)
+        query = RecordQuery(where={"key": request.key})
+        if request.kind == "task":
+            records: Sequence[
+                stored.Task | stored.Feature | stored.Question | stored.HumanAction
+            ] = await self.records.list(stored.Task, query)
+        elif request.kind == "feature":
+            records = await self.records.list(stored.Feature, query)
+        elif request.kind == "question":
+            records = await self.records.list(stored.Question, query)
+        else:
+            records = await self.records.list(stored.HumanAction, query)
+        for one in records:
+            if not read.may_see(f"project:{one.project}"):
+                continue
+            found.append(Located(project=one.project, key=one.key, title=one.title))
+        found.sort(key=lambda one: one.project)
+        return LocatedKeys(found=found)
+
     async def get_task(self, request: GetTaskRequest) -> TaskInfo:
         """A task, with its feature, its links, its notes and its open questions."""
         project = await self._project(request.project)
@@ -4952,13 +5019,15 @@ class Orch(AppPlugin[OrchSettings]):
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
         last_push = await self._last_push(project, found.key)
+        url = self._url_for("tasks", project, found.key)
         return TaskInfo(
-            task=as_shape(Task, found),
+            task=as_shape(Task, found).model_copy(update={"url": url}),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
             last_push=last_push,
+            url=url,
         )
 
     async def _last_push(self, project: str, task: str) -> LastPush | None:
@@ -5033,7 +5102,10 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.size is not None:
             await self._may_size(found, sized=request.size)
-        return as_shape(Task, await tasks.save_task(found))
+        saved = await tasks.save_task(found)
+        return as_shape(Task, saved).model_copy(
+            update={"url": self._url_for("tasks", saved.project, saved.key)}
+        )
 
     async def _may_size(self, task: stored.Task, *, sized: Size) -> None:
         """Whether the caller may set a task's size (26.8): udl and a person may; an agent only
@@ -5089,7 +5161,9 @@ class Orch(AppPlugin[OrchSettings]):
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
             await self._drop_task_volumes(project, moved.key)
-        return as_shape(Task, moved)
+        return as_shape(Task, moved).model_copy(
+            update={"url": self._url_for("tasks", moved.project, moved.key)}
+        )
 
     async def _drop_task_volumes(self, project: str, key: str) -> None:
         """Remove a finished task's container cache volumes in the background, per host."""
@@ -5187,7 +5261,15 @@ class Orch(AppPlugin[OrchSettings]):
             author="udl",
         )
         saved = await tasks.save_all(pieces, also=[note])
-        return Tasks(project=project, tasks=[as_shape(Task, one) for one in saved])
+        return Tasks(
+            project=project,
+            tasks=[
+                as_shape(Task, one).model_copy(
+                    update={"url": self._url_for("tasks", project, one.key)}
+                )
+                for one in saved
+            ],
+        )
 
     async def add_link(self, request: AddLinkRequest) -> Link:
         """Link something to a feature or a task (one URL is one link: adding it
@@ -5692,7 +5774,9 @@ class Orch(AppPlugin[OrchSettings]):
                 ReportWritten(project=project, author=author, id=str(saved.id)),
                 dedupe_key=str(saved.id),
             )
-        return as_shape(AgentReportInfo, saved)
+        return as_shape(AgentReportInfo, saved).model_copy(
+            update={"url": self._url_for("agents", project)}
+        )
 
     async def reports(self, request: ReportsRequest) -> Reports:
         """Supervisor reports, newest first, in pages (45.33), for one project or for every
@@ -5725,7 +5809,12 @@ class Orch(AppPlugin[OrchSettings]):
         )
         return Reports(
             project=request.project,
-            reports=[as_shape(AgentReportInfo, one) for one in page],
+            reports=[
+                as_shape(AgentReportInfo, one).model_copy(
+                    update={"url": self._url_for("agents", one.project)}
+                )
+                for one in page
+            ],
             total=total,
             newer=total - filtered if request.until is not None else 0,
             oldest_at=await reports.oldest_at(projects=projects),
@@ -6107,7 +6196,9 @@ class Orch(AppPlugin[OrchSettings]):
             task=request.task,
             assignee=assignee,
         )
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     async def list_actions(self, request: ListActionsRequest) -> Actions:
         """What is to be done, in the order it is due: now, then after, then later."""
@@ -6134,7 +6225,14 @@ class Orch(AppPlugin[OrchSettings]):
         shaped: list[Action] = []
         for one in found:
             said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
+            shaped.append(
+                _action(one).model_copy(
+                    update={
+                        "notes": await self._note_infos(said),
+                        "url": self._url_for("actions", project, anchor=one.key),
+                    }
+                )
+            )
         return Actions(project=project, actions=shaped)
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
@@ -6156,7 +6254,9 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Clear an outage or set another model on the agent's page.",
                 ) from None
             raise
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     async def drop_action(self, request: DropActionRequest) -> Action:
         """Drop something that is not going to be done, with the reason."""
@@ -6176,7 +6276,9 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Clear an outage or set another model on the agent's page.",
                 ) from None
             raise
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     # -- questions (28.1) ----------------------------------------------------------------------
 
@@ -6201,7 +6303,9 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def block(self, request: BlockRequest) -> Question:
         """Say that only a person can do this (28.1): `orch_ask`, blocking."""
@@ -6215,7 +6319,9 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def answer(self, request: AnswerRequest) -> Question:
         """Answer a question: the answer is written as a `decision` note on every task and
@@ -6242,7 +6348,9 @@ class Orch(AppPlugin[OrchSettings]):
             by=_principal(),
             clock=self.clock,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def reply(self, request: ReplyRequest) -> Message:
         """Add a follow-up to a question's thread, from either side.
@@ -6326,7 +6434,15 @@ class Orch(AppPlugin[OrchSettings]):
             for one in all_questions
             if read.allows(_task_resource_or_project(one.project, one.task, resources))
         ]
-        return Questions(project=project, questions=[_question(one) for one in found])
+        return Questions(
+            project=project,
+            questions=[
+                _question(one).model_copy(
+                    update={"url": self._url_for("questions", project, one.key)}
+                )
+                for one in found
+            ],
+        )
 
     async def get_question(self, request: GetQuestionRequest) -> AQuestion:
         """One question with everything about it: its thread, and the tasks and features it
@@ -6339,12 +6455,14 @@ class Orch(AppPlugin[OrchSettings]):
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
+        url = self._url_for("questions", project, found.key)
         return AQuestion(
-            question=_question(found),
+            question=_question(found).model_copy(update={"url": url}),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
             notes=await self._note_infos(notes),
+            url=url,
         )
 
     async def _asker(self, key: str, *, project: str) -> str:
@@ -8528,6 +8646,24 @@ class Orch(AppPlugin[OrchSettings]):
             f"Which repo? {task.project!r} has {len(every)}",
             hint="Name the task's repo.",
         )
+
+    def _url_for(
+        self, page: str, project: str, key: str | None = None, anchor: str | None = None
+    ) -> str | None:
+        """A page of this project on the hub's public address, or None when it has none (45.39)."""
+        service = self.service
+        if service is None:
+            return None
+        base = service.settings.hub.public_url
+        if base is None:
+            return None
+        workspace = service.workspace or "default"
+        path = f"/ui/w/{quote(workspace, safe='')}/p/orch/{page}"
+        if key is not None:
+            path += f"/{quote(key, safe='')}"
+        query = f"?project={quote(project, safe='')}"
+        suffix = f"#{quote(anchor, safe='')}" if anchor else ""
+        return f"{str(base).rstrip('/')}{path}{query}{suffix}"
 
     async def _project(self, project: str | None) -> str:
         """The project an operation is of: `project`, or the only one udl has. Raises NotAllowed

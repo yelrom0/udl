@@ -284,6 +284,18 @@
             },
             "title": "Thread",
             "type": "array"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -853,6 +865,18 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           },
           "when": {
             "$ref": "#/components/schemas/ActionWhen",
@@ -1684,6 +1708,18 @@
             "minLength": 1,
             "title": "Text",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -6380,6 +6416,18 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -6425,6 +6473,18 @@
           "totals": {
             "$ref": "#/components/schemas/Totals",
             "description": "The feature's points: what its tasks come to (26.8)."
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -11615,6 +11675,78 @@
         "title": "ListTasksRequest",
         "type": "object"
       },
+      "LocateRequest": {
+        "additionalProperties": false,
+        "description": "Finding which project a key is in, over every project the caller may read (45.39).",
+        "properties": {
+          "key": {
+            "description": "The key to find.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What kind of key it is.",
+            "enum": [
+              "task",
+              "feature",
+              "question",
+              "action",
+              "session"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "LocateRequest",
+        "type": "object"
+      },
+      "Located": {
+        "additionalProperties": false,
+        "description": "One project a key was found in (45.39).",
+        "properties": {
+          "key": {
+            "description": "Its key within that project.",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it is in."
+          },
+          "title": {
+            "default": "",
+            "description": "What it is called, in a line (the session's task, or its agent).",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "key"
+        ],
+        "title": "Located",
+        "type": "object"
+      },
+      "LocatedKeys": {
+        "additionalProperties": false,
+        "description": "Where a key was found (45.39): one, several, or none.",
+        "properties": {
+          "found": {
+            "description": "The matches, by project name; a project the caller may not read is never here.",
+            "items": {
+              "$ref": "#/components/schemas/Located"
+            },
+            "title": "Found",
+            "type": "array"
+          }
+        },
+        "title": "LocatedKeys",
+        "type": "object"
+      },
       "LockedAccount": {
         "additionalProperties": false,
         "description": "An account whose sign-in is locked now.",
@@ -15486,6 +15618,18 @@
             "description": "Who it is asked of: an agent's name (its manager), or `humans`.",
             "title": "To",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -23228,6 +23372,18 @@
             "title": "Updated By",
             "type": "string"
           },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task's page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
+          },
           "worktree": {
             "anyOf": [
               {
@@ -23304,6 +23460,18 @@
           "task": {
             "$ref": "#/components/schemas/Task",
             "description": "The task itself."
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its page on the hub, when udl has a public address (45.39).",
+            "title": "Url"
           }
         },
         "required": [
@@ -40271,6 +40439,103 @@
           }
         ],
         "summary": "Tests an agent of udl started in its own terminal that udl found (63.8).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/locate": {
+      "post": {
+        "description": "Where a bare link's key is, over the projects the caller may read (45.39): one read,\nand a project the caller may not see is never mentioned.",
+        "operationId": "orch_locate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocatedKeys"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Where a bare link's key is, over the projects the caller may read (45.39): one read,",
         "tags": [
           "orch"
         ]
