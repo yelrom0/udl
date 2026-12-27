@@ -30,6 +30,14 @@ describe("Breadcrumbs", () => {
 		expect(container.firstChild).toBeNull();
 	});
 
+	it("draws crumbs without a way back", () => {
+		render(
+			<Breadcrumbs crumbs={[{ label: "Settings", href: "/ui/settings" }, { label: "One" }]} />,
+		);
+		expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: /←/ })).toBeNull();
+	});
+
 	it("shortens middle crumbs on a narrow screen and follows changes", () => {
 		const listeners: (() => void)[] = [];
 		const query = {
@@ -42,6 +50,7 @@ describe("Breadcrumbs", () => {
 		try {
 			const { unmount } = render(
 				<Breadcrumbs
+					back={{ label: "Dashboard", href: "/ui/" }}
 					crumbs={[
 						{ label: "Settings", href: "/ui/settings" },
 						{ label: "Accounts", href: "/ui/accounts" },
