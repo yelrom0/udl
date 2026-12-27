@@ -85,7 +85,7 @@ describe("waiting lines and links", () => {
 		]);
 	});
 
-	it("builds each line's page address in its workspace", () => {
+	it("names the line's project in every kind of page address", () => {
 		const base: WaitingLine = {
 			workspace: "beta",
 			kind: "question",
@@ -96,20 +96,45 @@ describe("waiting lines and links", () => {
 			since: null,
 			task: null,
 		};
-		expect(waitingHref(base)).toBe("/ui/w/beta/p/orch/questions/Q-1");
-		expect(waitingHref({ ...base, kind: "merge", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/merge#merge-1.1",
-		);
-		expect(waitingHref({ ...base, kind: "merge", task: null })).toBe("/ui/w/beta/p/orch/merge");
-		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/actions#A-1",
-		);
-		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: null })).toBe(
-			"/ui/w/beta/p/orch/actions#A-1",
-		);
-		expect(
-			waitingHref({ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null }),
-		).toBe("/ui/w/beta/p/orch/actions#A-1");
+		const cases: readonly [WaitingLine, string][] = [
+			[base, "/ui/w/beta/p/orch/questions/Q-1?project=p"],
+			[{ ...base, kind: "merge", task: "1.1" }, "/ui/w/beta/p/orch/merge?project=p#merge-1.1"],
+			[{ ...base, kind: "merge", task: null }, "/ui/w/beta/p/orch/merge?project=p"],
+			[
+				{ ...base, kind: "action", key: "A-1", task: "1.1" },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "action", key: "A-1", task: null },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null },
+				"/ui/w/beta/p/orch/actions?project=p#A-1",
+			],
+			[
+				{ ...base, kind: "answer", key: "T-1", owner_kind: "task", task: null },
+				"/ui/w/beta/p/orch/tasks/T-1?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "F-1", owner_kind: "feature", task: null },
+				"/ui/w/beta/p/orch/features/F-1?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "Q-2", owner_kind: "question", task: null },
+				"/ui/w/beta/p/orch/questions/Q-2?project=p",
+			],
+			[
+				{ ...base, kind: "answer", key: "X-1", owner_kind: "unknown", task: null },
+				"/ui/w/beta/p/orch/inbox?project=p",
+			],
+			[{ ...base, kind: "task", task: "1.1" }, "/ui/w/beta/p/orch/tasks/1.1?project=p"],
+			[{ ...base, kind: "other", task: null }, "/ui/w/beta/p/orch/actions?project=p"],
+			[{ ...base, project: "" }, "/ui/w/beta/p/orch/questions/Q-1"],
+		];
+		for (const [line, href] of cases) {
+			expect(waitingHref(line)).toBe(href);
+		}
 	});
 });
 

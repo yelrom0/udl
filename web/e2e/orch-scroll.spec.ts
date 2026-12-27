@@ -134,7 +134,7 @@ test("the bell's to-do link leads to its row on To action, not to /tasks/A-…, 
 	const dialog = page.getByRole("dialog", { name: "What waits on you" });
 	const link = dialog.getByRole("link", { name: /^A-20 / });
 	await expect(link).toBeVisible();
-	await expect(link).toHaveAttribute("href", "/ui/w/default/p/orch/actions#A-20");
+	await expect(link).toHaveAttribute("href", "/ui/w/default/p/orch/actions?project=udl#A-20");
 	const hrefs = await page
 		.locator("a")
 		.evaluateAll((all) => all.map((one) => one.getAttribute("href") ?? ""));

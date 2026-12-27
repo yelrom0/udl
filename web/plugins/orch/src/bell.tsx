@@ -13,7 +13,7 @@ import { HeaderPopout } from "./HeaderPopout";
 import { setQuestionCounts } from "./navCount";
 import { chooseProjectIn, selectedProject } from "./stores/project";
 import { openWorkspace, useWaiting, type WaitingLine, waitingHref } from "./waiting";
-import { workspaceHrefIn } from "./workspace";
+import { workspaceHrefIn, workspaceProjectHref } from "./workspace";
 
 /** How many lines a pop-out shows before "and N more". */
 const MOST = 30;
@@ -154,9 +154,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 	const shownQuestions = questions.slice(0, MOST);
 	const moreQuestions = questions.length - shownQuestions.length;
 	const chosen = selectedProject();
-	const allQuestions = `${workspaceHrefIn(here, "/p/orch/questions")}${
-		chosen === "" ? "" : `?project=${encodeURIComponent(chosen)}`
-	}`;
+	const allQuestions = workspaceProjectHref(here, "/p/orch/questions", chosen);
 
 	return (
 		<div className="flex items-center">
@@ -176,9 +174,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 					<ul className="flex w-full min-w-0 flex-col">
 						<li className="min-w-0">
 							<a
-								href={`${workspaceHrefIn(inboxWorkspace, "/p/orch/inbox")}${
-									inboxProject === "" ? "" : `?project=${encodeURIComponent(inboxProject)}`
-								}`}
+								href={workspaceProjectHref(inboxWorkspace, "/p/orch/inbox", inboxProject)}
 								className="block px-2 py-1 text-sm hover:bg-base-300"
 							>
 								and {more} more

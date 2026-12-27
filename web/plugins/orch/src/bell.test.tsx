@@ -114,12 +114,12 @@ describe("the bell across workspaces", () => {
 		const links = screen.getAllByRole("link");
 		expect(links[0]?.textContent).toContain("Beta blocker");
 		expect(links[0]?.textContent).toContain("beta › p3");
-		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2?project=p3");
 		expect(links[1]?.textContent).toContain("Alpha due");
 		expect(links[1]?.textContent).toContain("alpha › p2");
-		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions#A-1");
+		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions?project=p2#A-1");
 		const merge = links.find((one) => one.textContent?.includes("Beta pull"));
-		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge#merge-1.1");
+		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge?project=p4#merge-1.1");
 
 		fireEvent.click(links[0] as HTMLAnchorElement);
 		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p3");
@@ -320,9 +320,9 @@ describe("the bell across workspaces", () => {
 		});
 		fireEvent.click(screen.getByLabelText("2 things wait on you"));
 		const taskLink = screen.getByRole("link", { name: /29\.1/ });
-		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
+		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1?project=udl");
 		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
-		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
+		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1?project=udl");
 	});
 });
 
@@ -498,7 +498,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(links.some((one) => one.textContent?.includes("An action"))).toBe(false);
 		expect(links[0]?.textContent).toContain("Blocking question");
 		expect(links[1]?.textContent).toContain("Newest question");
-		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-block");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-block?project=p3");
 		expect(links[0]?.textContent).toContain("p3");
 		expect(screen.getByRole("link", { name: "All questions" }).getAttribute("href")).toBe(
 			"/ui/w/default/p/orch/questions?project=p3",

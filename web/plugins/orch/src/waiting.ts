@@ -10,7 +10,7 @@ import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
 import { coalesced } from "./stores/once";
-import { openWorkspace, workspaceHrefIn } from "./workspace";
+import { openWorkspace, workspaceProjectHref } from "./workspace";
 
 export { openWorkspace };
 
@@ -176,7 +176,7 @@ async function readWorkspaceList(): Promise<string[] | null> {
 /** Where a line of the bell goes: its page in its workspace; the click chooses its project
  * (45.12's store of the workspace it goes to). */
 export function waitingHref(line: WaitingLine): string {
-	const base = (path: string): string => workspaceHrefIn(line.workspace, path);
+	const base = (path: string): string => workspaceProjectHref(line.workspace, path, line.project);
 	if (line.kind === "question") {
 		return base(`/p/orch/questions/${encodeURIComponent(line.key)}`);
 	}
