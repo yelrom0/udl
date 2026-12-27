@@ -854,7 +854,6 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         permissions: dict[str, JsonValue] = {
             "contents": "write",
             "pull_requests": "write",
-            "issues": "read",
             "actions": "write",
             "checks": "read",
             "statuses": "read",

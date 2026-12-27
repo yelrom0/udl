@@ -302,7 +302,7 @@ class FakeGitHub:
             "acme/widgets",
             [
                 pull_body("acme/widgets", 7),
-                pull_body("acme/widgets", 8, title="Fix the thing", head="fix/thing", sha="999"),
+                pull_body("acme/widgets", 8, title="Fix the thing", head="fix/thing", sha="9999999"),
             ],
         )
 

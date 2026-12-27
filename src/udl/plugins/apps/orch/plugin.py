@@ -6161,6 +6161,7 @@ class Orch(AppPlugin[OrchSettings]):
         request: dict[str, object],
         *,
         ref: str = "",
+        answer_on_refusal: bool = False,
     ) -> BaseModel | None:
         """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
         has spent its few requests. A successful answer (or a missing one) is cached for a few
@@ -6209,6 +6210,13 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         except DoesNotExist:
             self._remember_github(key, now, None)
+            return None
+        except NotAllowed:
+            if answer_on_refusal:
+                self._remember_github(key, now, None)
+                return None
+            if ref:
+                state.deferred.add(ref)
             return None
         except PluginError, UDLError:
             if ref:
@@ -6616,6 +6624,7 @@ class Orch(AppPlugin[OrchSettings]):
             "github_get_issue",
             self._with_account({"repo": slug, "number": number}, account),
             ref=ref,
+            answer_on_refusal=True,
         )
         if detail is None:
             return None

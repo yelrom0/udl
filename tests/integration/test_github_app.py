@@ -79,6 +79,23 @@ async def connect_app(service: UDLService, fake: FakeGitHub) -> str:
     return str(done.account.id)
 
 
+async def test_the_app_manifest_does_not_ask_for_issues(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": "udl-test", "app_workflows": False},
+        )
+    )
+    assert connection.manifest is not None
+    permissions = connection.manifest["default_permissions"]
+    assert isinstance(permissions, dict)
+    assert "issues" not in permissions
+
+
 @pytest.mark.parametrize(
     ("options", "page"),
     [

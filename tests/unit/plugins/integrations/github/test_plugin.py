@@ -767,7 +767,7 @@ async def test_a_pull_whose_head_moved_is_left_to_the_repository(
                     head_sha="abc1234", state="open", updated_at=pull.updated_at
                 ),
                 "acme/widgets#8": PullCursor(
-                    head_sha="999",
+                    head_sha="9999999",
                     state="open",
                     updated_at=fake.pull_of(REPO, 8).updated_at,
                 ),

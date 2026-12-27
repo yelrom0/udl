@@ -881,3 +881,18 @@ async def test_a_stored_file_link_keeps_the_lines_of_the_reference(
             "https://github.com/acme/widgets/blob/main/src/x.py#L40-L52",
         ),
     ]
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_bare_number_whose_pull_is_missing_and_issue_is_refused_stays_text(
+    references_service: tuple[UDLService, FakeGitHub], status: int
+) -> None:
+    service, fake = references_service
+    fake.fail[f"GET /repos/{REPO}/issues/99"] = status
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": ["#99"]})
+    )
+
+    assert answer.refs == []
+    assert answer.later == []
