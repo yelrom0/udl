@@ -6,8 +6,14 @@ import {
 	specHeadings,
 } from "@udl/ui/markdown";
 import type { UIContext } from "@udl/ui-sdk";
-import { useCallback } from "react";
-import { candidateRefs, linkReferences, type Reference, requestReferences } from "./references";
+import { useCallback, useEffect, useState } from "react";
+import {
+	candidateRefs,
+	linkReferences,
+	onReferencesChanged,
+	type Reference,
+	requestReferences,
+} from "./references";
 
 export { headingsOf, markdownOf, specHeadings };
 export type { MarkdownEntry as Entry } from "@udl/ui/markdown";
@@ -21,8 +27,18 @@ export interface MarkdownProps extends BaseMarkdownProps {
 }
 
 export function Markdown({ ctx, project, repo, ...rest }: MarkdownProps) {
+	const [version, setVersion] = useState(0);
+	useEffect(() => {
+		if (ctx === undefined || project === undefined || project === "") {
+			return;
+		}
+		return onReferencesChanged(ctx, project, () => {
+			setVersion((one) => one + 1);
+		});
+	}, [ctx, project]);
 	const link = useCallback(
 		(root: HTMLElement) => {
+			void version;
 			if (ctx === undefined || project === undefined || project === "") {
 				return;
 			}
@@ -41,7 +57,7 @@ export function Markdown({ ctx, project, repo, ...rest }: MarkdownProps) {
 				alive = false;
 			};
 		},
-		[ctx, project, repo],
+		[ctx, project, repo, version],
 	);
 	return <BaseMarkdown {...rest} linkReferences={ctx === undefined ? undefined : link} />;
 }
