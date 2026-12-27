@@ -56,7 +56,6 @@ from udl.errors import (
     DoesNotExist,
     InUse,
     InvalidFilter,
-    MissingSecretError,
     NotAllowed,
     PluginError,
     TemplateFailed,
@@ -547,7 +546,7 @@ async def test_a_kept_secret_the_store_lost_is_refused(service: UDLService) -> N
     kept = saved.options["secret_headers"]["X"]
     await service.secrets.delete_prefix(SecretRef.of("actions", saved.id))
 
-    with pytest.raises(MissingSecretError, match="no actions"):
+    with pytest.raises(ConfigError, match="no actions"):
         await action(
             service,
             "hook",

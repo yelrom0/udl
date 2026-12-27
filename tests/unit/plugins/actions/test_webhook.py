@@ -30,7 +30,7 @@ from pydantic import SecretStr
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
-from udl.errors import ActionFailed, Cancelled, ConfigError, MissingSecretError, SecretStoreError
+from udl.errors import ActionFailed, Cancelled, ConfigError, SecretStoreError
 from udl.plugins.actions.base import ActionContext, RunLog
 from udl.plugins.actions.webhook import MAX_BODY, WebhookAction
 from udl.plugins.secrets.base import SecretRef
@@ -138,7 +138,7 @@ async def test_a_secret_header_may_be_given_as_it_is(plugin: WebhookAction) -> N
 
 
 async def test_a_secret_the_store_has_lost_fails_the_run(plugin: WebhookAction) -> None:
-    with pytest.raises(MissingSecretError, match="secret store has no"):
+    with pytest.raises(ActionFailed, match="secret store has no"):
         await run(plugin, secret_headers={"X-Key": {"secret": "actions/gone/x"}})
 
 
