@@ -3038,10 +3038,10 @@ class Orch(AppPlugin[OrchSettings]):
         for value in sorted(missing):
             ref = models_seen.model_ref(value)
             found_sessions: list[stored.AgentSession] = []
-            for field in ("model", "switched_from"):
+            for field_name in ("model", "switched_from"):
                 found_sessions.extend(
                     await self.records.list(
-                        stored.AgentSession, RecordQuery(where={field: value}, limit=50)
+                        stored.AgentSession, RecordQuery(where={field_name: value}, limit=50)
                     )
                 )
             new_keys = {one.task for one in found_sessions if one.task} - known_keys
