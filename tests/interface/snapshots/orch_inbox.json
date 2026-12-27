@@ -26,7 +26,8 @@
       "answer": null,
       "answered_by": null,
       "outcome": null,
-      "escalated": false
+      "escalated": false,
+      "url": null
     }
   ],
   "actions": [
@@ -42,7 +43,8 @@
       "assignee": null,
       "state": "open",
       "result": null,
-      "notes": []
+      "notes": [],
+      "url": null
     }
   ],
   "agents": [
@@ -58,7 +60,8 @@
       "current_model": "",
       "switched_from": "",
       "outages": [],
-      "models_out_until": null
+      "models_out_until": null,
+      "sign_in": "Default"
     }
   ],
   "hosts": [],

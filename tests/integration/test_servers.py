@@ -391,8 +391,13 @@ def test_an_open_mcp_stream_does_not_hold_up_stopping(served: Served) -> None:
 
 
 def served_operations() -> list[Operation]:
-    """Every operation a udl on the installed plugins has (its own, and each plugin's)."""
-    return [op for op in create_app(Settings()).state.service.operations if op.hints.mcp]
+    """Every operation a udl on the installed plugins offers over MCP (its own, and each
+    plugin's), leaving out those done only in a browser."""
+    return [
+        op
+        for op in create_app(Settings()).state.service.operations
+        if op.hints.mcp and not op.hints.browser_only
+    ]
 
 
 async def test_udl_serve_serves_the_mcp_server_at_mcp(

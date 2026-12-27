@@ -476,6 +476,8 @@ def _placeholder(name: str, annotation: object) -> object:
         return "isolated-placeholder"
     if name == "project":
         return "udl"
+    if name == "kind":
+        return "task"
     if annotation is date:
         return date(2026, 1, 2)
     if name == "events":

@@ -678,6 +678,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_rename_sign_in": True,
         "orch_remove_sign_in": True,
         "orch_host_health": True,
+        "orch_locate": False,
         "orch_inbox": False,
         "orch_list_projects": False,
         "orch_get_project": False,
