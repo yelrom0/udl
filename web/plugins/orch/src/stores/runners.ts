@@ -2,6 +2,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asArray, asFlag, asObject, asText, messageOf } from "../json";
 import { type Runner, runnersOf } from "../model";
+import { RENEW_AT_MOST, renewer } from "../renew";
 import type { Loaded } from "./inbox";
 
 /** What an editor reads: the harnesses, and what a host could not say about its own. */
@@ -15,9 +16,6 @@ export interface RunnersState {
 	readonly renewing: boolean;
 	readonly error: string | null;
 }
-
-const RENEW_MS = 3000;
-const RENEW_AT_MOST = 10;
 
 /**
  * The harnesses a person may name for an agent, as `orch_list_runners` answers them (25.11).
@@ -35,32 +33,27 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 		error: null,
 	}));
 	let stopped = false;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let renewals = 0;
+	const renew = renewer(() => {
+		void read(false);
+	});
 	const read = async (again = true): Promise<void> => {
-		if (again) renewals = 0;
+		if (again) renew.reset();
 		try {
 			const answer = asObject(
 				await ctx.call("orch_list_runners", host === undefined ? {} : { host }),
 			);
 			if (stopped) return;
 			const renewing = asFlag(answer.renewing);
+			const items = runnersOf(answer);
 			store.setState({
-				items: runnersOf(answer),
+				items,
 				problems: asArray(answer.problems).map((one) => asText(one)),
 				answered: true,
-				loaded: !renewing,
+				loaded: !renewing || items.length > 0 || renew.renewals >= RENEW_AT_MOST,
 				renewing,
 				error: null,
 			});
-			if (renewing && renewals < RENEW_AT_MOST) {
-				renewals += 1;
-				if (timer !== undefined) clearTimeout(timer);
-				timer = setTimeout(() => {
-					timer = undefined;
-					void read(false);
-				}, RENEW_MS);
-			}
+			if (renewing) renew.again();
 		} catch (failure) {
 			// (A host that cannot be asked is not the editor's failure: it takes a name instead.)
 			if (!stopped) {
@@ -74,8 +67,7 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 		refresh: () => read(true),
 		stop: () => {
 			stopped = true;
-			if (timer !== undefined) clearTimeout(timer);
-			timer = undefined;
+			renew.stop();
 		},
 	};
 }
@@ -99,13 +91,17 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 	}));
 	let stopped = false;
 	let generation = 0;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let renewals = 0;
+	const renew = renewer(() => {
+		void read(false);
+	});
 	const read = async (again = true): Promise<void> => {
-		if (again) renewals = 0;
+		if (again) renew.reset();
 		generation += 1;
 		const mine = generation;
 		const items = new Map<string, Runner>();
+		for (const one of store.getState().items) {
+			items.set(`${one.host}/${one.runner}`, one);
+		}
 		const problems: string[] = [];
 		let answered = false;
 		let renewing = false;
@@ -117,21 +113,20 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 			if (stopped || mine !== generation) {
 				return;
 			}
+			const rows = [...items.values()];
 			store.setState({
-				items: [...items.values()],
+				items: rows,
 				problems: [...problems],
 				answered,
-				loaded: started && done === total && !renewing,
+				loaded:
+					rows.length > 0 ||
+					(started && done === total && !renewing) ||
+					renew.renewals >= RENEW_AT_MOST,
 				renewing,
 				error,
 			});
-			if (started && done === total && renewing && renewals < RENEW_AT_MOST) {
-				renewals += 1;
-				if (timer !== undefined) clearTimeout(timer);
-				timer = setTimeout(() => {
-					timer = undefined;
-					void read(false);
-				}, RENEW_MS);
+			if (started && done === total && renewing) {
+				renew.again();
 			}
 		};
 		const ask = async (host: string | undefined): Promise<void> => {
@@ -142,8 +137,21 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 				if (stopped || mine !== generation) {
 					return;
 				}
-				for (const one of runnersOf(answer)) {
-					items.set(`${one.host}/${one.runner}`, one);
+				const found = runnersOf(answer);
+				if (host === undefined) {
+					items.clear();
+					for (const one of found) {
+						items.set(`${one.host}/${one.runner}`, one);
+					}
+				} else {
+					for (const key of [...items.keys()]) {
+						if (items.get(key)?.host === host) {
+							items.delete(key);
+						}
+					}
+					for (const one of found) {
+						items.set(`${one.host}/${one.runner}`, one);
+					}
 				}
 				for (const problem of asArray(answer.problems).map((one) => asText(one))) {
 					if (!problems.includes(problem)) {
@@ -201,6 +209,20 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 		started = true;
 		publish(null);
 		await Promise.all(machines.map((host) => ask(host)));
+		if (stopped || mine !== generation) {
+			return;
+		}
+		let gone = false;
+		for (const key of [...items.keys()]) {
+			const one = items.get(key);
+			if (one !== undefined && !machines.includes(one.host)) {
+				items.delete(key);
+				gone = true;
+			}
+		}
+		if (gone) {
+			store.setState({ items: [...items.values()] });
+		}
 	};
 	void read();
 	return {
@@ -208,8 +230,7 @@ export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
 		refresh: () => read(true),
 		stop: () => {
 			stopped = true;
-			if (timer !== undefined) clearTimeout(timer);
-			timer = undefined;
+			renew.stop();
 		},
 	};
 }

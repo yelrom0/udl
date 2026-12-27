@@ -6,8 +6,9 @@ import { useKeys } from "../hooks";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, MentionRun, Note } from "../model";
+import { renewer } from "../renew";
 import { Section } from "../sections";
-import { cachedModelNames, rememberModelNames } from "../stores/kept";
+import { cachedModelNames, rememberModelNames, watchShell } from "../stores/kept";
 import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
 
@@ -463,41 +464,39 @@ export function Comments({
 	const isAsking = asking !== null;
 
 	useEffect(() => {
+		if (ctx !== undefined) {
+			watchShell(ctx);
+		}
+	}, [ctx]);
+
+	useEffect(() => {
 		if (!isAsking || source === undefined) return;
 		const cached = project === undefined ? null : cachedModelNames(project);
 		if (cached !== null) {
 			setOffered((old) => (old !== null ? old : { models: cached.map(mentionFromName), keys: [] }));
 		}
 		let stopped = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const readAgain = async (): Promise<void> => {
+		const renew = renewer(() => {
+			void ask(false);
+		});
+		const ask = async (first: boolean): Promise<void> => {
+			if (first) renew.reset();
 			try {
 				const read = await source();
 				if (stopped) return;
 				setOffered(read);
 				if (project !== undefined) rememberModelNames(project, read.models);
 				if (read.renewing === true) {
-					timer = setTimeout(() => {
-						void (async () => {
-							try {
-								const again = await source();
-								if (stopped) return;
-								setOffered(again);
-								if (project !== undefined) rememberModelNames(project, again.models);
-							} catch (failure) {
-								if (!stopped) setError(messageOf(failure));
-							}
-						})();
-					}, 3000);
+					renew.again();
 				}
 			} catch (failure) {
 				if (!stopped) setError(messageOf(failure));
 			}
 		};
-		void readAgain();
+		void ask(true);
 		return () => {
 			stopped = true;
-			if (timer !== undefined) clearTimeout(timer);
+			renew.stop();
 		};
 	}, [isAsking, source, project]);
 

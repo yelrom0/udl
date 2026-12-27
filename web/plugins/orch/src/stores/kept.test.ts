@@ -12,6 +12,7 @@ import {
 	rememberModelNames,
 	setKeptWorkspace,
 	warmKept,
+	watchShell,
 } from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
@@ -45,10 +46,22 @@ afterEach(() => {
 });
 
 describe("the names kept for @", () => {
-	it("are forgotten when the kept stores are cleared at sign-out", () => {
+	it("stay across a page load in another workspace while the person arrives late", () => {
 		rememberModelNames("udl", [{ name: "sonnet" }]);
+		setKeptWorkspace("udl");
+		const fake = fakeCtx(() => ({}));
+		const person = createStore<{ id: string | null }>(() => ({ id: null }));
+		Object.assign(fake.ctx.stores, { person });
+		watchShell(fake.ctx);
+		person.setState({ id: "me" });
 		expect(cachedModelNames("udl")).toEqual(["sonnet"]);
-		clearKept();
+
+		person.setState({ id: null });
+		expect(cachedModelNames("udl")).toBeNull();
+
+		rememberModelNames("udl", [{ name: "sonnet" }]);
+		person.setState({ id: "me" });
+		person.setState({ id: "other" });
 		expect(cachedModelNames("udl")).toBeNull();
 	});
 });

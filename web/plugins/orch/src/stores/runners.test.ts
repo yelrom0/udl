@@ -127,7 +127,7 @@ describe("a renewing list", () => {
 			const loaded = runnersStore(fake.ctx, "local");
 			await flush();
 			expect(loaded.store.getState().renewing).toBe(true);
-			expect(loaded.store.getState().loaded).toBe(false);
+			expect(loaded.store.getState().loaded).toBe(true);
 			const before = fake.calls.length;
 			await vi.advanceTimersByTimeAsync(3000);
 			await flush();
@@ -152,7 +152,7 @@ describe("a renewing list", () => {
 			const loaded = chatRunnersStore(fake.ctx);
 			await flush();
 			expect(loaded.store.getState().renewing).toBe(true);
-			expect(loaded.store.getState().loaded).toBe(false);
+			expect(loaded.store.getState().loaded).toBe(true);
 			await vi.advanceTimersByTimeAsync(3000 * 12);
 			await flush();
 			expect(asked).toBe(11);
@@ -163,6 +163,66 @@ describe("a renewing list", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("loaded is false only while there is nothing to show, and true after ten tries", async () => {
+		vi.useFakeTimers();
+		try {
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "list_hosts") return hosts("local");
+				asked += 1;
+				return { items: [], problems: [], renewing: true } as never;
+			});
+			const loaded = runnersStore(fake.ctx, "local");
+			await flush();
+			expect(loaded.store.getState().loaded).toBe(false);
+			await vi.advanceTimersByTimeAsync(3000 * 11);
+			await flush();
+			expect(asked).toBe(11);
+			expect(loaded.store.getState().loaded).toBe(true);
+			loaded.stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a renewal keeps each machine's old rows until its new answer, and drops a gone one at the end", async () => {
+		let renewal = false;
+		const releaseLocal: { done?: () => void } = {};
+		const fake = fakeCtx(async (name, request) => {
+			if (name === "list_hosts") {
+				return hosts("local", "jeff-wiggle", ...(renewal ? [] : ["old"]));
+			}
+			const host = request.host as string;
+			if (renewal && host === "local") {
+				await new Promise<void>((done) => {
+					releaseLocal.done = done;
+				});
+			}
+			return {
+				items: [listed(host, host === "jeff-wiggle" ? "codex" : "opencode")],
+				problems: [],
+			};
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+		const names = (): string[] =>
+			loaded.store
+				.getState()
+				.items.map((one) => `${one.host}/${one.runner}`)
+				.sort();
+		expect(names()).toEqual(["jeff-wiggle/codex", "local/opencode", "old/opencode"]);
+		renewal = true;
+		const refreshing = loaded.refresh();
+		await settle();
+		// (The old rows are still there before any new answer arrives.)
+		expect(names()).toEqual(["jeff-wiggle/codex", "local/opencode", "old/opencode"]);
+		expect(releaseLocal.done).toBeDefined();
+		releaseLocal.done?.();
+		await refreshing;
+		expect(names()).toEqual(["jeff-wiggle/codex", "local/opencode"]);
+		loaded.stop();
 	});
 });
 
@@ -230,7 +290,7 @@ describe("a chat's harnesses (62.19)", () => {
 
 		const waiting = loaded.store.getState();
 		expect(waiting.items.map((one) => one.runner)).toEqual(["opencode"]);
-		expect(waiting.loaded).toBe(false);
+		expect(waiting.loaded).toBe(true);
 
 		finish({ items: [listed("jeff-wiggle", "claude-code")], problems: [] });
 		await settle();

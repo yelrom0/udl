@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 # Local Imports
+from udl.core.remembered import ReadFailed
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, PluginError, SecretStoreError, UDLError
 from udl.plugins.ai.base import (
@@ -173,7 +174,7 @@ class AIProviders:
             return await (await self._ready(connection)).models()
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
             log.warning("The AI provider %s could not be asked: %s", connection.name, error)
-            raise PluginError(str(error)) from error
+            raise ReadFailed(str(error) or "it failed without saying why") from error
 
     # -- what makes a provider out of a connection ---------------------------------------------
 

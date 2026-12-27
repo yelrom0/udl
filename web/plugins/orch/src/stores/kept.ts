@@ -30,7 +30,7 @@ export function rememberModelNames(project: string, models: readonly { name: str
 	}
 }
 
-/** Forget every project's kept model names (signing out, another workspace). */
+/** Forget every project's kept model names (when a known person signs out or changes). */
 function forgetModelCaches(): void {
 	try {
 		for (const key of Object.keys(localStorage)) {
@@ -80,8 +80,8 @@ function idOf(value: unknown): string | null {
 	return value.id;
 }
 
-/** Empty the kept stores when the shell signs out or another person signs in. */
-function watchShell(ctx: UIContext): void {
+/** Empty the kept stores and names when a known person signs out or becomes another one. */
+export function watchShell(ctx: UIContext): void {
 	if (watching.has(ctx)) {
 		return;
 	}
@@ -91,9 +91,15 @@ function watchShell(ctx: UIContext): void {
 		let was = idOf(person.getState());
 		person.subscribe((next) => {
 			const now = idOf(next);
-			if (now !== was) {
-				was = now;
+			if (now === was) {
+				return;
+			}
+			const previous = was;
+			was = now;
+			// (A person arriving late on a new page is not a sign-out: keep what this browser had.)
+			if (previous !== null) {
 				clearKept();
+				forgetModelCaches();
 			}
 		});
 	}
@@ -101,7 +107,6 @@ function watchShell(ctx: UIContext): void {
 
 /** Forget every kept store (signing out, another person, another workspace). */
 export function clearKept(): void {
-	forgetModelCaches();
 	for (const held of warm.values()) {
 		clearTimeout(held.timer);
 		held.loaded.stop();

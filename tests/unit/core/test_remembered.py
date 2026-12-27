@@ -2,6 +2,7 @@
 
 # System Imports
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 # Package Imports
@@ -9,7 +10,7 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
-from udl.core.remembered import Remembered
+from udl.core.remembered import ReadFailed, Remembered
 
 TTL = timedelta(minutes=10)
 
@@ -81,7 +82,7 @@ async def test_a_failure_is_named_and_a_refresh_failure_keeps_the_last_answer() 
 
     async def load() -> str:
         if fail:
-            raise RuntimeError("machine is down")
+            raise ReadFailed("machine is down")
         return "old"
 
     assert (await memory.read(("x",), load, ttl=TTL)).value == "old"
@@ -148,7 +149,7 @@ async def test_a_failure_is_tried_again_after_30_seconds_whatever_the_ttl() -> N
         nonlocal calls
         calls += 1
         if fail:
-            raise RuntimeError("down")
+            raise ReadFailed("down")
         return "up"
 
     failed = await memory.read(("p",), load, ttl=TTL)
@@ -190,19 +191,75 @@ async def test_fresh_waits_for_the_answer_without_the_five_seconds() -> None:
     await memory.close()
 
 
-async def test_an_unexpected_exception_is_logged_with_its_type(
+async def test_an_unexpected_exception_is_logged_with_its_type_not_its_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     clock = FakeClock()
     memory = Remembered(clock)
 
     async def load() -> str:
-        raise KeyError("missing")
+        raise KeyError("secret-token")
 
     with caplog.at_level("WARNING"):
         answer = await memory.read(("log",), load, ttl=TTL)
-    assert answer.problem == "'missing'"
+    assert answer.problem == "udl could not read it (KeyError)"
     assert "KeyError" in caplog.text
+    assert "log" in caplog.text
+    assert "secret-token" not in caplog.text
+    await memory.close()
+
+
+async def test_a_known_failure_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        raise ReadFailed("the machine is off")
+
+    with caplog.at_level("WARNING"):
+        answer = await memory.read(("known",), load, ttl=TTL)
+    assert answer.problem == "the machine is off"
+    assert caplog.text == ""
+    await memory.close()
+
+
+async def test_forgotten_before_the_first_step_answers_renewing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+
+    async def load() -> str:
+        return "never"
+
+    def start(
+        key: tuple[str, ...], loader: Callable[[], Awaitable[str]], generation: int
+    ) -> asyncio.Task[None]:
+        task = Remembered._start(memory, key, loader, generation)  # pyright: ignore[reportPrivateUsage]
+        memory.forget(key[0])
+        return task
+
+    monkeypatch.setattr(memory, "_start", start)
+    answer = await memory.read(("early",), load, ttl=TTL)
+    assert (answer.value, answer.renewing, answer.problem) == (None, True, None)
+    await memory.close()
+
+
+async def test_forgotten_while_waiting_answers_renewing() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    release = asyncio.Event()
+
+    async def load() -> str:
+        await release.wait()
+        return "late"
+
+    waiting = asyncio.create_task(memory.read(("middle",), load, ttl=TTL))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    memory.forget("middle")
+    answer = await waiting
+    assert (answer.value, answer.renewing, answer.problem) == (None, True, None)
     await memory.close()
 
 

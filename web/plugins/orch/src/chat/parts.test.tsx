@@ -5,8 +5,11 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
+import { useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { chatOf, type Runner } from "../model";
+import { chatRunnersStore } from "../stores/runners";
+import { fakeCtx, settle } from "../testing/fake";
 import { Chats, Context } from "./header";
 import { NewChat } from "./new";
 import { Permission } from "./permission";
@@ -356,6 +359,57 @@ describe("a new chat", () => {
 		expect(onStart).toHaveBeenCalledWith(
 			expect.objectContaining({ runner: "claude-code", host: "jeff-wiggle" }),
 		);
+	});
+
+	it("keeps the picked harness in every state of a renewal (45.38)", async () => {
+		let renewal = false;
+		const release: { done?: () => void } = {};
+		let gate: Promise<void> | null = null;
+		const fake = fakeCtx(async (name, request) => {
+			if (name === "list_hosts") return { hosts: [{ name: "local" }, { name: "jeff-wiggle" }] };
+			if (renewal) {
+				gate ??= new Promise<void>((done) => {
+					release.done = done;
+				});
+				await gate;
+			}
+			const host = request.host as string;
+			return {
+				items: [
+					{
+						host,
+						runner: host === "jeff-wiggle" ? "codex" : "claude-code",
+						health: { installed: true, signed_in: true, version: "2.0.0" },
+						models: [],
+					},
+				],
+				problems: [],
+			};
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+		const Live = () => {
+			const [state, setState] = useState(loaded.store.getState());
+			useEffect(() => loaded.store.subscribe(setState), []);
+			return <NewChat runners={state.items} started={state.loaded} onStart={async () => {}} />;
+		};
+		render(<Live />);
+		fireEvent.change(screen.getByLabelText("Harness"), {
+			target: { value: "jeff-wiggle/codex" },
+		});
+		renewal = true;
+		const refreshing = loaded.refresh();
+		await settle();
+		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("jeff-wiggle/codex");
+		expect(release.done).toBeDefined();
+		release.done?.();
+		await refreshing;
+		await waitFor(() => {
+			expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe(
+				"jeff-wiggle/codex",
+			);
+		});
+		loaded.stop();
 	});
 
 	it("keeps the chosen harness when the list renews and reorders (45.38)", () => {

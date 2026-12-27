@@ -33,6 +33,11 @@ FAILED_RETRY: timedelta = timedelta(seconds=30)
 Key = tuple[str, ...]
 
 
+class ReadFailed(Exception):
+    """A read that failed as expected (a machine is off, a provider refused): its message is
+    what the row says, and it is not logged as an unexpected error."""
+
+
 @dataclass(frozen=True)
 class RememberedAnswer[T]:
     """What memory could answer now, and whether a new read is still behind it."""
@@ -85,11 +90,11 @@ class Remembered:
             )
         task = self._start(key, load, generation)
         if fresh:
-            await asyncio.shield(task)
+            await asyncio.wait({task})
         else:
             try:
                 async with self._clock.timeout(self._wait):
-                    await asyncio.shield(task)
+                    await asyncio.wait({task})
             except TimeoutError:
                 current = self._entries.get(key)
                 if current is not None:
@@ -99,8 +104,11 @@ class Remembered:
                 return RememberedAnswer(None, renewing=True, problem=None)
         current = self._entries.get(key)
         if current is None:
-            # (A change forgot it while this read was in flight: its late answer is thrown away.)
-            return RememberedAnswer(None, renewing=False, problem=None)
+            if self._closed:
+                return RememberedAnswer(None, renewing=False, problem="udl is closing")
+            # (A change forgot it while this read was in flight: its late answer is thrown away,
+            # and the caller is told a new read is needed rather than that nothing is there.)
+            return RememberedAnswer(None, renewing=True, problem=None)
         return RememberedAnswer(cast(T, current.value), renewing=False, problem=current.problem)
 
     def forget(self, *prefix: str) -> None:
@@ -136,23 +144,17 @@ class Remembered:
             value = await load()
         except asyncio.CancelledError:
             return
-        except Exception as error:
+        except ReadFailed as failure:
             if self._generations.get(key, 0) != generation:
                 return
-            log.warning(
-                "Remembered read %s failed with %s: %s",
-                key,
-                type(error).__name__,
-                error,
-                exc_info=True,
-            )
-            reason = str(error) or "it failed without saying why"
-            old = self._entries.get(key)
-            if old is not None and old.value is not None:
-                old.problem = reason
-                old.at = self._clock.now()
-            else:
-                self._entries[key] = _Entry(None, self._clock.now(), reason)
+            reason = str(failure) or "it failed without saying why"
+            self._record_failure(key, reason)
+            return
+        except Exception as error:  # noqa: BLE001 - (an unexpected failure is a problem, not a crash)
+            if self._generations.get(key, 0) != generation:
+                return
+            log.warning("Remembered read %s failed with %s", key, type(error).__name__)
+            self._record_failure(key, f"udl could not read it ({type(error).__name__})")
             return
         finally:
             if self._tasks.get(key) is asyncio.current_task():
@@ -160,6 +162,14 @@ class Remembered:
         if self._generations.get(key, 0) != generation:
             return
         self._entries[key] = _Entry(cast(object, value), self._clock.now(), None)
+
+    def _record_failure(self, key: Key, reason: str) -> None:
+        old = self._entries.get(key)
+        if old is not None and old.value is not None:
+            old.problem = reason
+            old.at = self._clock.now()
+        else:
+            self._entries[key] = _Entry(None, self._clock.now(), reason)
 
     async def close(self) -> None:
         """Cancel and wait for every read still running (the service is going down)."""

@@ -31,7 +31,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 # Local Imports
-from udl.core.remembered import RememberedAnswer
+from udl.core.remembered import ReadFailed, RememberedAnswer
 from udl.db.records import RecordQuery, SignInName
 from udl.errors import (
     ConfigError,
@@ -422,7 +422,7 @@ that runs past the time it is given (a shell's `wait_for`, which is a `TimeoutEr
 becomes a problem in its own row, never the end of the listing."""
 
 
-class _Problem(Exception):
+class _Problem(ReadFailed):
     """A read memory keeps the reason of: its message is what the row says."""
 
 
