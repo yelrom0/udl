@@ -1211,6 +1211,64 @@ async def test_a_link_above_udl_sign_ins_is_not_refused(
     assert await asyncio.to_thread(Path(made.folder).is_dir)
 
 
+async def test_the_folder_script_checks_every_part_for_links_and_keeps_names_whole(
+    hosts: Hosts, tmp_path: Path
+) -> None:
+    from udl.hosts.shell import LocalShell
+
+    found = Host.local(str(tmp_path))
+    shell = LocalShell(found)
+    harnesses = Harnesses(hosts.service)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    linked_root = tmp_path / "linked"
+    (linked_root / ".local" / "share" / "udl").mkdir(parents=True)
+    (linked_root / ".local" / "share" / "udl" / "sign-ins").symlink_to(
+        outside, target_is_directory=True
+    )
+    folder = str(linked_root / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "s-1")
+    with pytest.raises(NotAllowed, match="link"):
+        await harnesses._make_folder(found, shell, folder)  # pyright: ignore[reportPrivateUsage]
+    assert not (outside / "claude-code").exists()
+
+    base = tmp_path / ".local" / "share" / "udl" / "sign-ins"
+    base.mkdir(parents=True)
+    harness = base / "claude-code"
+    harness.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(NotAllowed, match="link"):
+        await harnesses._make_folder(  # pyright: ignore[reportPrivateUsage]
+            found, shell, str(harness / "s-1")
+        )
+    with pytest.raises(NotAllowed, match="link"):
+        await harnesses._remove_folder(  # pyright: ignore[reportPrivateUsage]
+            found, shell, str(harness / "s-1")
+        )
+    assert not (outside / "s-1").exists()
+    assert (outside / "keep").exists()
+
+    harness.unlink()
+    harness.mkdir()
+    last = harness / "s-1"
+    last.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(NotAllowed, match="link"):
+        await harnesses._make_folder(  # pyright: ignore[reportPrivateUsage]
+            found, shell, str(last)
+        )
+    with pytest.raises(NotAllowed, match="link"):
+        await harnesses._remove_folder(  # pyright: ignore[reportPrivateUsage]
+            found, shell, str(last)
+        )
+    assert (outside / "keep").exists()
+
+    spaced = harness / "Work's \"sign in\""
+    await harnesses._make_folder(found, shell, str(spaced))  # pyright: ignore[reportPrivateUsage]
+    assert await asyncio.to_thread(spaced.is_dir)
+    await harnesses._remove_folder(found, shell, str(spaced))  # pyright: ignore[reportPrivateUsage]
+    assert not await asyncio.to_thread(spaced.exists)
+    assert (outside / "keep").exists()
+
+
 async def test_opencode_keeps_tool_credentials_for_its_agents() -> None:
     from udl.plugins.runners.opencode import OpenCode
 

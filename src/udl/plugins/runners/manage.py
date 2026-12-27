@@ -91,6 +91,39 @@ version. Anything else is refused before a command runs."""
 TAIL: Final = 4_000
 """How much of an install's output is kept: its end, in characters, where a problem shows."""
 
+_FOLDER_SCRIPT: Final = """
+mode=$1
+base=$2
+shift 2
+if [ -L "$base" ]; then exit 42; fi
+if [ -e "$base" ] && [ ! -d "$base" ]; then exit 43; fi
+if [ "$mode" = make ]; then
+  umask 077
+  mkdir -p -- "$base" || exit 44
+  current=$base
+  for part in "$@"; do
+    current=$current/$part
+    if [ -L "$current" ]; then exit 42; fi
+    if [ -e "$current" ] && [ ! -d "$current" ]; then exit 43; fi
+    if [ ! -e "$current" ]; then mkdir -- "$current" || exit 44; fi
+  done
+  exit 0
+fi
+if [ "$mode" = remove ]; then
+  if [ ! -e "$base" ] && [ ! -L "$base" ]; then exit 0; fi
+  current=$base
+  for part in "$@"; do
+    current=$current/$part
+    if [ -L "$current" ]; then exit 42; fi
+    if [ ! -e "$current" ]; then exit 0; fi
+    if [ ! -d "$current" ]; then exit 43; fi
+  done
+  rm -rf -- "$current" || exit 44
+  exit 0
+fi
+exit 44
+"""
+
 LOGIN_TIMEOUT = timedelta(minutes=10)
 """How long a relayed sign-in gets before it is ended."""
 HEALTH_TTL = timedelta(minutes=1)
@@ -909,81 +942,39 @@ class Harnesses:
 
     async def _make_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Make a sign-in's folder, mode 0700 from the start (never through a link)."""
-        marker = "/.local/share/udl/sign-ins/"
-        at = folder.find(marker)
-        if at < 0 or ".." in Path(folder).parts:
-            raise NotAllowed(f"Refusing to make {folder!r}: not a udl sign-in folder")
-        base = folder[: at + len(marker)]
-        below = folder[len(base) :]
-        if found.transport is HostTransport.LOCAL:
-
-            def make() -> None:
-                # (Only what is at or below udl's own sign-ins folder is checked for links:
-                # a home folder may lie behind a link, as Fedora's `/home` does.)
-                root = Path(base)
-                root.mkdir(mode=0o700, parents=True, exist_ok=True)
-                if root.is_symlink() or not root.is_dir():
-                    raise NotAllowed(f"Refusing to make {folder!r}: {root} is a link")
-                current = root
-                for part in Path(below).parts:
-                    current = current / part
-                    if current.is_symlink():
-                        raise NotAllowed(f"Refusing to make {folder!r}: {current} is a link")
-                    if current.exists():
-                        if not current.is_dir():
-                            raise NotAllowed(
-                                f"Refusing to make {folder!r}: {current} is not a folder"
-                            )
-                        continue
-                    current.mkdir(mode=0o700)
-
-            await asyncio.to_thread(make)
-            return
-        await shell.run(
-            [
-                "sh",
-                "-c",
-                'if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then exit 1; fi; '
-                'umask 077; mkdir -p -- "$1"',
-                "sh",
-                folder,
-            ]
-        )
+        del found
+        await self._folder_script(shell, "make", folder)
 
     async def _remove_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Remove a sign-in's folder (only under udl's sign-ins folder)."""
+        del found
+        await self._folder_script(shell, "remove", folder)
+
+    async def _folder_script(self, shell: HostShell, mode: str, folder: str) -> None:
+        """Make or remove a sign-in folder on any host, checking every part from `sign-ins`."""
         marker = "/.local/share/udl/sign-ins/"
         at = folder.find(marker)
-        if at < 0 or ".." in Path(folder).parts or len(folder) <= at + len(marker):
+        if at < 0 or ".." in Path(folder).parts:
+            raise NotAllowed(f"Refusing to {mode} {folder!r}: not a udl sign-in folder")
+        base = folder[: at + len(marker) - 1]
+        relative = folder[at + len(marker) :]
+        parts = relative.split("/") if relative else []
+        if mode == "remove" and not parts:
             raise NotAllowed(f"Refusing to remove {folder!r}: not a udl sign-in folder")
-        if found.transport is HostTransport.LOCAL:
-
-            def remove() -> None:
-                path = Path(folder)
-                if path.is_symlink():
-                    raise NotAllowed(f"Refusing to remove {folder!r}: it is a link")
-                if not path.exists():
-                    return
-                if not path.is_dir():
-                    raise NotAllowed(f"Refusing to remove {folder!r}: not a folder")
-                try:
-                    shutil.rmtree(path)
-                except OSError as error:
-                    raise PluginError(
-                        f"Could not remove the sign-in's folder {folder!r}: {error}"
-                    ) from error
-
-            await asyncio.to_thread(remove)
-            return
-        await shell.run(
-            [
-                "sh",
-                "-c",
-                'if [ -L "$1" ]; then exit 42; fi; rm -rf -- "$1"',
-                "sh",
-                folder,
-            ]
+        if any(part in ("", ".", "..") for part in parts):
+            raise NotAllowed(f"Refusing to {mode} {folder!r}: not a udl sign-in folder")
+        result = await shell.run(
+            ["sh", "-c", _FOLDER_SCRIPT, "sh", mode, base, *parts],
+            check=False,
         )
+        if result.returncode == 42:
+            raise NotAllowed(f"Refusing to {mode} {folder!r}: a part is a link")
+        if result.returncode == 43:
+            raise NotAllowed(f"Refusing to {mode} {folder!r}: a part is not a folder")
+        if result.returncode != 0:
+            raise PluginError(
+                f"Could not {mode} the sign-in's folder {folder!r}: {result.stderr.strip()}"
+            )
 
     async def _refresh_sign_in(self, record: SignIn) -> SignIn:
         """Ask the harness about one named sign-in and keep what it says on the record."""

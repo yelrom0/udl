@@ -136,6 +136,19 @@ class ScriptedShell(HostShell):
         self.runs.append(list(argv))
         self.secret_envs.append(dict(secret_env or {}))
         self.envs.append(dict(env or {}))
+        if (
+            argv[0] == "sh"
+            and len(argv) >= 6
+            and argv[1] == "-c"
+            and argv[3] == "sh"
+            and argv[4] in ("make", "remove")
+        ):
+            import subprocess
+
+            done = await asyncio.to_thread(
+                subprocess.run, list(argv), capture_output=True, text=True, check=False
+            )
+            return ProcessResult(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
         command = " ".join(argv)
         if command in self.hanging:
             raise TimeoutError
