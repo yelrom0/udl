@@ -475,13 +475,9 @@ async def test_a_workspace_named_hub_hears_nothing_of_other_workspaces_or_the_hu
                 status=UserStatus.ACTIVE,
             )
         )
-        await hub.upsert_record(
-            Membership(user="someone", workspace="other", role=Role.MEMBER)
-        )
+        await hub.upsert_record(Membership(user="someone", workspace="other", role=Role.MEMBER))
 
-    heard = (
-        await listen_many(app, [token], happen, counts=[None], workspaces=["hub"])
-    )[0]
+    heard = (await listen_many(app, [token], happen, counts=[None], workspaces=["hub"]))[0]
     assert heard == []
 
 
@@ -506,9 +502,7 @@ async def test_an_admin_of_a_workspace_hears_that_workspace_s_new_member_only(
         await hub.upsert_record(Membership(user="newbie", workspace="alpha", role=Role.MEMBER))
         await hub.upsert_record(Membership(user="other", workspace="beta", role=Role.MEMBER))
 
-    heard = (
-        await listen_many(app, [token], happen, counts=[1], workspaces=["alpha"])
-    )[0]
+    heard = (await listen_many(app, [token], happen, counts=[1], workspaces=["alpha"]))[0]
     assert [one["data"] for one in heard] == [
         {"workspace": "alpha", "kind": "membership", "resource": "workspace"}
     ]
