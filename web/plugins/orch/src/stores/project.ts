@@ -129,6 +129,7 @@ export function projectHref(path: string, project: string): string {
 export interface ProjectOption {
 	readonly name: string;
 	readonly title: string;
+	readonly updatedAt: string;
 }
 
 /** The projects `orch_list_projects` answers, by name. */
@@ -140,11 +141,26 @@ export function projectsOf(answer: JsonValue): readonly ProjectOption[] {
 		if (name === "") {
 			continue;
 		}
-		found.push({ name, title: asText(one.title).trim() || name });
+		found.push({
+			name,
+			title: asText(one.title).trim() || name,
+			updatedAt: asText(one.updated_at).trim(),
+		});
 	}
 	return found.sort((left, right) =>
 		left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
 	);
+}
+
+/** The project with the newest change, else the first (45.39). */
+export function newestProject(projects: readonly ProjectOption[]): string {
+	let best: ProjectOption | undefined;
+	for (const one of projects) {
+		if (best === undefined || one.updatedAt > best.updatedAt) {
+			best = one;
+		}
+	}
+	return best?.name ?? "";
 }
 
 /** The projects the person may see, as the pages and the menu read them. */

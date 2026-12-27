@@ -1,6 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
@@ -29,7 +29,8 @@ import { TestsHere } from "./tests";
  */
 export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const located = useLocatedProject(ctx, "task", key, search);
+	const [failed, setFailed] = useState(false);
+	const located = useLocatedProject(ctx, "task", key, search, failed);
 	const ready = located.loaded && !located.choosing;
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(
 		ctx,
@@ -37,6 +38,11 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 		located.project,
 		ready,
 	);
+	useEffect(() => {
+		if (error !== null && info === null) {
+			setFailed(true);
+		}
+	}, [error, info]);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)

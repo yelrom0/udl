@@ -1,6 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
@@ -34,9 +34,15 @@ function likely(forecast: string | null): string {
  */
 export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const located = useLocatedProject(ctx, "feature", key, search);
+	const [failed, setFailed] = useState(false);
+	const located = useLocatedProject(ctx, "feature", key, search, failed);
 	const ready = located.loaded && !located.choosing;
 	const { info, points, pulls, error, refresh } = useFeature(ctx, key, located.project, ready);
+	useEffect(() => {
+		if (error !== null && info === null) {
+			setFailed(true);
+		}
+	}, [error, info]);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)

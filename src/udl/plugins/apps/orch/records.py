@@ -349,6 +349,8 @@ class Feature(Record):
     step with them unless it is `parked`, which is what a person sets it to by hand)."""
     order: int = 0
     """Where it sits among its project's features."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -413,6 +415,8 @@ class Task(Record):
     tags: list[Tag] = Field(default_factory=list[Tag])
     """What it is, for finding it again (29.15): lowercase slugs, sorted, without repeats (a set
     in meaning, a list in storage: every database plugin keeps a record as JSON)."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
     @classmethod
     def example(cls) -> Self:

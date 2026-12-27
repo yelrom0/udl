@@ -41,7 +41,7 @@ from pydantic import (
 from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
-from udl.db.models import JsonObject
+from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name
 
 # Local Imports
@@ -967,6 +967,8 @@ class Project(_Model):
     """The container image for its guards that run in a container."""
     containerfile: str | None = None
     """A Containerfile path in the repo, for its guards that run in a container."""
+    updated_at: AwareDatetime = Field(default_factory=utcnow)
+    """When the project last changed (the default project is the newest change, 45.39)."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Project:

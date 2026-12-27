@@ -4410,7 +4410,12 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.ProjectRecords(self.records).projects()
             if read.may_see(f"project:{one.name}")
         ]
-        return Projects(projects=[as_shape(Project, one) for one in found])
+        return Projects(
+            projects=[
+                as_shape(Project, one).model_copy(update={"updated_at": one.updated_at})
+                for one in found
+            ]
+        )
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:
         """A project, with its repos."""
@@ -4820,7 +4825,9 @@ class Orch(AppPlugin[OrchSettings]):
         ]
         shapes = [
             as_shape(Feature, one).model_copy(
-                update={"url": self._url_for("features", project, one.key)}
+                update={
+                    "url": None if request.brief else self._url_for("features", project, one.key)
+                }
             )
             for one in found
         ]
@@ -4931,7 +4938,9 @@ class Orch(AppPlugin[OrchSettings]):
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
         shapes = [
-            as_shape(Task, one).model_copy(update={"url": self._url_for("tasks", project, one.key)})
+            as_shape(Task, one).model_copy(
+                update={"url": None if request.brief else self._url_for("tasks", project, one.key)}
+            )
             for one in found
         ]
         if request.brief:
@@ -4984,7 +4993,11 @@ class Orch(AppPlugin[OrchSettings]):
             except ValueError:
                 return LocatedKeys(found=[])
             session = await stored.SessionRecords(self.records).session(session_id)
-            if session is not None and read.may_see(f"project:{session.project}"):
+            if (
+                session is not None
+                and read.allows(f"project:{session.project}" if session.project else WORKSPACE)
+                and (not session.agent or read.allows(f"agent:{session.agent}"))
+            ):
                 found.append(
                     Located(
                         project=session.project,
@@ -4995,19 +5008,42 @@ class Orch(AppPlugin[OrchSettings]):
             return LocatedKeys(found=found)
         query = RecordQuery(where={"key": request.key})
         if request.kind == "task":
-            records: Sequence[
-                stored.Task | stored.Feature | stored.Question | stored.HumanAction
-            ] = await self.records.list(stored.Task, query)
+            tasks = await self.records.list(stored.Task, query)
+            for task in tasks:
+                if read.allows(_task_resource_of(task)):
+                    found.append(Located(project=task.project, key=task.key, title=task.title))
         elif request.kind == "feature":
-            records = await self.records.list(stored.Feature, query)
+            features = await self.records.list(stored.Feature, query)
+            for feature in features:
+                if read.allows(_feature_resource_of(feature.project, feature.key)):
+                    found.append(
+                        Located(
+                            project=feature.project,
+                            key=feature.key,
+                            title=feature.title,
+                        )
+                    )
         elif request.kind == "question":
-            records = await self.records.list(stored.Question, query)
+            questions = await self.records.list(stored.Question, query)
+            question_tasks: dict[str, set[str]] = {}
+            for one in questions:
+                if one.task:
+                    question_tasks.setdefault(one.project, set()).add(one.task)
+            resources = await self._task_resources(question_tasks)
+            for one in questions:
+                if _readable_task(read, one.project, one.task, resources):
+                    found.append(Located(project=one.project, key=one.key, title=one.title))
         else:
-            records = await self.records.list(stored.HumanAction, query)
-        for one in records:
-            if not read.may_see(f"project:{one.project}"):
-                continue
-            found.append(Located(project=one.project, key=one.key, title=one.title))
+            actions = await self.records.list(stored.HumanAction, query)
+            action_tasks: dict[str, set[str]] = {}
+            for one in actions:
+                key = one.task or one.after
+                if key:
+                    action_tasks.setdefault(one.project, set()).add(key)
+            resources = await self._task_resources(action_tasks)
+            for one in actions:
+                if _readable_task(read, one.project, one.task or one.after, resources):
+                    found.append(Located(project=one.project, key=one.key, title=one.title))
         found.sort(key=lambda one: one.project)
         return LocatedKeys(found=found)
 
@@ -5775,7 +5811,7 @@ class Orch(AppPlugin[OrchSettings]):
                 dedupe_key=str(saved.id),
             )
         return as_shape(AgentReportInfo, saved).model_copy(
-            update={"url": self._url_for("agents", project)}
+            update={"url": self._url_for("reports", project)}
         )
 
     async def reports(self, request: ReportsRequest) -> Reports:
@@ -5811,7 +5847,7 @@ class Orch(AppPlugin[OrchSettings]):
             project=request.project,
             reports=[
                 as_shape(AgentReportInfo, one).model_copy(
-                    update={"url": self._url_for("agents", one.project)}
+                    update={"url": self._url_for("reports", one.project)}
                 )
                 for one in page
             ],
@@ -8654,7 +8690,7 @@ class Orch(AppPlugin[OrchSettings]):
         service = self.service
         if service is None:
             return None
-        base = service.settings.hub.public_url
+        base = service.settings.public_url
         if base is None:
             return None
         workspace = service.workspace or "default"

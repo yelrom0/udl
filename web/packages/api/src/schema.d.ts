@@ -3032,6 +3032,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/locate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Where a bare link's key is, over the projects the caller may read (45.39): one read,
+         * @description Where a bare link's key is, over the projects the caller may read (45.39): one read,
+         *     and a project the caller may not see is never mentioned.
+         */
+        post: operations["orch_locate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/mark_answers_seen": {
         parameters: {
             query?: never;
@@ -4960,6 +4981,11 @@ export interface components {
              * @description What was said on it, oldest first (its own text first).
              */
             thread?: components["schemas"]["Message"][];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * AccessNoticeKind
@@ -5283,6 +5309,11 @@ export interface components {
              * @description What is to be done, in a line.
              */
             title: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
             /**
              * @description When it is due: now, after a task, or later.
              * @default now
@@ -5805,6 +5836,11 @@ export interface components {
              * @description What it says, as markdown.
              */
             text: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * AgentRole
@@ -8313,6 +8349,11 @@ export interface components {
              * @description What it is, in a line.
              */
             title: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * FeatureInfo
@@ -8338,6 +8379,11 @@ export interface components {
             tasks?: components["schemas"]["Task"][];
             /** @description The feature's points: what its tasks come to (26.8). */
             totals?: components["schemas"]["Totals"];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * FeatureProgress
@@ -11200,6 +11246,53 @@ export interface components {
             text?: string | null;
         };
         /**
+         * LocateRequest
+         * @description Finding which project a key is in, over every project the caller may read (45.39).
+         */
+        LocateRequest: {
+            /**
+             * Key
+             * @description The key to find.
+             */
+            key: string;
+            /**
+             * Kind
+             * @description What kind of key it is.
+             * @enum {string}
+             */
+            kind: "task" | "feature" | "question" | "action" | "session";
+        };
+        /**
+         * Located
+         * @description One project a key was found in (45.39).
+         */
+        Located: {
+            /**
+             * Key
+             * @description Its key within that project.
+             */
+            key: string;
+            /** @description The project it is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Title
+             * @description What it is called, in a line (the session's task, or its agent).
+             * @default
+             */
+            title: string;
+        };
+        /**
+         * LocatedKeys
+         * @description Where a key was found (45.39): one, several, or none.
+         */
+        LocatedKeys: {
+            /**
+             * Found
+             * @description The matches, by project name; a project the caller may not read is never here.
+             */
+            found?: components["schemas"]["Located"][];
+        };
+        /**
          * LockedAccount
          * @description An account whose sign-in is locked now.
          */
@@ -12971,6 +13064,12 @@ export interface components {
              * @description How it is shown (e.g. udl).
              */
             title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             * @description When the project last changed (the default project is the newest change, 45.39).
+             */
+            updated_at?: string;
         };
         /**
          * ProjectInfo
@@ -13508,6 +13607,11 @@ export interface components {
              * @default humans
              */
             to: string;
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /**
          * QuestionState
@@ -17622,6 +17726,11 @@ export interface components {
              */
             updated_by: string;
             /**
+             * Url
+             * @description The task's page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
+            /**
              * Worktree
              * @description The worktree it is done in, once the dispatcher has made one.
              */
@@ -17653,6 +17762,11 @@ export interface components {
             questions?: components["schemas"]["JsonObject"][];
             /** @description The task itself. */
             task: components["schemas"]["Task"];
+            /**
+             * Url
+             * @description Its page on the hub, when udl has a public address (45.39).
+             */
+            url?: string | null;
         };
         /** @enum {string} */
         TaskKind: "build" | "human" | "review" | "merge";
@@ -30250,6 +30364,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FoundTests"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_locate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocatedKeys"];
                 };
             };
             /** @description Bad Request */

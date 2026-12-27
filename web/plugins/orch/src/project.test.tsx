@@ -112,8 +112,8 @@ describe("the chosen project (45.12)", () => {
 				projects: [{ name: "zebra" }, { title: "No name" }, { name: "alpha", title: "Alpha" }],
 			}),
 		).toEqual([
-			{ name: "alpha", title: "Alpha" },
-			{ name: "zebra", title: "zebra" },
+			{ name: "alpha", title: "Alpha", updatedAt: "" },
+			{ name: "zebra", title: "zebra", updatedAt: "" },
 		]);
 		expect(projectsOf(null)).toEqual([]);
 	});
@@ -161,7 +161,7 @@ describe("useLocatedProject (45.39)", () => {
 			return {};
 		});
 		const { result } = renderHook(() =>
-			useLocatedProject(fake.ctx, "task", "1.1", { project: "alpha" }),
+			useLocatedProject(fake.ctx, "task", "1.1", { project: "alpha" }, true),
 		);
 		await waitFor(() => {
 			expect(result.current.project).toBe("platform");
@@ -169,6 +169,21 @@ describe("useLocatedProject (45.39)", () => {
 		expect(result.current.choosing).toBe(false);
 		expect(window.location.search).toBe("?project=platform");
 		expect(selectedProject()).toBe("platform");
+	});
+
+	it("reads the address's project at once without asking locate", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") return THREE;
+			if (name === "orch_locate") return { found: [] };
+			return {};
+		});
+		const { result } = renderHook(() =>
+			useLocatedProject(fake.ctx, "task", "1.1", { project: "alpha" }),
+		);
+		expect(result.current.project).toBe("alpha");
+		expect(result.current.loaded).toBe(true);
+		await Promise.resolve();
+		expect(fake.calls.some((one) => one.name === "orch_locate")).toBe(false);
 	});
 
 	it("shows a choice when a key is found in more than one project", async () => {

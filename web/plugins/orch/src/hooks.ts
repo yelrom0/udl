@@ -19,6 +19,7 @@ import { type ProgressState, progressStore } from "./stores/progress";
 import {
 	chooseProject,
 	needsProject,
+	newestProject,
 	type ProjectOption,
 	putProjectInAddress,
 	useProjectCount,
@@ -217,7 +218,12 @@ export function useFeature(
 			ready ? featureStore(inner, key, start, project) : idleLoaded(NO_FEATURE),
 		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
+	return useLoaded(
+		ctx,
+		make,
+		NO_FEATURE,
+		ready && project !== "" ? `feature:${project}/${key}` : "",
+	);
 }
 
 /** A task, with what it takes, whether its pull may merge, and its session (29.5). */
@@ -232,7 +238,7 @@ export function useTask(
 			ready ? taskStore(inner, key, start, project) : idleLoaded(NO_TASK),
 		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
+	return useLoaded(ctx, make, NO_TASK, ready && project !== "" ? `task:${project}/${key}` : "");
 }
 
 /** A search before it is answered. */
@@ -365,7 +371,7 @@ export function usePageProject(
 			}
 		} else {
 			const kept = projects.some((one) => one.name === selected) ? selected : "";
-			project = kept !== "" ? kept : (projects[0]?.name ?? "");
+			project = kept !== "" ? kept : newestProject(projects);
 			if (project === "") {
 				none = true;
 			}
@@ -420,6 +426,7 @@ export function useLocatedProject(
 	kind: "task" | "feature" | "question" | "action" | "session",
 	key: string,
 	search: Readonly<Record<string, string>>,
+	failed = false,
 ): LocatedProject {
 	const requested = (search.project ?? "").trim();
 	const selected = useSelectedProject();
@@ -429,8 +436,11 @@ export function useLocatedProject(
 	const [matches, setMatches] = useState<readonly LocatedMatch[]>([]);
 	const [located, setLocated] = useState(false);
 	const many = choices > 1;
+	const initial = requested !== "" ? requested : selected;
+	const immediate = key !== "" && initial !== "" && !failed;
+	const needLookup = !immediate && key !== "" && many;
 	useEffect(() => {
-		if (!list.loaded || list.error !== null || key === "" || !many) {
+		if (!needLookup || !list.loaded || list.error !== null) {
 			setLocated(false);
 			setMatches([]);
 			return;
@@ -463,28 +473,35 @@ export function useLocatedProject(
 		return () => {
 			stopped = true;
 		};
-	}, [ctx, kind, key, many, list.loaded, list.error]);
-	const requestedKnown = projects.some((one) => one.name === requested);
-	const settled = !many || key === "" || located;
+	}, [ctx, kind, key, needLookup, list.loaded, list.error]);
+	const knownSelected = projects.some((one) => one.name === selected) ? selected : "";
+	const fallback = knownSelected !== "" ? knownSelected : newestProject(projects);
 	let project = "";
 	let choosing = false;
-	if (list.loaded && list.error === null && projects.length > 0 && settled) {
-		if (!many) {
-			project = requestedKnown ? requested : (projects[0]?.name ?? "");
-		} else if (key === "") {
-			const kept = projects.some((one) => one.name === selected) ? selected : "";
-			project = requestedKnown ? requested : kept !== "" ? kept : (projects[0]?.name ?? "");
-		} else if (matches.length === 1) {
-			project = matches[0]?.project ?? "";
-		} else if (matches.length > 1) {
-			if (requestedKnown && matches.some((one) => one.project === requested)) {
-				project = requested;
+	let loaded = false;
+	if (key !== "" && immediate) {
+		project = initial;
+		loaded = true;
+	} else if (list.loaded && list.error !== null) {
+		project = initial;
+		loaded = true;
+	} else if (list.loaded) {
+		if (key === "" || !many) {
+			project = initial !== "" ? initial : fallback;
+			loaded = true;
+		} else if (located) {
+			loaded = true;
+			if (matches.length === 1) {
+				project = matches[0]?.project ?? "";
+			} else if (matches.length > 1) {
+				if (initial !== "" && matches.some((one) => one.project === initial)) {
+					project = initial;
+				} else {
+					choosing = true;
+				}
 			} else {
-				choosing = true;
+				project = initial !== "" ? initial : fallback;
 			}
-		} else {
-			const kept = projects.some((one) => one.name === selected) ? selected : "";
-			project = requestedKnown ? requested : kept !== "" ? kept : (projects[0]?.name ?? "");
 		}
 	}
 	useEffect(() => {
@@ -498,7 +515,7 @@ export function useLocatedProject(
 		project,
 		matches: choosing ? matches : [],
 		choosing,
-		loaded: list.loaded && (list.error !== null || settled),
+		loaded,
 	};
 }
 

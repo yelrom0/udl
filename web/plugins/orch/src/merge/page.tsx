@@ -9,7 +9,7 @@
 
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
 import { LocatedChoice } from "../located";
@@ -100,21 +100,34 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
  * inbox's list at full width rather than the strip the inbox shows.
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
-	const hashKey = decodeURIComponent(window.location.hash.slice(1));
-	const located = useLocatedProject(ctx, "action", hashKey, search);
-	const page = {
-		project: located.project,
-		loaded: located.loaded,
-		none: located.loaded && located.project === "",
-		error: null as string | null,
-	};
-	const ready = page.loaded && !located.choosing && !page.none;
-	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
-	const inbox = page.none ? EMPTY_INBOX : readInbox;
-	const shownError = page.none ? null : (page.error ?? error);
+	let hashKey = "";
+	try {
+		hashKey = decodeURIComponent(window.location.hash.slice(1));
+	} catch {
+		hashKey = "";
+	}
+	const pageProject = usePageProject(ctx, "actions", search, true);
+	const [failed, setFailed] = useState(false);
+	const located = useLocatedProject(ctx, "action", hashKey, search, failed);
+	const project =
+		pageProject.error !== null
+			? ""
+			: located.project !== ""
+				? located.project
+				: pageProject.project;
+	const none = pageProject.none;
+	const ready = pageProject.loaded && pageProject.error === null && !located.choosing && !none;
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, project, ready);
+	const inbox = none ? EMPTY_INBOX : readInbox;
+	const shownError = none ? null : (pageProject.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
+	useEffect(() => {
+		if (error !== null && inbox === null && hashKey !== "") {
+			setFailed(true);
+		}
+	}, [error, inbox, hashKey]);
 
-	if (located.choosing) {
+	if (located.choosing && pageProject.error === null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 				<LocatedChoice ctx={ctx} kind="action" matches={located.matches} />

@@ -45,8 +45,6 @@ async def test_a_missing_key_is_found_nowhere(service: UDLService) -> None:
 async def test_answers_name_the_page_url_when_there_is_a_public_address(
     service: UDLService,
 ) -> None:
-    from pydantic import AnyHttpUrl
-
     from udl.plugins.apps.orch.models import TaskInfo
 
     before = await service.call("orch_get_task", {"key": "26.1"})
@@ -54,9 +52,7 @@ async def test_answers_name_the_page_url_when_there_is_a_public_address(
     assert before.url is None
     service.settings = service.settings.model_copy(
         update={
-            "hub": service.settings.hub.model_copy(
-                update={"public_url": AnyHttpUrl("https://hub.example")}
-            )
+            "web": service.settings.web.model_copy(update={"public_url": "https://hub.example"})
         }
     )
     found = await service.call("orch_get_task", {"key": "26.1"})

@@ -14739,6 +14739,12 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "updated_at": {
+            "description": "When the project last changed (the default project is the newest change, 45.39).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
           }
         },
         "required": [

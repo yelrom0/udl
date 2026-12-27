@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
-import { useLocatedProject } from "../hooks";
+import { useLocatedProject, usePageProject } from "../hooks";
 import { messageOf } from "../json";
 import { LocatedChoice } from "../located";
 import { type QuestionThread, questionThreadOf } from "../model";
@@ -22,11 +22,23 @@ export function QuestionPageView({
 	readonly questionKey: string;
 	readonly search: Readonly<Record<string, string>>;
 }) {
-	const located = useLocatedProject(ctx, "question", questionKey, search);
-	const ready = located.loaded && !located.choosing;
-	const project = located.project;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [failed, setFailed] = useState(false);
+	const page = usePageProject(ctx, "questions/$key", search);
+	const located = useLocatedProject(ctx, "question", questionKey, search, failed);
+	const ready =
+		page.loaded &&
+		page.error === null &&
+		located.loaded &&
+		!located.choosing &&
+		located.project !== "";
+	const project = page.error !== null ? "" : located.project;
+	useEffect(() => {
+		if (error !== null && found === null) {
+			setFailed(true);
+		}
+	}, [error, found]);
 	const liveProject = useRef(project);
 	liveProject.current = project;
 	const openedWith = useRef<string | null>(null);
@@ -85,14 +97,14 @@ export function QuestionPageView({
 		void read();
 	}, [read]);
 
-	if (located.choosing) {
+	if (located.choosing && page.error === null) {
 		return (
 			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<LocatedChoice ctx={ctx} kind="question" matches={located.matches} />
 			</Page>
 		);
 	}
-	const shownError = error;
+	const shownError = page.error ?? error;
 	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
