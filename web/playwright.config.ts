@@ -116,7 +116,6 @@ process.env.UDL_E2E_HUB_GITHUB = hubGithubFile;
 export default defineConfig({
 	testDir: "./e2e",
 	globalTeardown: "./e2e/global-teardown.ts",
-	reporter: [["list"], ["./e2e/projects-reporter.ts"]],
 	fullyParallel: false,
 	workers: 1,
 	use: {
