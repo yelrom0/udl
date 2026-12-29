@@ -1738,6 +1738,15 @@ class _ClientDocument(BaseModel):
     client_name: str
     redirect_uris: list[str]
     token_endpoint_auth_method: str = PUBLIC_AUTH_METHOD
+    token_endpoint_auth_methods_supported: list[str] | None = None
+
+    def auth_methods(self) -> list[str]:
+        """How the client can authenticate at the token endpoint. The list says it when the
+        document has one; the single method is then only the client's preference (ChatGPT
+        prefers `private_key_jwt` and also offers `none`)."""
+        if self.token_endpoint_auth_methods_supported is not None:
+            return self.token_endpoint_auth_methods_supported
+        return [self.token_endpoint_auth_method]
 
 
 def _parse_document(
@@ -1754,7 +1763,7 @@ def _parse_document(
         raise OAuthFetchError("The client document's client_id must equal its address")
     if not _valid_name(parsed.client_name):
         raise OAuthFetchError("The client document needs a client_name of 1 to 80 characters")
-    if parsed.token_endpoint_auth_method != PUBLIC_AUTH_METHOD:
+    if PUBLIC_AUTH_METHOD not in parsed.auth_methods():
         raise OAuthFetchError("Only public clients (token_endpoint_auth_method=none) are supported")
     if not 1 <= len(parsed.redirect_uris) <= 20:
         raise OAuthFetchError("The client document needs one to twenty redirect_uris")
