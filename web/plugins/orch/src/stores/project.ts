@@ -6,8 +6,8 @@
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
-import { asArray, asObject, asText, messageOf } from "../json";
-import { openWorkspace, scopedKey } from "../workspace";
+import { asArray, asObject, asText, codeOf, messageOf } from "../json";
+import { openWorkspace, scopedKey, workspaceHref } from "../workspace";
 import { onChanges } from "./once";
 
 /** Where the chosen project is kept, per workspace. */
@@ -113,6 +113,19 @@ export function projectQuery(project: string): string {
 	return project !== "" && hasProjectChoice() ? `?project=${encodeURIComponent(project)}` : "";
 }
 
+/** One link the plugin draws (45.39): its workspace, its path and its project when there is a
+ * choice of projects. */
+export function projectHref(path: string, project: string): string {
+	const href = workspaceHref(path);
+	const query = projectQuery(project);
+	if (query === "") {
+		return href;
+	}
+	const [base = href, hash = ""] = href.split("#");
+	const joined = `${base}${base.includes("?") ? "&" : "?"}${query.slice(1)}`;
+	return hash === "" ? joined : `${joined}#${hash}`;
+}
+
 /** A project as the pages and the menu need it: its name and how it is shown. */
 export interface ProjectOption {
 	readonly name: string;
@@ -140,9 +153,11 @@ export interface ProjectListState {
 	readonly projects: readonly ProjectOption[];
 	readonly loaded: boolean;
 	readonly error: string | null;
+	/** udl's code for the failure, when it has one. */
+	readonly errorCode: string | null;
 }
 
-const NO_LIST: ProjectListState = { projects: [], loaded: false, error: null };
+const NO_LIST: ProjectListState = { projects: [], loaded: false, error: null, errorCode: null };
 
 let listState: ProjectListState = NO_LIST;
 let listWorkspace = "";
@@ -201,13 +216,18 @@ export function loadProjectList(ctx: UIContext, force = false): Promise<void> {
 			if (generation !== listGeneration || key !== listWorkspace) {
 				return;
 			}
-			setList({ projects: projectsOf(answer), loaded: true, error: null });
+			setList({ projects: projectsOf(answer), loaded: true, error: null, errorCode: null });
 		} catch (error) {
 			if (generation !== listGeneration || key !== listWorkspace) {
 				return;
 			}
 			if (!listState.loaded) {
-				setList({ projects: [], loaded: true, error: messageOf(error) });
+				setList({
+					projects: [],
+					loaded: true,
+					error: messageOf(error),
+					errorCode: codeOf(error),
+				});
 			}
 		} finally {
 			if (generation === listGeneration) {

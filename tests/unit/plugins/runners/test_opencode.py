@@ -1586,3 +1586,98 @@ async def test_a_404_from_opencode_s_own_api_is_not_model_gone(service: FakeOpen
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.ERROR
     assert "404" in (events[-1].text or "")
+
+
+def _private_runner(shell: FakeShell) -> OpenCode:
+    from udl.plugins.runners.base import signed_in_shell
+
+    wrapped = signed_in_shell(
+        shell,
+        variable="XDG_DATA_HOME",
+        folder="/sign-ins/One",
+        drop=OpenCode.auth_variables,
+    )
+    return OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+
+
+async def test_two_private_starts_at_once_make_one_process() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    first, second = await asyncio.gather(
+        runner._service(),  # pyright: ignore[reportPrivateUsage]
+        runner._service(),  # pyright: ignore[reportPrivateUsage]
+    )
+    assert first == second
+    assert len(shell.started) == 1
+    assert len(shell.interactions) == 1
+    assert shell.private_passwords
+    assert PASSWORD not in shell.private_passwords
+    secret = shell.started_secret_envs[0]
+    assert secret["OPENCODE_PASSWORD"] == secret["OPENCODE_SERVER_PASSWORD"]
+    assert "OPENCODE_PASSWORD" not in shell.started_envs[0]
+
+
+async def test_the_private_password_is_in_no_argv_env_log_or_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from datetime import timedelta
+
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    clock = runner.clock
+    assert isinstance(clock, FakeClock)
+    with caplog.at_level("DEBUG"):
+        first = await runner._service()  # pyright: ignore[reportPrivateUsage]
+        shell.interactions[0].running = False
+        second = await runner._service()  # pyright: ignore[reportPrivateUsage]
+        assert second != first
+        shell.serve_says_url = False
+        shell.interactions[-1].running = False
+        failed = asyncio.create_task(runner._service())  # pyright: ignore[reportPrivateUsage]
+        await clock.asleep(1)
+        await clock.advance(timedelta(seconds=5))
+        with pytest.raises(ToolUnavailable) as error:
+            await failed
+        shell.serve_says_url = True
+        await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert shell.started_secret_envs
+    passwords: set[str] = set()
+    for argv, env, secret in zip(
+        shell.started, shell.started_envs, shell.started_secret_envs, strict=True
+    ):
+        password = secret["OPENCODE_PASSWORD"]
+        assert password
+        assert secret["OPENCODE_SERVER_PASSWORD"] == password
+        passwords.add(password)
+        assert password not in " ".join(argv)
+        assert password not in json.dumps(env)
+    assert passwords
+    assert all(password not in caplog.text for password in passwords)
+    assert all(password not in str(error.value) for password in passwords)
+
+
+async def test_a_dead_private_server_is_started_anew() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    first = await runner._service()  # pyright: ignore[reportPrivateUsage]
+    shell.interactions[0].running = False
+    second = await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert second != first
+    assert len(shell.started) == 2
+    assert shell.interactions[0].closed is True
+    assert len(shell.interactions) == 2
+
+
+async def test_close_ends_the_private_server_and_a_new_runner_starts_another() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 1
+    await runner.close()
+    assert shell.interactions[0].closed is True
+    fresh = _private_runner(shell)
+    await fresh._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 2
+    assert len(shell.interactions) == 2
+    await fresh.close()
+    assert all(one.closed for one in shell.interactions)

@@ -3,7 +3,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { fakeCtx, settle } from "../testing/fake";
 import type { Loaded } from "./inbox";
-import { clearKept, keptCount, keptKeys, openKept, setKeptWorkspace, warmKept } from "./kept";
+import {
+	cachedModelNames,
+	clearKept,
+	keptCount,
+	keptKeys,
+	openKept,
+	rememberModelNames,
+	setKeptWorkspace,
+	warmKept,
+	watchShell,
+} from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
 function counter(
@@ -32,6 +42,28 @@ function counter(
 afterEach(() => {
 	clearKept();
 	setKeptWorkspace("default");
+	localStorage.clear();
+});
+
+describe("the names kept for @", () => {
+	it("stay across a page load in another workspace while the person arrives late", () => {
+		rememberModelNames("udl", [{ name: "sonnet" }]);
+		setKeptWorkspace("udl");
+		const fake = fakeCtx(() => ({}));
+		const person = createStore<{ id: string | null }>(() => ({ id: null }));
+		Object.assign(fake.ctx.stores, { person });
+		watchShell(fake.ctx);
+		person.setState({ id: "me" });
+		expect(cachedModelNames("udl")).toEqual(["sonnet"]);
+
+		person.setState({ id: null });
+		expect(cachedModelNames("udl")).toBeNull();
+
+		rememberModelNames("udl", [{ name: "sonnet" }]);
+		person.setState({ id: "me" });
+		person.setState({ id: "other" });
+		expect(cachedModelNames("udl")).toBeNull();
+	});
 });
 
 describe("stores kept while the tab is open", () => {

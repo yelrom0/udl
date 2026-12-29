@@ -17,16 +17,18 @@ from uuid import uuid4
 # Local Imports
 from udl.config import data_dir
 from udl.db.models import JsonObject
-from udl.errors import UDLError
+from udl.errors import PluginError, UDLError
 from udl.people.grants import statements_for
+from udl.people.permissions import evaluate_read
 from udl.people.policy import evaluate
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.plugins.ai.base import ChatMessage, ChatRole, ToolCall, ToolSpec
-from udl.plugins.apps.orch import names
+from udl.plugins.apps.orch import names, resources
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.models import NoteKind, OwnerKind
 
 if TYPE_CHECKING:
+    from udl.core.contracts import PermissionService
     from udl.core.service import UDLService
     from udl.hosts.shell import HostShell
     from udl.plugins.apps.base import AppRecords
@@ -170,6 +172,49 @@ async def principal_for(
         on_behalf_of=owner,
         workspace=service.workspace,
     )
+
+
+def sign_in_resource(host: str, runner: str, name: str) -> str:
+    """The permission resource of one sign-in (62.12)."""
+    return resources.sign_in(host, runner, name)
+
+
+async def may_use_sign_in(
+    service: PermissionService | None,
+    principal: PeoplePrincipal | None,
+    host: str,
+    runner: str,
+    name: str,
+) -> bool:
+    """Whether `principal` may use the sign-in `name` on `host`/`runner` now (62.12)."""
+    if principal is None:
+        return False
+    from udl.people.grants import readable as readable_filter
+
+    try:
+        filter_ = await readable_filter(principal, "orch.read", service=service)
+    except UDLError, PluginError:  # (a person gone is no longer allowed)
+        return False
+    resource = sign_in_resource(host, runner, name)
+    if name != "Default":
+        return filter_.allows(resource)
+    # (`Default` is what every agent and guest has always used: a rule that denies it stops
+    # them, but the lack of a named allow does not.)
+    for statements in (filter_.statements, filter_.ceiling):
+        if statements is None:
+            continue
+        decision = evaluate_read(statements, resource)
+        if not decision.allowed and decision.by is not None and decision.by.effect == "deny":
+            return False
+    return True
+
+
+async def sign_in_allowed(
+    service: UDLService, records: AppRecords, who: str, host: str, runner: str, name: str
+) -> bool:
+    """Whether `who` (a person or agent) may use the sign-in now (62.12)."""
+    principal = await principal_for(service, records, who)
+    return await may_use_sign_in(service, principal, host, runner, name)
 
 
 async def principal_may(

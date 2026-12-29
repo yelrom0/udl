@@ -38,6 +38,9 @@ EXCEPTIONS: Final[dict[str, str]] = {
     "orch_check_guard_image": (
         "a container guard belongs to its project; the host only says which engine looks it up"
     ),
+    "orch_locate": (
+        "it looks a key up across every project the caller may read; the key names no one project"
+    ),
 }
 
 _RESOURCE_FIELDS: Final = frozenset(

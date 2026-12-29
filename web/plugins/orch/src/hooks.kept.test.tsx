@@ -77,6 +77,8 @@ describe("pages kept while the tab is open", () => {
 		const again = renderHook(() => useBoard(fake.ctx, "udl"));
 		await waitFor(() => expect(again.result.current.tasks).toHaveLength(1));
 		again.unmount();
+		person.setState({ id: "alice" });
+		expect(keptCount()).toBeGreaterThan(0);
 		person.setState({ id: "bob" });
 		expect(keptCount()).toBe(0);
 

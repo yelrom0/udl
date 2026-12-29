@@ -25,6 +25,7 @@ const NEW: AgentDetail = {
 	runner: "",
 	model: "",
 	fallbacks: [],
+	sign_ins: [],
 	host: "local",
 	role: "implementer",
 	manager: null,
@@ -78,6 +79,7 @@ export function AgentEditor({
 	const [host, setHost] = useState(agent?.host ?? NEW.host);
 	const [model, setModel] = useState(agent?.model ?? NEW.model);
 	const [fallbacks, setFallbacks] = useState<readonly string[]>(agent?.fallbacks ?? NEW.fallbacks);
+	const [signIns, setSignIns] = useState<readonly string[]>(agent?.sign_ins ?? NEW.sign_ins);
 	const [role, setRole] = useState(agent?.role ?? NEW.role);
 	const [brief, setBrief] = useState(agent?.brief ?? NEW.brief);
 	const [maxOpen, setMaxOpen] = useState(
@@ -92,9 +94,20 @@ export function AgentEditor({
 	const models = runners
 		.filter((one) => one.runner === runner && one.host === host)
 		.flatMap((one) => one.models);
+	const offeredSignIns = once(
+		runners
+			.filter((one) => one.runner === runner && one.host === host)
+			.flatMap((one) => one.sign_ins)
+			.map((one) => one.name)
+			.filter((name) => name !== "Default"),
+	);
 	const save = async (): Promise<void> => {
 		setSaving(true);
 		try {
+			const originalSignIns = agent?.sign_ins ?? NEW.sign_ins;
+			const signInsChanged =
+				signIns.length !== originalSignIns.length ||
+				signIns.some((one, at) => one !== originalSignIns[at]);
 			await ctx.call("orch_set_agent", {
 				name,
 				...(like === "" ? {} : { like }),
@@ -103,6 +116,7 @@ export function AgentEditor({
 				host,
 				model,
 				fallbacks: fallbacks.filter((one) => one !== model),
+				...(signInsChanged ? { sign_ins: [...signIns] } : {}),
 				role,
 				brief,
 				max_open_tasks: maxOpen,
@@ -306,6 +320,55 @@ export function AgentEditor({
 					primary={model}
 					value={fallbacks}
 				/>
+				<fieldset className="flex flex-col gap-1 text-xs">
+					<legend>Sign-ins in order (empty: Default)</legend>
+					<div className="flex flex-wrap gap-1">
+						{offeredSignIns
+							.filter((name) => !signIns.includes(name))
+							.map((name) => (
+								<button
+									key={name}
+									type="button"
+									className="btn btn-xs"
+									onClick={() => setSignIns([...signIns, name])}
+								>
+									Add {name}
+								</button>
+							))}
+					</div>
+					<ol aria-label="Agent sign-ins" className="flex flex-col gap-1">
+						{signIns.map((name, at) => (
+							<li key={name} className="flex items-center gap-1">
+								<span className="font-mono">{name}</span>
+								<button
+									type="button"
+									className="btn btn-ghost btn-xs"
+									disabled={!canAdmin || at === 0}
+									onClick={() => {
+										const next = [...signIns];
+										const before = next[at - 1];
+										const current = next[at];
+										if (before !== undefined && current !== undefined) {
+											next[at - 1] = current;
+											next[at] = before;
+											setSignIns(next);
+										}
+									}}
+								>
+									Up {name}
+								</button>
+								<button
+									type="button"
+									className="btn btn-ghost btn-xs"
+									disabled={!canAdmin}
+									onClick={() => setSignIns(signIns.filter((one) => one !== name))}
+								>
+									Remove {name}
+								</button>
+							</li>
+						))}
+					</ol>
+				</fieldset>
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-role`}>
 					Role
 					<select

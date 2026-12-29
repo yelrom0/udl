@@ -10,7 +10,7 @@
 
 import type { JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
 import { asArray, asObject, asText } from "./json";
-import { projectQuery } from "./stores/project";
+import { projectHref } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
 /** One reference as `orch_references` answers it. */
@@ -189,6 +189,7 @@ export function referencesOf(answer: JsonValue): readonly Reference[] {
 interface Waiter {
 	readonly refs: readonly string[];
 	readonly resolve: (found: ReadonlyMap<string, Reference>) => void;
+	readonly onAnswer: ((found: ReadonlyMap<string, Reference>) => void) | undefined;
 }
 
 type Group = "udl" | "github";
@@ -214,13 +215,25 @@ interface Batch {
 	timer: number | null;
 }
 
+interface RetryBatch {
+	readonly project: string;
+	readonly repo: string;
+	readonly group: Group;
+	readonly refs: Set<string>;
+	readonly callbacks: Set<(found: ReadonlyMap<string, Reference>) => void>;
+	timer: number | null;
+}
+
 const BATCH_MS = 50;
 const MAX_BATCH = 200;
 const DEFERRED_RETRY_MS = 60_000;
+const RETRY_PAUSES_MS = [500, 1_500] as const;
 const STALE_MS = 5 * 60_000;
 const REFRESH_MS = 300;
 const CHANGE_KINDS = ["orch_task", "orch_feature", "orch_question", "orch_action", "orch_link"];
 const batches = new WeakMap<UIContext, Map<string, Batch>>();
+const retryBatches = new WeakMap<UIContext, Map<string, RetryBatch>>();
+const retryCounts = new WeakMap<UIContext, Map<string, number>>();
 const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
 const watched = new WeakSet<UIContext>();
 const refreshTimers = new WeakMap<UIContext, Map<string, number>>();
@@ -351,15 +364,21 @@ function watch(ctx: UIContext): void {
 		if (!wildcard && project === null) {
 			return;
 		}
+		const counts = retryCounts.get(ctx);
 		for (const [key, entry] of cache) {
 			if (entry.group !== "udl") {
 				continue;
 			}
 			if (wildcard || entry.project === project) {
 				cache.delete(key);
+				counts?.delete(key);
 			}
 		}
+		clearRetryBatches(ctx, wildcard ? null : project);
 		if (wildcard) {
+			if (counts !== undefined) {
+				counts.clear();
+			}
 			for (const name of listenersFor(ctx).keys()) {
 				scheduleRefresh(ctx, name);
 			}
@@ -376,6 +395,92 @@ function knownFor(ctx: UIContext): Map<string, KnownEntry> {
 		known.set(ctx, cache);
 	}
 	return cache;
+}
+
+function retryCountsFor(ctx: UIContext): Map<string, number> {
+	let counts = retryCounts.get(ctx);
+	if (counts === undefined) {
+		counts = new Map();
+		retryCounts.set(ctx, counts);
+	}
+	return counts;
+}
+
+function clearRetry(ctx: UIContext, key: string): void {
+	retryCounts.get(ctx)?.delete(key);
+}
+
+function clearRetryBatches(ctx: UIContext, project: string | null): void {
+	const byKey = retryBatches.get(ctx);
+	if (byKey === undefined) {
+		return;
+	}
+	for (const [key, retry] of byKey) {
+		if (project === null || retry.project === project) {
+			if (retry.timer !== null) {
+				window.clearTimeout(retry.timer);
+			}
+			byKey.delete(key);
+		}
+	}
+}
+
+function scheduleLaterRetry(
+	ctx: UIContext,
+	project: string,
+	repo: string,
+	group: Group,
+	refs: readonly string[],
+	round: number,
+	callbacks: readonly ((found: ReadonlyMap<string, Reference>) => void)[],
+): void {
+	if (refs.length === 0) {
+		return;
+	}
+	const batchKey = `${project}\u0000${repo}\u0000${group}`;
+	let byKey = retryBatches.get(ctx);
+	if (byKey === undefined) {
+		byKey = new Map();
+		retryBatches.set(ctx, byKey);
+	}
+	let retry = byKey.get(batchKey);
+	if (retry === undefined) {
+		retry = { project, repo, group, refs: new Set(), callbacks: new Set(), timer: null };
+		byKey.set(batchKey, retry);
+	}
+	for (const ref of refs) {
+		retry.refs.add(ref);
+	}
+	for (const callback of callbacks) {
+		retry.callbacks.add(callback);
+	}
+	if (retry.timer !== null) {
+		return;
+	}
+	const pause = RETRY_PAUSES_MS[Math.min(Math.max(round - 1, 0), RETRY_PAUSES_MS.length - 1)];
+	retry.timer = window.setTimeout(() => {
+		const current = byKey.get(batchKey);
+		if (current === undefined) {
+			return;
+		}
+		byKey.delete(batchKey);
+		current.timer = null;
+		const asked = [...current.refs];
+		const waiting = [...current.callbacks];
+		const cache = knownFor(ctx);
+		for (const ref of asked) {
+			cache.delete(keyOf(current.project, current.repo, ref));
+		}
+		void requestReferences(ctx, current.project, current.repo, asked, (found) => {
+			for (const callback of waiting) {
+				try {
+					callback(found);
+				} catch {
+					// (A page that went away while the answer came is not a failed request.)
+				}
+			}
+		});
+	}, pause ?? RETRY_PAUSES_MS[0]);
 }
 
 function keyOf(project: string, repo: string, ref: string): string {
@@ -421,7 +526,10 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 		}
 	}
 	const cache = knownFor(ctx);
+	const counts = retryCountsFor(ctx);
 	const retryAfter = Date.now() + DEFERRED_RETRY_MS;
+	const retryRefs: string[] = [];
+	let retryRound = 1;
 	for (const ref of batch.refs) {
 		if (!answered.has(ref)) {
 			continue;
@@ -431,6 +539,7 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 		const one = found.get(ref);
 		const expiresAt = Date.now() + STALE_MS;
 		if (one !== undefined) {
+			counts.delete(key);
 			cache.set(key, {
 				value: one,
 				group,
@@ -438,6 +547,12 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 				...(group === "github" ? { expiresAt } : {}),
 			});
 		} else if (later.has(ref)) {
+			const count = counts.get(key) ?? 0;
+			if (count < RETRY_PAUSES_MS.length) {
+				retryRefs.push(ref);
+				retryRound = Math.max(retryRound, count + 1);
+				counts.set(key, count + 1);
+			}
 			cache.set(key, {
 				value: null,
 				group,
@@ -446,8 +561,31 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 				expiresAt,
 			});
 		} else {
+			counts.delete(key);
 			cache.set(key, { value: null, group, project: batch.project, expiresAt });
 		}
+	}
+	if (retryRefs.length > 0) {
+		const retrySet = new Set(retryRefs);
+		const callbacks: ((found: ReadonlyMap<string, Reference>) => void)[] = [];
+		for (const waiter of batch.waiters) {
+			if (
+				waiter.onAnswer !== undefined &&
+				waiter.refs.some((ref) => retrySet.has(ref)) &&
+				!callbacks.includes(waiter.onAnswer)
+			) {
+				callbacks.push(waiter.onAnswer);
+			}
+		}
+		scheduleLaterRetry(
+			ctx,
+			batch.project,
+			batch.repo,
+			batch.group,
+			retryRefs,
+			retryRound,
+			callbacks,
+		);
 	}
 	for (const waiter of batch.waiters) {
 		const result = new Map<string, Reference>();
@@ -485,6 +623,7 @@ export function requestReferences(
 		const cached = cache.get(key);
 		if (cached !== undefined && cached.expiresAt !== undefined && cached.expiresAt <= now) {
 			cache.delete(key);
+			clearRetry(ctx, key);
 		}
 		const live = cache.get(key);
 		if (live === undefined) {
@@ -492,6 +631,7 @@ export function requestReferences(
 		} else if (live.value !== null) {
 			result.set(ref, live.value);
 		} else if (live.retryAfter !== undefined && live.retryAfter <= now) {
+			clearRetry(ctx, key);
 			missing[groupOf(ref)].push(ref);
 		}
 	}
@@ -518,7 +658,7 @@ export function requestReferences(
 		const current = batch;
 		waiting.push(
 			new Promise((resolve) => {
-				current.waiters.push({ refs: groupRefs, resolve });
+				current.waiters.push({ refs: groupRefs, resolve, onAnswer });
 				if (current.timer === null) {
 					current.timer = window.setTimeout(() => {
 						current.timer = null;
@@ -585,13 +725,10 @@ export function ownHref(url: string, fallbackProject: string): string | null {
 	const project = pieces[1] ?? fallbackProject;
 	const key = pieces.slice(2).join("/");
 	const encoded = encodeURIComponent(key);
-	const path =
-		kind === "action"
-			? workspaceHref(`/ui/p/orch/${page}`)
-			: workspaceHref(`/ui/p/orch/${page}/${encoded}`);
-	const query = projectQuery(project);
-	const hash = kind === "action" ? `#${encoded}` : "";
-	return `${path}${query}${hash}`;
+	return projectHref(
+		kind === "action" ? `/ui/p/orch/${page}#${encoded}` : `/ui/p/orch/${page}/${encoded}`,
+		project,
+	);
 }
 
 function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorElement | null {

@@ -119,6 +119,8 @@ class RecordingShell:
         """How long each run it was asked for got (None: the shell's own default)."""
         self.secret_envs: list[dict[str, str]] = []
         """Every secret environment it was given, in order (a test's own: they stay there)."""
+        self.envs: list[dict[str, str]] = []
+        """Every environment it was given, in order."""
         self.limits: list[ResourceLimits | None] = []
         """Every memory cap it was asked for, in order (None: a run that was not capped)."""
         self.units: list[str | None] = []
@@ -142,6 +144,7 @@ class RecordingShell:
         self.calls.append(list(argv))
         self.run_withins.append(within)
         self.secret_envs.append(dict(secret_env or {}))
+        self.envs.append(dict(env or {}))
         self.limits.append(limits)
         self.units.append(unit)
         return await self._shell.run(
@@ -173,6 +176,7 @@ class RecordingShell:
         self.calls.append(list(argv))
         self.withins.append(within)
         self.secret_envs.append(dict(secret_env or {}))
+        self.envs.append(dict(env or {}))
         self.limits.append(limits)
         self.units.append(unit)
         return self._shell.stream(
@@ -197,6 +201,7 @@ class RecordingShell:
     ) -> Interaction:
         self.calls.append(list(argv))
         self.secret_envs.append(dict(secret_env or {}))
+        self.envs.append(dict(env or {}))
         return await self._shell.interact(
             argv, cwd=cwd, env=env, secret_env=secret_env, within=within
         )

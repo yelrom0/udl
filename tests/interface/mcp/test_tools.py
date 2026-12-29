@@ -120,7 +120,7 @@ async def test_a_tool_s_schema_allows_what_its_response_sends(tmp_path: Path) ->
     async with harness.service() as service:
         every = list(service.operations)
     for op in every:
-        if not op.hints.mcp:
+        if not op.hints.mcp or op.hints.browser_only:
             continue
         if op.name == PROMPT_TOOL:
             continue  # (the prompt tool answers one text block, not a schema: 27.11)

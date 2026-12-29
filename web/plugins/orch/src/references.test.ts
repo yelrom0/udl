@@ -214,7 +214,7 @@ describe("references in a text (45.22)", () => {
 		}
 	});
 
-	it("asks a later ref again after a minute, not as not there", async () => {
+	it("asks a later ref again twice with growing pauses, then stops", async () => {
 		vi.useFakeTimers();
 		try {
 			const url = "https://github.com/acme/widgets/pull/7";
@@ -225,34 +225,67 @@ describe("references in a text (45.22)", () => {
 				}
 				calls += 1;
 				const refs = Array.isArray(request.refs) ? request.refs : [];
+				return { project: "udl", refs: [], later: refs };
+			});
+			const first = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await first).size).toBe(0);
+			expect(calls).toBe(1);
+			await vi.advanceTimersByTimeAsync(400);
+			expect(calls).toBe(1);
+			await vi.advanceTimersByTimeAsync(200);
+			expect(calls).toBe(2);
+			await vi.advanceTimersByTimeAsync(1_500);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(calls).toBe(3);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(calls).toBe(3);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("asks all later refs again in one call and brings them into links", async () => {
+		vi.useFakeTimers();
+		try {
+			const one = "https://github.com/acme/widgets/pull/7";
+			const two = "https://github.com/acme/widgets/pull/8";
+			let calls = 0;
+			const asked: string[][] = [];
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				calls += 1;
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				asked.push(refs.filter((ref): ref is string => typeof ref === "string"));
 				if (calls === 1) {
-					return { project: "udl", refs: [], later: [url] };
+					return { project: "udl", refs: [], later: [one, two] };
 				}
 				return {
 					project: "udl",
 					refs: refs.map((ref) => ({
 						ref,
 						kind: "pull",
-						key: "7",
-						title: "Add a widget",
+						key: ref === one ? "7" : "8",
+						title: "Pull",
 						state: "open",
-						url,
+						url: ref,
 						project: "udl",
 					})),
 				};
 			});
-			const first = requestReferences(fake.ctx, "udl", "", [url]);
+			const answers: ReadonlyMap<string, Reference>[] = [];
+			const first = requestReferences(fake.ctx, "udl", "", [one, two], (found) => {
+				answers.push(found);
+			});
 			await vi.advanceTimersByTimeAsync(100);
 			expect((await first).size).toBe(0);
-			const second = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(500);
 			await vi.advanceTimersByTimeAsync(100);
-			expect((await second).size).toBe(0);
-			expect(calls).toBe(1);
-			vi.advanceTimersByTime(60_000);
-			const third = requestReferences(fake.ctx, "udl", "", [url]);
-			await vi.advanceTimersByTimeAsync(100);
-			expect((await third).size).toBe(1);
 			expect(calls).toBe(2);
+			expect(asked[1]).toEqual([one, two]);
+			expect([...(answers.at(-1)?.keys() ?? [])].sort()).toEqual([one, two]);
 		} finally {
 			vi.useRealTimers();
 		}

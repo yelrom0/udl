@@ -1,8 +1,7 @@
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { Question } from "../model";
-import { projectQuery } from "../stores/project";
-import { workspaceHref } from "../workspace";
+import { projectHref } from "../stores/project";
 import { Card } from "./cards";
 
 /** What a question's card is given: the question, and what answering it does. */
@@ -16,8 +15,7 @@ export interface QuestionProps {
 
 /** Where a question's own thread is. */
 export function threadOf(key: string, project = ""): string {
-	const path = workspaceHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`);
-	return `${path}${projectQuery(project)}`;
+	return projectHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`, project);
 }
 
 /** What a question is, in its own line: its key, and whether it blocks. */
@@ -137,7 +135,10 @@ export function Questions({
 	return (
 		<Card
 			aside={
-				<a className="link text-sm" href={workspaceHref("/ui/p/orch/questions")}>
+				<a
+					className="link text-sm"
+					href={projectHref("/ui/p/orch/questions", questions[0]?.project ?? "")}
+				>
 					View all
 				</a>
 			}

@@ -635,6 +635,8 @@ class GetPullRequest(_Model):
     """The repository (owner/name), one of the account's."""
     number: int = Field(ge=1)
     """Its number."""
+    brief: bool = False
+    """Only the pull itself: one request, no checks, comments or reviews."""
 
 
 class GetIssueRequest(_Model):
@@ -1235,6 +1237,13 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         client = await self._client(account)
         repo = _wanted(account.options, request.repo)
         pull = await client.get_pull(repo, request.number)
+        if request.brief:
+            return PullDetail(
+                **PullInfo.of(repo, pull).model_dump(),
+                body=pull.body,
+                mergeable=pull.mergeable,
+                mergeable_state=pull.mergeable_state,
+            )
         committed = await client.get_commit(repo, pull.head.sha) if pull.head.sha else None
         checks = await client.list_check_runs(repo, pull.head.sha)
         comments = await client.list_comments(repo, request.number)

@@ -42,6 +42,7 @@ from udl.plugins.apps.orch.models import (
     GatePurpose,
     GateState,
     Inbox,
+    LocatedKeys,
     MergeList,
     MergePolicy,
     Projects,
@@ -602,5 +603,111 @@ async def test_a_guest_is_not_told_about_another_project_s_waiting_gate_jobs(
         listed = await service.call("orch_list_agents", {})
         assert isinstance(listed, Agents)
         assert "local has 3 gate jobs waiting" in listed.note
+    finally:
+        current_principal.reset(token)
+
+
+async def test_locate_follows_project_read_rules_per_item(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    records = AppRecords(service.db)
+    projects = ProjectRecords(records)
+    await projects.save_project(Project(name="platform", title="platform"))
+    features = FeatureRecords(records)
+    await features.save_feature(Feature(project="other", key="99", title="Other feature"))
+    await features.save_feature(Feature(project="platform", key="98", title="Platform feature"))
+    tasks = TaskRecords(records)
+    await tasks.save_task(Task(project="other", feature="99", key="99.1", title="Other task"))
+    await tasks.save_task(Task(project="platform", feature="98", key="98.1", title="Platform task"))
+    await records.save(Question(project="other", key="Q-OTHER", title="Other q", task="99.1"))
+    await records.save(Question(project="platform", key="Q-PLAT", title="Platform q", task="98.1"))
+    await records.save(HumanAction(project="other", key="A-OTHER", title="Other a", task="99.1"))
+    await records.save(
+        HumanAction(project="platform", key="A-PLAT", title="Platform a", task="98.1")
+    )
+    await records.save(Question(project="udl", key="Q-MINE", title="My q", task="26.1"))
+    await records.save(HumanAction(project="udl", key="A-MINE", title="My a", task="26.1"))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        for kind, mine, other, platform, missing in (
+            ("task", "26.1", "99.1", "98.1", "nope-task"),
+            ("feature", "26", "99", "98", "nope-feature"),
+            ("question", "Q-MINE", "Q-OTHER", "Q-PLAT", "nope-question"),
+            ("action", "A-MINE", "A-OTHER", "A-PLAT", "nope-action"),
+        ):
+            found = await service.call("orch_locate", {"kind": kind, "key": mine})
+            assert isinstance(found, LocatedKeys)
+            assert [one.project for one in found.found] == ["udl"]
+            for unreadable in (other, platform):
+                hidden = await service.call("orch_locate", {"kind": kind, "key": unreadable})
+                none = await service.call("orch_locate", {"kind": kind, "key": missing})
+                assert isinstance(hidden, LocatedKeys)
+                assert isinstance(none, LocatedKeys)
+                assert hidden.model_dump() == none.model_dump()
+    finally:
+        current_principal.reset(token)
+
+
+async def test_locate_follows_single_feature_read_rules(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await hub.upsert_record(User(handle="fay", display_name="Fay", status=UserStatus.ACTIVE))
+    await hub.upsert_record(Membership(user="fay", workspace="acme", role=Role.GUEST))
+    await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="feature-reader",
+            statements=[
+                Statement(
+                    effect="allow",
+                    permissions=("orch.read",),
+                    resources=("feature:udl/26",),
+                )
+            ],
+        )
+    )
+    await hub.upsert_record(
+        RoleBinding(workspace="acme", subject="user:fay", role="feature-reader")
+    )
+    records = AppRecords(service.db)
+    await records.save(Question(project="udl", key="Q-MINE", title="Ask 26", task="26.1"))
+    await records.save(HumanAction(project="udl", key="A-MINE", title="Do 26", task="26.1"))
+    await records.save(Question(project="other", key="Q-OTHER", title="Ask other", task="1.1"))
+    await records.save(HumanAction(project="other", key="A-OTHER", title="Do other", task="1.1"))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        for kind, mine, other, missing in (
+            ("task", "26.1", "1.1", "nope-task"),
+            ("feature", "26", "1", "nope-feature"),
+            ("question", "Q-MINE", "Q-OTHER", "nope-question"),
+            ("action", "A-MINE", "A-OTHER", "nope-action"),
+        ):
+            found = await service.call("orch_locate", {"kind": kind, "key": mine})
+            assert isinstance(found, LocatedKeys)
+            assert [one.project for one in found.found] == ["udl"]
+            hidden = await service.call("orch_locate", {"kind": kind, "key": other})
+            none = await service.call("orch_locate", {"kind": kind, "key": missing})
+            assert isinstance(hidden, LocatedKeys)
+            assert isinstance(none, LocatedKeys)
+            assert hidden.model_dump() == none.model_dump()
     finally:
         current_principal.reset(token)

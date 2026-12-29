@@ -150,6 +150,10 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						{agent.fallbacks.length > 0 && (
 							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
 						)}
+						<span className="text-xs opacity-70">{`Sign-in: ${info.sign_in}`}</span>
+						{info.sign_ins.length > 0 && (
+							<span className="text-xs opacity-70">{`Sign-ins: ${info.sign_ins.join(", ")}`}</span>
+						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
 						{agent.made_by !== "" && <MadeBy value={agent.made_by} />}
 					</div>
@@ -335,6 +339,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 											{session.cost !== null && <span>{`$${session.cost.toFixed(2)}`}</span>}
 											{session.task !== "" && <span>{`on ${session.task}`}</span>}
 										</p>
+										{transcript === null ? null : (
+											<p className="text-xs opacity-70">{`Sign-in: ${transcript.sign_in}`}</p>
+										)}
 										<Transcript ctx={ctx} project={project} said={transcript?.events ?? []} />
 										{session.id === current?.id && (
 											<form
@@ -389,6 +396,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										<p className={`text-sm font-medium ${usageToneOf(usage)}`}>
 											{usageLineOf(usage)}
 										</p>
+									)}
+									{usage.sign_in !== undefined && usage.sign_in !== "Default" && (
+										<p className="text-xs opacity-70">{`Sign-in: ${usage.sign_in}`}</p>
 									)}
 									{usageWordsOf(usage).map((words) => (
 										<p className="text-xs opacity-70" key={words}>

@@ -112,6 +112,8 @@ ASGI transport answers when the app's stream ends, so a slow read is a wait, not
 
 
 _AGENT_FILE = re.compile(r"agents/([^/\"]+)\.md")
+_PRIVATE_PASSWORDS: set[str] = set()
+"""Passwords of private `opencode serve` processes started by fake shells."""
 
 
 class FakeShell(HostShell):
@@ -139,8 +141,17 @@ class FakeShell(HostShell):
         """Every argv it was asked to stream, and what it answered (an install's output)."""
         self.started: list[list[str]] = []
         """Every argv it started as a sign-in."""
+        self.private_passwords: set[str] = set()
+        """Passwords given to private `opencode serve` processes it started."""
+        self.started_envs: list[dict[str, str]] = []
+        """Every environment it was given when starting a program."""
+        self.started_secret_envs: list[dict[str, str]] = []
+        """Every secret environment it was given when starting a program."""
+        self.serve_says_url: bool = True
+        """Whether a private `opencode serve` prints its URL (False: it never does)."""
         self.interactions: list[FakeInteraction] = []
         """Every sign-in it started, in order."""
+        self._serve_ports = iter(range(49375, 49500))
         self.limits: list[ResourceLimits | None] = []
         """Every memory cap it was asked for, in order (None: a run that was not capped)."""
         self.unit: str | None = None
@@ -268,12 +279,25 @@ class FakeShell(HostShell):
         within: timedelta | None = None,
     ) -> Interaction:
         self.started.append(list(argv))
-        started = FakeInteraction()
+        self.started_envs.append(dict(env or {}))
+        self.started_secret_envs.append(dict(secret_env or {}))
+        if "serve" in argv:
+            port = next(self._serve_ports)
+            password = (env or {}).get("OPENCODE_PASSWORD") or (secret_env or {}).get(
+                "OPENCODE_PASSWORD"
+            )
+            if password:
+                self.private_passwords.add(password)
+                _PRIVATE_PASSWORDS.add(password)
+            said = f"server listening on http://127.0.0.1:{port}\n" if self.serve_says_url else ""
+            started = FakeInteraction([said] if said else [])
+        else:
+            started = FakeInteraction()
         self.interactions.append(started)
         return started
 
     def forward(self, port: int) -> AbstractAsyncContextManager[str]:
-        return nullcontext("http://opencode.test")
+        return nullcontext(f"http://127.0.0.1:{port}")
 
 
 @dataclass
@@ -473,7 +497,7 @@ class FakeOpenCode:
             user, _, password = base64.b64decode(said[6:]).decode().partition(":")
         except ValueError:
             return False
-        return user == USER and password == self.password
+        return user == USER and (password == self.password or password in _PRIVATE_PASSWORDS)
 
     # -- the calls -------------------------------------------------------------------------
 

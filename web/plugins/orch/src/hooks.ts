@@ -31,7 +31,7 @@ import {
 	useSelectedProject,
 } from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
-import { type RunnersState, runnersStore } from "./stores/runners";
+import { chatRunnersStore, type RunnersState, runnersStore } from "./stores/runners";
 import { type SearchState, searchStore } from "./stores/search";
 import { type SessionsState, sessionsStore } from "./stores/sessions";
 import { type TaskState, taskStore } from "./stores/task";
@@ -94,6 +94,7 @@ const NO_RUNNERS: RunnersState = {
 	problems: [],
 	answered: false,
 	loaded: false,
+	renewing: false,
 	error: null,
 };
 
@@ -196,6 +197,7 @@ const NO_FEATURE: FeatureState = {
 	pulls: {},
 	progressAnswered: false,
 	error: null,
+	code: null,
 	refused: false,
 };
 
@@ -207,25 +209,43 @@ const NO_TASK: TaskState = {
 	session: null,
 	agents: [],
 	error: null,
+	code: null,
 	refused: false,
 };
 
 /** A feature, with its own row of the project's progress (29.5). */
-export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureState> {
+export function useFeature(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<FeatureState> {
 	const make = useCallback(
-		(inner: UIContext, start?: FeatureState) => featureStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: FeatureState) =>
+			ready ? featureStore(inner, key, start, project) : idleLoaded(NO_FEATURE),
+		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
+	return useLoaded(
+		ctx,
+		make,
+		NO_FEATURE,
+		ready && project !== "" ? `feature:${project}/${key}` : "",
+	);
 }
 
 /** A task, with what it takes, whether its pull may merge, and its session (29.5). */
-export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
+export function useTask(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<TaskState> {
 	const make = useCallback(
-		(inner: UIContext, start?: TaskState) => taskStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: TaskState) =>
+			ready ? taskStore(inner, key, start, project) : idleLoaded(NO_TASK),
+		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
+	return useLoaded(ctx, make, NO_TASK, ready && project !== "" ? `task:${project}/${key}` : "");
 }
 
 /** A search before it is answered. */
@@ -316,6 +336,8 @@ export interface PageProject {
 	readonly none: boolean;
 	/** What is wrong, in one sentence, or null. */
 	readonly error: string | null;
+	/** udl's code for the error, when it has one (`does_not_exist` for an unknown project). */
+	readonly errorCode: string | null;
 }
 
 const NO_PAGE_PROJECT: PageProject = {
@@ -325,6 +347,7 @@ const NO_PAGE_PROJECT: PageProject = {
 	loaded: false,
 	none: false,
 	error: null,
+	errorCode: null,
 };
 
 /**
@@ -345,8 +368,10 @@ export function usePageProject(
 	const projects = needed ? list.projects : [];
 	const loaded = needed ? list.loaded : false;
 	const listError = needed ? list.error : null;
+	const listErrorCode = needed ? list.errorCode : null;
 	let project = "";
 	let error = listError;
+	let errorCode = listErrorCode;
 	let none = false;
 	if (needed && loaded && listError === null) {
 		if (requested !== "") {
@@ -355,6 +380,7 @@ export function usePageProject(
 			} else {
 				// (The requested name is not repeated: it may be one the person may not see.)
 				error = "That project isn't available. Choose another project.";
+				errorCode = "does_not_exist";
 			}
 		} else {
 			const kept = projects.some((one) => one.name === selected) ? selected : "";
@@ -382,7 +408,131 @@ export function usePageProject(
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}
-	return { needed, project, projects, loaded, none, error };
+	return { needed, project, projects, loaded, none, error, errorCode };
+}
+
+/** One project a bare key was found in (45.39). */
+export interface LocatedMatch {
+	readonly project: string;
+	readonly title: string;
+}
+
+/** What a bare link's key resolved to (45.39). */
+export interface LocatedProject {
+	/** The project its calls should name, or "" while it is being worked out or choosing. */
+	readonly project: string;
+	/** The projects it was found in (several: the page shows a short choice). */
+	readonly matches: readonly LocatedMatch[];
+	/** Every project the key was found in, whether or not a choice is shown. */
+	readonly found: readonly LocatedMatch[];
+	/** Whether there is more than one match to choose between. */
+	readonly choosing: boolean;
+	/** Whether the project list and the look-up have answered. */
+	readonly loaded: boolean;
+}
+
+/**
+ * The project a bare link to one key belongs to (45.39): the address's project when it has the
+ * key, else the one project the key was found in; several are a short choice, and none leaves
+ * the page as it was.
+ */
+export function useLocatedProject(
+	ctx: UIContext,
+	kind: "task" | "feature" | "question" | "action",
+	key: string,
+	search: Readonly<Record<string, string>>,
+	failed = false,
+): LocatedProject {
+	const requested = (search.project ?? "").trim();
+	const selected = useSelectedProject();
+	const choices = useProjectCount();
+	const list = useProjectList(ctx, true);
+	const projects = list.projects;
+	const [matches, setMatches] = useState<readonly LocatedMatch[]>([]);
+	const [located, setLocated] = useState(false);
+	const many = choices > 1;
+	const initial = requested !== "" ? requested : selected;
+	const immediate = key !== "" && initial !== "" && !failed;
+	const needLookup = !immediate && key !== "" && many;
+	useEffect(() => {
+		if (!needLookup || !list.loaded || list.error !== null) {
+			setLocated(false);
+			setMatches([]);
+			return;
+		}
+		// (A key is looked up over every project; without one there is nothing to look up.)
+		let stopped = false;
+		setLocated(false);
+		void (async () => {
+			try {
+				const answer = asObject(await ctx.call("orch_locate", { kind, key }));
+				const found: LocatedMatch[] = [];
+				for (const item of asArray(answer.found)) {
+					const one = asObject(item);
+					const project = asText(one.project).trim();
+					if (project !== "") {
+						found.push({ project, title: asText(one.title).trim() || project });
+					}
+				}
+				if (!stopped) {
+					setMatches(found);
+					setLocated(true);
+				}
+			} catch {
+				if (!stopped) {
+					setMatches([]);
+					setLocated(true);
+				}
+			}
+		})();
+		return () => {
+			stopped = true;
+		};
+	}, [ctx, kind, key, needLookup, list.loaded, list.error]);
+	const knownSelected = projects.some((one) => one.name === selected) ? selected : "";
+	const fallback = knownSelected !== "" ? knownSelected : (projects[0]?.name ?? "");
+	let project = "";
+	let choosing = false;
+	let loaded = false;
+	if (key !== "" && immediate) {
+		project = initial;
+		loaded = true;
+	} else if (list.loaded && list.error !== null) {
+		project = initial;
+		loaded = true;
+	} else if (list.loaded) {
+		if (key === "" || !many) {
+			project = initial !== "" ? initial : fallback;
+			loaded = true;
+		} else if (located) {
+			loaded = true;
+			if (matches.length === 1) {
+				project = matches[0]?.project ?? "";
+			} else if (matches.length > 1) {
+				if (initial !== "" && matches.some((one) => one.project === initial)) {
+					project = initial;
+				} else {
+					choosing = true;
+				}
+			} else {
+				project = initial !== "" ? initial : fallback;
+			}
+		}
+	}
+	useEffect(() => {
+		if (project === "" || projects.length <= 1 || choosing) {
+			return;
+		}
+		chooseProject(project);
+		putProjectInAddress(project);
+	}, [project, projects.length, choosing]);
+	return {
+		project,
+		matches: choosing ? matches : [],
+		found: matches,
+		choosing,
+		loaded,
+	};
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */
@@ -391,12 +541,12 @@ export function useRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, make, NO_RUNNERS);
 }
 
-/** The harnesses on the local host: what a chat may run on (29.12). */
+/** The harnesses on every machine a chat may run on, plus local (29.12, 62.19). */
 function runnersOnLocal(ctx: UIContext): Loaded<RunnersState> {
-	return runnersStore(ctx, "local");
+	return chatRunnersStore(ctx);
 }
 
-/** The harnesses a chat may start on, read for the host it runs on (29.12). */
+/** The harnesses a chat may start on: every machine, and local (29.12, 62.19). */
 export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, runnersOnLocal, NO_RUNNERS);
 }

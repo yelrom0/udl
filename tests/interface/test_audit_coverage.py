@@ -299,6 +299,8 @@ async def test_every_orch_operation_with_a_key_or_task_names_the_project_in_its_
                 continue
             if op.name == "list_tests":
                 kwargs["project"] = "udl"
+            if op.name == "locate":
+                continue  # (it looks across projects, so it has no project to name)
             request = op.request.model_construct(None, **kwargs)
             target = await audit_target(op, request, service=service, workspace="default")
             assert "udl" in target.key, (op.name, target)

@@ -216,6 +216,27 @@ async def test_a_pull_is_read_with_its_checks_and_comments(
     assert [(note.path, note.line) for note in found.review_comments] == [("src/app.py", 42)]
 
 
+async def test_a_brief_pull_reads_only_the_pull(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    fake.set_checks("abc1234", check_run_body("pytest", "failure"))
+    fake.comment_as("Please fix the test")
+    fake.review_comment("This line is wrong", path="src/app.py", line=42)
+    fake.calls.clear()
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7, brief=True))
+
+    assert fake.calls == [f"GET /repos/{REPO}/pulls/7"]
+    assert (found.number, found.title, found.state, found.head, found.base) == (
+        7,
+        "Add a widget",
+        "open",
+        "feat/widgets",
+        "main",
+    )
+    assert (found.checks, found.comments, found.review_comments, found.reviews) == ([], [], [], [])
+
+
 async def test_a_pull_is_read_with_its_reviews(github: GitHubIntegration, fake: FakeGitHub) -> None:
     submitted = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
     fake.reviews["acme/widgets#7"] = [

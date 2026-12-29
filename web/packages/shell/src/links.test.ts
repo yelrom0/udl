@@ -18,6 +18,10 @@ const ALLOWED = new Set([
 	"src/testing/fake.ts",
 	"../../plugins/orch/src/workspace.ts",
 	"../../plugins/orch/src/testing/fake.ts",
+	// (Their paths are passed to projectHref, or built for it in a local variable.)
+	"../../plugins/orch/src/board/features.tsx",
+	"../../plugins/orch/src/keyLink.tsx",
+	"../../plugins/orch/src/references.ts",
 ]);
 
 function sourceFiles(root: string): string[] {
@@ -53,7 +57,7 @@ describe("page addresses keep their workspace", () => {
 					continue;
 				}
 				const text = withoutComments(readFileSync(path, "utf8"));
-				if (/(?<!workspaceHref\()["'`]\/ui\//.test(text)) {
+				if (/(?<!(?:workspaceHref|projectHref|workspaceProjectHref)\()["'`]\/ui\//.test(text)) {
 					offenders.push(name);
 				}
 			}

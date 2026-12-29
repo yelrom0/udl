@@ -50,7 +50,7 @@ from pydantic import (
 # Local Imports
 from udl.config import Duration
 from udl.db.models import JsonObject, utcnow
-from udl.db.records import Name
+from udl.db.records import Name, SignInName
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.models import (
     AgentRole,
@@ -263,6 +263,8 @@ class Agent(_Model):
     """How it is shown (e.g. deepseek-b)."""
     runner: Name
     """The runner plugin that starts its sessions (e.g. claude-code)."""
+    sign_ins: list[SignInName] = Field(default_factory=list[SignInName])
+    """The named sign-ins its sessions may use (62.12); empty: only the Default one."""
     runner_options: JsonObject = Field(default_factory=dict)
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str = ""
@@ -444,6 +446,12 @@ class SessionInfo(_Model):
     """The model this session took over from, when it switched (44.1)."""
     switched_at: AwareDatetime | None = None
     """When it switched (the clock's time, 44.1)."""
+    sign_in: str = "Default"
+    """The sign-in this session belongs to (62.12)."""
+    switched_from_sign_in: str = ""
+    """The sign-in this session took over from, when it switched (62.12)."""
+    switched_sign_in_at: AwareDatetime | None = None
+    """When it switched sign-in (the clock's time, 62.12)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -512,6 +520,10 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
+    sign_in: str = "Default"
+    """The sign-in its current session uses (62.12)."""
+    sign_ins: list[str] = Field(default_factory=list[str])
+    """The sign-ins it may use, in order (62.12)."""
     can_like: bool = False
     """Whether the caller may use this agent as `like` (62.14)."""
     can_control: bool = False
@@ -578,6 +590,8 @@ class SetAgentRequest(_Model):
     """How it is shown."""
     runner: Name | None = None
     """The runner plugin that starts its sessions (e.g. claude-code)."""
+    sign_ins: list[SignInName] | None = None
+    """The named sign-ins its sessions may use (62.12); empty: only the Default one."""
     runner_options: JsonObject | None = None
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str | None = None

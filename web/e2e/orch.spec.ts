@@ -766,7 +766,7 @@ test("the chat allows a permission and assigns a task, and the Board has it (29.
 	const panel = page.locator('[data-panel="orch/chat"]');
 	await expect(panel).toBeVisible();
 	await panel.getByRole("button", { name: "Start a new chat" }).click();
-	await panel.getByLabel("Harness").selectOption("scripted");
+	await panel.getByLabel("Harness").selectOption("local/scripted");
 	await panel.getByLabel("Folder").fill(seeded.home);
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(panel.getByLabel("Transcript")).toBeVisible();

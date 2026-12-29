@@ -1431,6 +1431,7 @@ async def test_set_agent_request_fields_each_have_a_decision(
         "max_open_tasks": "allowed",
         "enabled": "allowed",
         "paused": "allowed",
+        "sign_ins": "refused",
     }
     assert set(decisions) == set(SetAgentRequest.model_fields)
 

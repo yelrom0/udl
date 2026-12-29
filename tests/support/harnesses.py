@@ -74,10 +74,16 @@ class ScriptedShell(HostShell):
         self.answers: dict[str, ProcessResult] = {}
         """What each argv answers, by `" ".join(argv)` (a missing one is a program udl has not:
         exit 127)."""
+        self.folder_answers: dict[tuple[str, str], ProcessResult] = {}
+        """What an argv answers inside one sign-in folder (`CLAUDE_CONFIG_DIR`)."""
+        self.folder_sequences: dict[tuple[str, str], list[ProcessResult]] = {}
+        """Answers in a sign-in folder that change call by call (the last one repeats)."""
         self.runs: list[list[str]] = []
         """Every argv it was asked to run, in order."""
         self.secret_envs: list[dict[str, str]] = []
         """Every secret environment it was given, in order."""
+        self.envs: list[dict[str, str]] = []
+        """Every environment it was given, in order (the runner's sign-in variables included)."""
         self.files: dict[str, str] = {}
         """Every file written through it (its path, and what was written)."""
         self.interactions: list[ScriptedInteraction] = []
@@ -99,6 +105,19 @@ class ScriptedShell(HostShell):
             returncode=code, stdout=stdout, stderr="" if code == 0 else stdout
         )
 
+    def answer_in(self, folder: str, argv: Sequence[str], stdout: str = "", code: int = 0) -> None:
+        """Say what a command answers inside one sign-in folder."""
+        self.folder_answers[(" ".join(argv), folder)] = ProcessResult(
+            returncode=code, stdout=stdout, stderr="" if code == 0 else stdout
+        )
+
+    def answer_in_sequence(self, folder: str, argv: Sequence[str], stdouts: Sequence[str]) -> None:
+        """Say what a command answers in a folder, one answer per call (the last repeats)."""
+        key = (" ".join(argv), folder)
+        self.folder_sequences[key] = [
+            ProcessResult(returncode=0, stdout=text, stderr="") for text in stdouts
+        ]
+
     async def run(
         self,
         argv: Sequence[str],
@@ -116,6 +135,20 @@ class ScriptedShell(HostShell):
     ) -> ProcessResult:
         self.runs.append(list(argv))
         self.secret_envs.append(dict(secret_env or {}))
+        self.envs.append(dict(env or {}))
+        if (
+            argv[0] == "sh"
+            and len(argv) >= 6
+            and argv[1] == "-c"
+            and argv[3] == "sh"
+            and argv[4] in ("make", "remove")
+        ):
+            import subprocess
+
+            done = await asyncio.to_thread(
+                subprocess.run, list(argv), capture_output=True, text=True, check=False
+            )
+            return ProcessResult(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
         command = " ".join(argv)
         if command in self.hanging:
             raise TimeoutError
@@ -132,7 +165,16 @@ class ScriptedShell(HostShell):
                     returncode=FAILED, stdout="", stderr=f"cat: {path}: no such file"
                 )
             return ProcessResult(returncode=0, stdout=self.files[path], stderr="")
-        found = self.answers.get(command)
+        folder = (env or {}).get("CLAUDE_CONFIG_DIR")
+        found = None
+        if folder is not None:
+            sequence = self.folder_sequences.get((command, folder))
+            if sequence:
+                found = sequence.pop(0) if len(sequence) > 1 else sequence[0]
+            if found is None:
+                found = self.folder_answers.get((command, folder))
+        if found is None:
+            found = self.answers.get(command)
         if found is None:
             return ProcessResult(returncode=FAILED, stdout="", stderr=f"{argv[0]}: not found")
         return found
@@ -150,6 +192,7 @@ class ScriptedShell(HostShell):
         unit: str | None = None,
     ) -> AsyncIterator[bytes]:
         self.runs.append(list(argv))
+        self.envs.append(dict(env or {}))
         said = self.answers.get(" ".join(argv))
         return self._chunks(said.stdout if said is not None else "")
 
@@ -168,6 +211,7 @@ class ScriptedShell(HostShell):
         within: timedelta | None = None,
     ) -> Interaction:
         self.starts.append(list(argv))
+        self.envs.append(dict(env or {}))
         started = ScriptedInteraction(self.says)
         self.interactions.append(started)
         return started

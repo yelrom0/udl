@@ -153,11 +153,15 @@ test("with the chat open, choosing on a task's page keeps its address and the bo
 	try {
 		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
 		await page.getByRole("link", { name: /A task in udl/ }).click();
-		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		await expect(page).toHaveURL(
+			/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1\?project=udl$/,
+		);
 		await page.getByRole("button", { name: "Chat" }).click();
 		await expect(page.getByRole("complementary", { name: "Chat" })).toBeVisible();
 		// (The chat's key list reads the chosen project but leaves this page's address alone.)
-		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		await expect(page).toHaveURL(
+			/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1\?project=udl$/,
+		);
 		const before = page.url();
 		await page.getByRole("button", { name: "udl", exact: true }).click();
 		await page.getByRole("option", { name: /The Second Project/ }).click();
@@ -294,5 +298,32 @@ test("the project menu stays inside the window at every width, with a long works
 			method: "DELETE",
 			headers: owner,
 		}).catch(() => {});
+	}
+});
+
+test("a bare task address opens in its project, the menu follows, and back works (45.39)", async ({
+	page,
+}) => {
+	await seed(page);
+	await call(page, "set_task", {
+		project: SECOND,
+		key: "second-feature.1",
+		feature: "second-feature",
+		title: "A task in the second project",
+	});
+	try {
+		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+		await page.goto("/ui/w/default/p/orch/tasks/second-feature.1");
+		await expect(
+			page
+				.locator(".udl-plugin-slot")
+				.getByRole("heading", { name: "A task in the second project" }),
+		).toBeVisible();
+		await expect(page).toHaveURL(/project=z-e2e-second/);
+		await expect(page.getByRole("button", { name: SECOND, exact: true })).toBeVisible();
+		await page.goBack();
+		await expect(page).toHaveURL(/\/p\/orch\/board\?project=udl/);
+	} finally {
+		await cancelTask(page, SECOND, "second-feature.1");
 	}
 });

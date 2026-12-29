@@ -19,7 +19,6 @@ import hashlib
 import logging
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -50,6 +49,8 @@ from udl.core.operations import (
     UISpec,
     project_resource,
 )
+from udl.core.remembered import Found as RememberedFound
+from udl.core.remembered import ReadFailed
 from udl.db.changes import ChangeKind
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
@@ -162,6 +163,7 @@ from udl.plugins.apps.orch.events import (
     QUESTION_ASKED,
     QUESTION_CLOSED,
     REPORT_WRITTEN,
+    SIGN_IN_SWITCHED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
@@ -266,6 +268,9 @@ from udl.plugins.apps.orch.models import (
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
+    Located,
+    LocatedKeys,
+    LocateRequest,
     ManagerVerdict,
     MarkAnswersSeenRequest,
     Mention,
@@ -424,19 +429,26 @@ from udl.plugins.apps.orch.usage import (
 )
 from udl.plugins.registry import AI
 from udl.plugins.runners.manage import (
+    AddSignInRequest,
     Harnesses,
     InstallRunnerRequest,
     ListRunnersRequest,
+    ListSignInsRequest,
     LoginAttempt,
     LoginReplyRequest,
     LoginStatus,
     LoginStatusRequest,
     LogoutRunnerRequest,
+    RemoveSignInRequest,
+    RenameSignInRequest,
     RunnerInstalled,
     RunnerSetup,
     RunnerSignedOut,
     RunnerStatusList,
     SetupRunnerRequest,
+    SignInInfo,
+    SignInList,
+    SignInRemoved,
     StartLoginRequest,
 )
 from udl.plugins.secrets.base import SecretField, SecretStore, load_secrets
@@ -618,7 +630,10 @@ _REF_CACHE_SECONDS: Final = 300.0
 """How long a GitHub answer for a reference is kept (45.22)."""
 
 _REF_CACHE_MAX: Final = 256
-"""How many GitHub answers for references are kept at most."""
+"""How many GitHub answers for references are remembered at most."""
+
+_REF_BEHIND_MAX: Final = 16
+"""How many references look-ups may run behind answers in udl at the same time."""
 
 _REF_GITHUB_TIMEOUT: Final = 1.5
 """How long one GitHub answer may take while resolving references."""
@@ -627,7 +642,7 @@ _REF_GITHUB_DEADLINE: Final = 2.5
 """How long all GitHub answers of one references call may take together."""
 
 _REF_GITHUB_BUDGET: Final = 16
-"""How many GitHub requests one references call may spend (a pull costs 8, others 1)."""
+"""How many GitHub requests one references call may spend (each costs 1)."""
 
 _LINK_REFERENCE_KINDS: Final[dict[str, ReferenceKind]] = {
     "pull": "pull",
@@ -1534,6 +1549,32 @@ def _set_agent_resource(request: BaseModel) -> Touches:
     return Touches(on=on, beside=tuple(beside))
 
 
+async def _sign_ins_anywhere_resource(service: PermissionService, request: BaseModel) -> str:
+    """Listing sign-ins: the operation filters its own answer to what the caller may read."""
+    del service
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return res.sign_in(host, "*", "*")
+    return ANYWHERE
+
+
+async def _sign_in_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in's own resource: `sign_in:<machine>/<harness>/<name>`."""
+    del service
+    host = getattr(request, "host", None)
+    runner = getattr(request, "runner", None)
+    name = getattr(request, "sign_in", None) or getattr(request, "name", None) or "Default"
+    if isinstance(host, str) and host:
+        runner_part = runner if isinstance(runner, str) and runner else "*"
+        return res.sign_in(host, runner_part, name)
+    return WORKSPACE
+
+
+async def _sign_in_login_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in attempt or sign-out, by its sign-in resource."""
+    return await _sign_in_resource(service, request)
+
+
 async def _login_host_resource(service: PermissionService, request: BaseModel) -> str:
     """A sign-in attempt's host, looked up from the attempt id (workspace when unknown)."""
     id_ = getattr(request, "id", None)
@@ -1766,6 +1807,12 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     ),
     "runner_login_reply": _login_host_resource,
     "runner_login_status": _login_host_resource,
+    "list_sign_ins": _sign_ins_anywhere_resource,
+    "add_sign_in": _sign_in_resource,
+    "rename_sign_in": _sign_in_resource,
+    "remove_sign_in": _sign_in_resource,
+    "runner_login": _sign_in_login_resource,
+    "runner_logout": _sign_in_login_resource,
     # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
@@ -1794,6 +1841,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "model_activity": _filtered_project_resource,
     "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
+    "locate": _anywhere_resource,
     "find_links": _anywhere_resource,
     "references": _filtered_project_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
@@ -2084,6 +2132,7 @@ class Orch(AppPlugin[OrchSettings]):
             AGENT_IDLE,
             AGENT_CHANGED,
             MODEL_SWITCHED,
+            SIGN_IN_SWITCHED,
             HOST_UNHEALTHY,
             HOST_HEALTHY,
             GATE_STARTED,
@@ -2117,10 +2166,6 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
-        self._reference_cache: OrderedDict[tuple[str, str, str], tuple[float, BaseModel | None]] = (
-            OrderedDict()
-        )
-        """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
         self._provider_problems: dict[str, str] = {}
         """The last problem logged for each provider connection (27.17): the same problem is
         logged once, and again only after the provider was fine or the problem changed."""
@@ -2308,7 +2353,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "list_runners",
                 title="List the harnesses",
                 hints=OperationHints(read_only=True, open_world=True, local=True),
-                cli=CLISpec(path=_RUNNERS, options={"host": "--host"}),
+                cli=CLISpec(path=_RUNNERS, options={"host": "--host", "fresh": "--fresh"}),
                 ui=UISpec(group="Machines", order=0),
             ),
             cls.operation(
@@ -2332,18 +2377,22 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_login",
                 title="Sign a harness in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
+                hints=OperationHints(
+                    admin=True, open_world=True, mcp=False, browser_only=True, local=True
+                ),
                 cli=CLISpec(
                     path=(*_RUNNERS, "login"),
                     arguments=("host", "runner"),
-                    options={"provider": "--provider"},
+                    options={"provider": "--provider", "sign_in": "--sign-in"},
                 ),
                 ui=UISpec(group="Machines", order=3),
             ),
             cls.operation(
                 "runner_login_reply",
                 title="Answer a sign-in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
+                hints=OperationHints(
+                    admin=True, open_world=True, mcp=False, browser_only=True, local=True
+                ),
                 cli=CLISpec(path=(*_RUNNERS, "login-reply"), arguments=("id", "text")),
                 ui=UISpec(group="Machines", order=4),
             ),
@@ -2357,9 +2406,58 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_logout",
                 title="Sign a harness out",
-                hints=OperationHints(admin=True, destructive=True, local=True),
-                cli=CLISpec(path=(*_RUNNERS, "logout"), arguments=("host", "runner", "confirm")),
+                hints=OperationHints(admin=True, destructive=True, browser_only=True, local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "logout"),
+                    arguments=("host", "runner", "confirm"),
+                    options={"sign_in": "--sign-in"},
+                ),
                 ui=UISpec(group="Machines", order=6),
+            ),
+            cls.operation(
+                "list_sign_ins",
+                title="List harness sign-ins",
+                hints=OperationHints(
+                    read_only=True, open_world=True, local=True, filters_itself=True
+                ),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "sign-ins"),
+                    options={"host": "--host", "runner": "--runner"},
+                ),
+                ui=UISpec(group="Machines", order=7),
+            ),
+            cls.operation(
+                "add_sign_in",
+                title="Add a sign-in",
+                hints=OperationHints(admin=True, mcp=False, browser_only=True, local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "add-sign-in"),
+                    arguments=("host", "runner", "name"),
+                ),
+                ui=UISpec(group="Machines", order=8),
+            ),
+            cls.operation(
+                "rename_sign_in",
+                title="Rename a sign-in",
+                hints=OperationHints(admin=True, mcp=False, local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "rename-sign-in"),
+                    arguments=("host", "runner", "name", "new_name"),
+                ),
+                ui=UISpec(group="Machines", order=9),
+            ),
+            cls.operation(
+                "remove_sign_in",
+                title="Remove a sign-in",
+                hints=OperationHints(
+                    admin=True, destructive=True, mcp=False, browser_only=True, local=True
+                ),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "remove-sign-in"),
+                    arguments=("host", "runner", "name"),
+                    options={"force": "--force"},
+                ),
+                ui=UISpec(group="Machines", order=10),
             ),
             cls.operation(
                 "host_health",
@@ -2503,6 +2601,12 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Find tasks by a word of their key or title, or by a tag",
                 hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "search"), arguments=("query",)),
+            ),
+            cls.operation(
+                "locate",
+                title="Find which project a key is in",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "locate"), arguments=("kind", "key")),
             ),
             cls.operation(
                 "get_task",
@@ -2653,7 +2757,11 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(permission="orch.agents", idempotent=True),
                 cli=CLISpec(
                     path=(*_AGENTS, "set"),
-                    options={"fallbacks": "--fallback", "max_open_tasks": "--max-open-tasks"},
+                    options={
+                        "fallbacks": "--fallback",
+                        "max_open_tasks": "--max-open-tasks",
+                        "sign_ins": "--sign-in",
+                    },
                 ),
             ),
             cls.operation(
@@ -4128,6 +4236,36 @@ class Orch(AppPlugin[OrchSettings]):
             raise ConfigError(
                 f"The model {merged_model!r} cannot also be one of {request.name!r}'s fallbacks"
             )
+        if "sign_ins" in request.model_fields_set:
+            names = list(request.sign_ins or [])
+            if len(set(names)) != len(names):
+                raise NotAllowed("sign_ins may not repeat a sign-in")
+            check_host = request.host or (original.host if original is not None else "local")
+            check_runner = request.runner or (original.runner if original is not None else None)
+            caller = principals.current_principal.get()
+            if check_runner is not None:
+                from udl.plugins.apps.orch import reading as orch_reading
+
+                for sign_in in names:
+                    if sign_in != "Default":
+                        try:
+                            await self.harnesses.sign_in_record(check_host, check_runner, sign_in)
+                        except DoesNotExist as error:
+                            raise NotAllowed(
+                                f"There is no sign-in {sign_in!r} for {check_runner} on "
+                                f"{check_host}",
+                                hint="Add it first with orch_add_sign_in, or use Default.",
+                            ) from error
+                    if caller is not None and not await orch_reading.may_use_sign_in(
+                        self.service, caller, check_host, check_runner, sign_in
+                    ):
+                        raise NotAllowed(
+                            f"You may not use the sign-in {sign_in!r} for {check_runner} on "
+                            f"{check_host}",
+                            hint="Ask a workspace admin for access to it, or choose another "
+                            "sign-in.",
+                        )
+            given["sign_ins"] = names
         if original is None:
             if given.get("title") is None or given.get("runner") is None:
                 raise NotAllowed(
@@ -4981,6 +5119,12 @@ class Orch(AppPlugin[OrchSettings]):
             current_model=(session.model if session is not None and session.model else agent.model),
             switched_from=session.switched_from if session is not None else "",
             outages=[_outage_shape(one) for one in live],
+            sign_in=(
+                session.sign_in
+                if session is not None
+                else (agent.sign_ins[0] if agent.sign_ins else "Default")
+            ),
+            sign_ins=list(agent.sign_ins),
         )
 
     async def clear_outage(self, request: ClearOutageRequest) -> AgentInfo:
@@ -5041,6 +5185,9 @@ class Orch(AppPlugin[OrchSettings]):
             model=session.model,
             switched_from=session.switched_from,
             switched_at=session.switched_at,
+            sign_in=session.sign_in,
+            switched_from_sign_in=session.switched_from_sign_in,
+            switched_sign_in_at=session.switched_sign_in_at,
             tokens_in=session.tokens_in,
             tokens_out=session.tokens_out,
             cost=session.cost,
@@ -5054,10 +5201,23 @@ class Orch(AppPlugin[OrchSettings]):
 
     # -- the harnesses (25.11) -----------------------------------------------------------------
 
+    async def _may_change_runners(self) -> bool:
+        """Whether the caller may change runners and sign-ins: `orch.admin` on the workspace,
+        from a signed-in browser (or the server's own key)."""
+        who = principals.current_principal.get()
+        if not principals.browser_caller(who):
+            return False
+        service = self.service
+        if service is None:
+            return self._caller_is_admin_or_owner()
+        found = await readable_for(service, "orch.admin")
+        return found.allows(WORKSPACE)
+
     async def list_runners(self, request: ListRunnersRequest) -> RunnerStatusList:
         """Every harness on every host: its version, whether it is signed in and on which plan,
         what it can run there, and what its own doctor says is wrong."""
-        return await self.harnesses.all(request)
+        listed = await self.harnesses.all(request)
+        return listed.model_copy(update={"may_change": await self._may_change_runners()})
 
     async def runner_install(self, request: InstallRunnerRequest) -> RunnerInstalled:
         """Install or update a harness on a host: only its own fixed argv, and never while a
@@ -5091,7 +5251,51 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def runner_logout(self, request: LogoutRunnerRequest) -> RunnerSignedOut:
         """Sign a harness out (its `confirm` names `<host>/<runner>`, so it is never a typo)."""
+        caller = principals.current_principal.get()
+        if caller is not None:
+            from udl.plugins.apps.orch import reading as orch_reading
+
+            if not await orch_reading.may_use_sign_in(
+                self.service, caller, request.host, request.runner, request.sign_in
+            ):
+                raise NotAllowed(
+                    f"You may not sign out the sign-in {request.sign_in!r} for "
+                    f"{request.runner} on {request.host}",
+                    hint="Ask a workspace admin for access to it.",
+                )
         return await self.harnesses.logout(request)
+
+    async def list_sign_ins(self, request: ListSignInsRequest) -> SignInList:
+        """Every harness sign-in on the requested machines and harnesses, with its folder,
+        health and the agents that use it (62.12), only those the caller may use."""
+        listed = await self.harnesses.list_sign_ins(request)
+        caller = principals.current_principal.get()
+        if caller is None:
+            return listed
+        from udl.plugins.apps.orch import reading as orch_reading
+
+        kept: list[SignInInfo] = []
+        for one in listed.items:
+            if await orch_reading.may_use_sign_in(
+                self.service, caller, one.host, one.runner, one.name
+            ):
+                kept.append(one)
+        return listed.model_copy(update={"items": kept})
+
+    async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
+        """Make a named harness sign-in with its own folder under
+        `~/.local/share/udl/sign-ins/<harness>/<name>`, mode 0700 (62.12)."""
+        return await self.harnesses.add_sign_in(request)
+
+    async def rename_sign_in(self, request: RenameSignInRequest) -> SignInInfo:
+        """Rename a named harness sign-in: its folder moves with it, and the agents that use
+        it follow (62.12)."""
+        return await self.harnesses.rename_sign_in(request)
+
+    async def remove_sign_in(self, request: RemoveSignInRequest) -> SignInRemoved:
+        """Remove a named harness sign-in and its folder; refuses while agents use it unless
+        `force` (62.12)."""
+        return await self.harnesses.remove_sign_in(request)
 
     async def provider_keys(self, db: DBManager, secrets: SecretStore) -> dict[str, str]:
         """The provider keys a harness's environment is given when it is set up: the ones of the
@@ -5583,7 +5787,14 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.TaskRecords(self.records).tasks(project)
             if read.allows(_task_resource_of(one))
         ]
-        shapes = [as_shape(Feature, one) for one in found]
+        shapes = [
+            as_shape(Feature, one).model_copy(
+                update={
+                    "url": None if request.brief else self._url_for("features", project, one.key)
+                }
+            )
+            for one in found
+        ]
         if request.brief:
             shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Features(
@@ -5608,12 +5819,19 @@ class Orch(AppPlugin[OrchSettings]):
         ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
+        url = self._url_for("features", project, found.key)
         return FeatureInfo(
-            feature=as_shape(Feature, found),
-            tasks=[as_shape(Task, one) for one in tasks],
+            feature=as_shape(Feature, found).model_copy(update={"url": url}),
+            tasks=[
+                as_shape(Task, one).model_copy(
+                    update={"url": self._url_for("tasks", project, one.key)}
+                )
+                for one in tasks
+            ],
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             totals=Totals.of(tasks),
+            url=url,
         )
 
     async def set_feature(self, request: SetFeatureRequest) -> Feature:
@@ -5632,7 +5850,10 @@ class Orch(AppPlugin[OrchSettings]):
             found = stored.Feature(project=project, key=request.key, **given)
         else:
             found = found.model_copy(update=given)
-        return as_shape(Feature, await features.save_feature(found))
+        saved = await features.save_feature(found)
+        return as_shape(Feature, saved).model_copy(
+            update={"url": self._url_for("features", saved.project, saved.key)}
+        )
 
     async def progress(self, request: ProgressRequest) -> Progress:
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
@@ -5695,7 +5916,12 @@ class Orch(AppPlugin[OrchSettings]):
                 for task in found
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
-        shapes = [as_shape(Task, one) for one in found]
+        shapes = [
+            as_shape(Task, one).model_copy(
+                update={"url": None if request.brief else self._url_for("tasks", project, one.key)}
+            )
+            for one in found
+        ]
         if request.brief:
             shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Tasks(project=project, tasks=shapes, brief=request.brief)
@@ -5735,6 +5961,52 @@ class Orch(AppPlugin[OrchSettings]):
             ],
         )
 
+    async def locate(self, request: LocateRequest) -> LocatedKeys:
+        """Where a bare link's key is, over the projects the caller may read (45.39): one read,
+        and a project the caller may not see is never mentioned."""
+        read = await self._read_filter()
+        found: list[Located] = []
+        query = RecordQuery(where={"key": request.key})
+        if request.kind == "task":
+            tasks = await self.records.list(stored.Task, query)
+            for task in tasks:
+                if read.allows(_task_resource_of(task)):
+                    found.append(Located(project=task.project, key=task.key, title=task.title))
+        elif request.kind == "feature":
+            features = await self.records.list(stored.Feature, query)
+            for feature in features:
+                if read.allows(_feature_resource_of(feature.project, feature.key)):
+                    found.append(
+                        Located(
+                            project=feature.project,
+                            key=feature.key,
+                            title=feature.title,
+                        )
+                    )
+        elif request.kind == "question":
+            questions = await self.records.list(stored.Question, query)
+            question_tasks: dict[str, set[str]] = {}
+            for one in questions:
+                if one.task:
+                    question_tasks.setdefault(one.project, set()).add(one.task)
+            resources = await self._task_resources(question_tasks)
+            for one in questions:
+                if _readable_task(read, one.project, one.task, resources):
+                    found.append(Located(project=one.project, key=one.key, title=one.title))
+        else:
+            actions = await self.records.list(stored.HumanAction, query)
+            action_tasks: dict[str, set[str]] = {}
+            for one in actions:
+                key = one.task or one.after
+                if key:
+                    action_tasks.setdefault(one.project, set()).add(key)
+            resources = await self._task_resources(action_tasks)
+            for one in actions:
+                if _readable_task(read, one.project, one.task or one.after, resources):
+                    found.append(Located(project=one.project, key=one.key, title=one.title))
+        found.sort(key=lambda one: one.project)
+        return LocatedKeys(found=found)
+
     async def get_task(self, request: GetTaskRequest) -> TaskInfo:
         """A task, with its feature, its links, its notes and its open questions."""
         project = await self._project(request.project)
@@ -5743,13 +6015,15 @@ class Orch(AppPlugin[OrchSettings]):
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
         last_push = await self._last_push(project, found.key)
+        url = self._url_for("tasks", project, found.key)
         return TaskInfo(
-            task=as_shape(Task, found),
+            task=as_shape(Task, found).model_copy(update={"url": url}),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
             last_push=last_push,
+            url=url,
         )
 
     async def _last_push(self, project: str, task: str) -> LastPush | None:
@@ -5824,7 +6098,10 @@ class Orch(AppPlugin[OrchSettings]):
             found = found.model_copy(update=given)
         if request.size is not None:
             await self._may_size(found, sized=request.size)
-        return as_shape(Task, await tasks.save_task(found))
+        saved = await tasks.save_task(found)
+        return as_shape(Task, saved).model_copy(
+            update={"url": self._url_for("tasks", saved.project, saved.key)}
+        )
 
     async def _may_size(self, task: stored.Task, *, sized: Size) -> None:
         """Whether the caller may set a task's size (26.8): udl and a person may; an agent only
@@ -5880,7 +6157,9 @@ class Orch(AppPlugin[OrchSettings]):
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
             await self._drop_task_volumes(project, moved.key)
-        return as_shape(Task, moved)
+        return as_shape(Task, moved).model_copy(
+            update={"url": self._url_for("tasks", moved.project, moved.key)}
+        )
 
     async def _drop_task_volumes(self, project: str, key: str) -> None:
         """Remove a finished task's container cache volumes in the background, per host."""
@@ -5978,7 +6257,15 @@ class Orch(AppPlugin[OrchSettings]):
             author="udl",
         )
         saved = await tasks.save_all(pieces, also=[note])
-        return Tasks(project=project, tasks=[as_shape(Task, one) for one in saved])
+        return Tasks(
+            project=project,
+            tasks=[
+                as_shape(Task, one).model_copy(
+                    update={"url": self._url_for("tasks", project, one.key)}
+                )
+                for one in saved
+            ],
+        )
 
     async def add_link(self, request: AddLinkRequest) -> Link:
         """Link something to a feature or a task (one URL is one link: adding it
@@ -6245,16 +6532,6 @@ class Orch(AppPlugin[OrchSettings]):
             state.accounts[key] = await self._repo_account(state.service, project, github)
         return state.accounts[key]
 
-    def _remember_github(
-        self, key: tuple[str, str, str], now: float, value: BaseModel | None
-    ) -> None:
-        """Keep one GitHub answer for a few minutes, bounded to the newest answers."""
-        cache = self._reference_cache
-        cache[key] = (now + _REF_CACHE_SECONDS, value)
-        cache.move_to_end(key)
-        while len(cache) > _REF_CACHE_MAX:
-            cache.popitem(last=False)
-
     async def _github_answer(
         self,
         state: _ReferenceState,
@@ -6265,9 +6542,10 @@ class Orch(AppPlugin[OrchSettings]):
         answer_on_refusal: bool = False,
     ) -> BaseModel | None:
         """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
-        has spent its few requests. A successful answer (or a missing one) is cached for a few
-        minutes; a timeout or failure is not, so the next call may try again, and the ref is
-        named in `later`."""
+        has spent its few requests. A successful answer (or a missing one) is remembered for a
+        few minutes; a timeout or failure goes on behind the answer or is remembered as a
+        failed read for 30 seconds, and a known answer stays while it renews. A ref still
+        waiting is named in `later`."""
         service = state.service
         if service is None:
             return None
@@ -6276,57 +6554,60 @@ class Orch(AppPlugin[OrchSettings]):
             if ref:
                 state.deferred.add(ref)
             return None
-        key = (state.workspace, name, repr(sorted(request.items())))
-        cached = self._reference_cache.get(key)
-        if cached is not None:
-            expires, value = cached
-            if expires > now:
-                self._reference_cache.move_to_end(key)
-                return value
-            del self._reference_cache[key]
-        cost = 8 if name == "github_get_pull" else 1
-        if state.github_budget < cost:
-            if ref:
-                state.deferred.add(ref)
-            return None
         remaining = state.github_deadline - now
         if remaining <= 0:
             if ref:
                 state.deferred.add(ref)
             return None
-        state.github_budget -= cost
+        key = ("github-reference", state.workspace, name, repr(sorted(request.items())))
         # (udl reads GitHub on its own behalf once the caller's rights to the reference are
         # checked: a guest who may read the task it hangs on is not given GitHub's operations.)
         from udl.people.principals import current_principal
 
+        def may_start() -> bool:
+            if (
+                state.github_budget < 1
+                or service.memory.running("github-reference") >= _REF_BEHIND_MAX
+            ):
+                return False
+            state.github_budget -= 1
+            return True
+
+        async def load() -> RememberedFound[BaseModel | None]:
+            try:
+                return RememberedFound(await service.call(name, request))
+            except DoesNotExist:
+                return RememberedFound(None)
+            except NotAllowed:
+                if answer_on_refusal:
+                    return RememberedFound(None)
+                raise ReadFailed("not allowed") from None
+            except Exception as error:
+                raise ReadFailed(type(error).__name__) from error
+
         calling = current_principal.set(None)
         try:
-            answer = await asyncio.wait_for(
-                service.call(name, request),
+            result = await asyncio.wait_for(
+                service.memory.github.read(
+                    key,
+                    load,
+                    ttl=timedelta(seconds=_REF_CACHE_SECONDS),
+                    keep=_REF_CACHE_MAX,
+                    may_start=may_start,
+                ),
                 timeout=min(_REF_GITHUB_TIMEOUT, remaining),
             )
         except TimeoutError:
             if ref:
                 state.deferred.add(ref)
             return None
-        except DoesNotExist:
-            self._remember_github(key, now, None)
-            return None
-        except NotAllowed:
-            if answer_on_refusal:
-                self._remember_github(key, now, None)
-                return None
-            if ref:
-                state.deferred.add(ref)
-            return None
-        except PluginError, UDLError:
-            if ref:
-                state.deferred.add(ref)
-            return None
         finally:
             current_principal.reset(calling)
-        self._remember_github(key, now, answer)
-        return answer
+        if result.value is None:
+            if ref:
+                state.deferred.add(ref)
+            return None
+        return result.value.found
 
     def _link_reference(
         self, ref: str, link: stored.Link, state: _ReferenceState
@@ -6686,11 +6967,11 @@ class Orch(AppPlugin[OrchSettings]):
         account: str | None,
         state: _ReferenceState,
     ) -> Reference | None:
-        """A pull, resolved through `github_get_pull`."""
+        """A pull, resolved through a brief `github_get_pull`."""
         detail = await self._github_answer(
             state,
             "github_get_pull",
-            self._with_account({"repo": slug, "number": number}, account),
+            self._with_account({"repo": slug, "number": number, "brief": True}, account),
             ref=ref,
         )
         if detail is None:
@@ -6706,8 +6987,8 @@ class Orch(AppPlugin[OrchSettings]):
             url=f"https://github.com/{slug}/pull/{number}",
             summary=plain_summary(answer.body),
             updated_at=answer.updated_at,
-            checks=state_word.checks,
-            review=state_word.review,
+            checks=None,
+            review=None,
         )
 
     async def _github_issue_reference(
@@ -7201,6 +7482,7 @@ class Orch(AppPlugin[OrchSettings]):
         await self._project(request.project)
         found: list[Mentionable] = []
         not_offered: list[str] = []
+        renewing = False
         who = principals.current_principal.get()
         may_harness = who is None or await reading.principal_may_mention_harness(service, who)
         if service.allows_local() and may_harness:
@@ -7210,6 +7492,7 @@ class Orch(AppPlugin[OrchSettings]):
             except UDLError, PluginError, ValidationError, SecretStoreError:
                 runners = None
             if runners is not None:
+                renewing = renewing or runners.renewing
                 for status in runners.items:
                     if status.health.problems:
                         continue
@@ -7238,6 +7521,7 @@ class Orch(AppPlugin[OrchSettings]):
             models = AIModelList.model_validate(detail.model_dump())
         except UDLError, PluginError, ValidationError, SecretStoreError:
             models = AIModelList()
+        renewing = renewing or models.renewing
         known: dict[str, bool | None] = {}
         for model in models.models:
             if model.provider not in known:
@@ -7281,7 +7565,7 @@ class Orch(AppPlugin[OrchSettings]):
                 name = f"{name}#{suffix}"
             used.add(name)
             named.append(one.model_copy(update={"name": name}))
-        return MentionableList(models=named, not_offered=not_offered)
+        return MentionableList(models=named, not_offered=not_offered, renewing=renewing)
 
     async def report(self, request: ReportRequest) -> AgentReportInfo:
         """Write a supervisor's report (45.33): what is going on, for the project's dashboard."""
@@ -7736,7 +8020,9 @@ class Orch(AppPlugin[OrchSettings]):
             task=request.task,
             assignee=assignee,
         )
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     async def list_actions(self, request: ListActionsRequest) -> Actions:
         """What is to be done, in the order it is due: now, then after, then later."""
@@ -7763,7 +8049,14 @@ class Orch(AppPlugin[OrchSettings]):
         shaped: list[Action] = []
         for one in found:
             said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
+            shaped.append(
+                _action(one).model_copy(
+                    update={
+                        "notes": await self._note_infos(said),
+                        "url": self._url_for("actions", project, anchor=one.key),
+                    }
+                )
+            )
         return Actions(project=project, actions=shaped)
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
@@ -7785,7 +8078,9 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Clear an outage or set another model on the agent's page.",
                 ) from None
             raise
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     async def drop_action(self, request: DropActionRequest) -> Action:
         """Drop something that is not going to be done, with the reason."""
@@ -7805,7 +8100,9 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Clear an outage or set another model on the agent's page.",
                 ) from None
             raise
-        return _action(found)
+        return _action(found).model_copy(
+            update={"url": self._url_for("actions", project, anchor=found.key)}
+        )
 
     # -- questions (28.1) ----------------------------------------------------------------------
 
@@ -7830,7 +8127,9 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def block(self, request: BlockRequest) -> Question:
         """Say that only a person can do this (28.1): `orch_ask`, blocking."""
@@ -7844,7 +8143,9 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def answer(self, request: AnswerRequest) -> Question:
         """Answer a question: the answer is written as a `decision` note on every task and
@@ -7871,7 +8172,9 @@ class Orch(AppPlugin[OrchSettings]):
             by=_principal(),
             clock=self.clock,
         )
-        return _question(found)
+        return _question(found).model_copy(
+            update={"url": self._url_for("questions", project, found.key)}
+        )
 
     async def reply(self, request: ReplyRequest) -> Message:
         """Add a follow-up to a question's thread, from either side.
@@ -7955,7 +8258,15 @@ class Orch(AppPlugin[OrchSettings]):
             for one in all_questions
             if read.allows(_task_resource_or_project(one.project, one.task, resources))
         ]
-        return Questions(project=project, questions=[_question(one) for one in found])
+        return Questions(
+            project=project,
+            questions=[
+                _question(one).model_copy(
+                    update={"url": self._url_for("questions", project, one.key)}
+                )
+                for one in found
+            ],
+        )
 
     async def get_question(self, request: GetQuestionRequest) -> AQuestion:
         """One question with everything about it: its thread, and the tasks and features it
@@ -7968,12 +8279,14 @@ class Orch(AppPlugin[OrchSettings]):
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
+        url = self._url_for("questions", project, found.key)
         return AQuestion(
-            question=_question(found),
+            question=_question(found).model_copy(update={"url": url}),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
             notes=await self._note_infos(notes),
+            url=url,
         )
 
     async def _asker(self, key: str, *, project: str) -> str:
@@ -10160,6 +10473,24 @@ class Orch(AppPlugin[OrchSettings]):
             f"Which repo? {task.project!r} has {len(every)}",
             hint="Name the task's repo.",
         )
+
+    def _url_for(
+        self, page: str, project: str, key: str | None = None, anchor: str | None = None
+    ) -> str | None:
+        """A page of this project on the hub's public address, or None when it has none (45.39)."""
+        service = self.service
+        if service is None:
+            return None
+        base = service.settings.public_url
+        if base is None:
+            return None
+        workspace = service.workspace or "default"
+        path = f"/ui/w/{quote(workspace, safe='')}/p/orch/{page}"
+        if key is not None:
+            path += f"/{quote(key, safe='')}"
+        query = f"?project={quote(project, safe='')}"
+        suffix = f"#{quote(anchor, safe='')}" if anchor else ""
+        return f"{str(base).rstrip('/')}{path}{query}{suffix}"
 
     async def _project(self, project: str | None) -> str:
         """The project an operation is of: `project`, or the only one udl has. Raises NotAllowed

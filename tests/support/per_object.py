@@ -55,12 +55,19 @@ class PerObjectRunner(AgentRunner[PerObjectOptions]):
     options_model: ClassVar[type[RunnerOptions]] = PerObjectOptions
     settings_model: ClassVar[type[RunnerOptions]] = PerObjectOptions
     requires: ClassVar[tuple[Requirement, ...]] = ()
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "PER_OBJECT_HOME"
 
     def __init__(self, options: PerObjectOptions, *, shell: HostShell, clock: Clock) -> None:
         super().__init__(options, shell=shell, clock=clock)
         self._sessions = PerObjectSessions()
         self._made = next(_MADE)
         """A number of its own, so two objects' session ids never collide."""
+        self.close_calls = 0
+        """How many times close() was called on this object."""
+
+    async def close(self) -> None:
+        self.close_calls += 1
 
     async def health(self) -> RunnerHealth:
         return RunnerHealth(installed=True, signed_in=True, version="per-object-1.0")
@@ -86,3 +93,6 @@ class PerObjectRunner(AgentRunner[PerObjectOptions]):
 
     async def stop(self, session: SessionRef) -> None:
         self._sessions.specs.pop(session.id, None)
+
+    async def logout(self) -> None:
+        return None

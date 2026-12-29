@@ -6,7 +6,9 @@ import { useKeys } from "../hooks";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, MentionRun, Note } from "../model";
+import { renewer } from "../renew";
 import { Section } from "../sections";
+import { cachedModelNames, rememberModelNames, watchShell } from "../stores/kept";
 import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
 
@@ -17,6 +19,7 @@ const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
 export interface MentionSource {
 	readonly models: readonly Mentionable[];
 	readonly keys: readonly string[];
+	readonly renewing?: boolean;
 }
 
 export interface CommentDraft {
@@ -73,7 +76,11 @@ export function useCommentSource(ctx: UIContext, project: string): () => Promise
 	const keys = useKeys(ctx);
 	return useCallback(async () => {
 		const listed = await ctx.call("orch_list_mentionable", { project });
-		return { models: mentionablesOf(listed), keys };
+		return {
+			models: mentionablesOf(listed),
+			keys,
+			renewing: asObject(listed).renewing === true,
+		};
 	}, [ctx, project, keys]);
 }
 
@@ -443,22 +450,44 @@ export function Comments({
 	);
 	const found = completing(text, caret);
 	const asking = picking && found !== null && found.kind === "@" ? found : null;
+	const isAsking = asking !== null;
 
 	useEffect(() => {
-		if (asking === null || offered !== null || source === undefined) return;
+		if (ctx !== undefined) {
+			watchShell(ctx);
+		}
+	}, [ctx]);
+
+	useEffect(() => {
+		if (!isAsking || source === undefined) return;
+		const cached = project === undefined ? null : cachedModelNames(project);
+		if (cached !== null) {
+			setOffered((old) => (old !== null ? old : { models: cached.map(mentionFromName), keys: [] }));
+		}
 		let stopped = false;
-		void (async () => {
+		const renew = renewer(() => {
+			void ask(false);
+		});
+		const ask = async (first: boolean): Promise<void> => {
+			if (first) renew.reset();
 			try {
 				const read = await source();
-				if (!stopped) setOffered(read);
+				if (stopped) return;
+				setOffered(read);
+				if (project !== undefined) rememberModelNames(project, read.models);
+				if (read.renewing === true) {
+					renew.again();
+				}
 			} catch (failure) {
 				if (!stopped) setError(messageOf(failure));
 			}
-		})();
+		};
+		void ask(true);
 		return () => {
 			stopped = true;
+			renew.stop();
 		};
-	}, [asking, offered, source]);
+	}, [isAsking, source, project]);
 
 	const modelNames = useMemo(() => (offered?.models ?? []).map((one) => one.name), [offered]);
 	const shownModels = useMemo(() => {
@@ -530,20 +559,26 @@ export function Comments({
 	};
 
 	const chatSource = useCallback(async (): Promise<MentionSource> => {
-		if (source !== undefined) return source();
-		if (ctx !== undefined && project !== undefined) {
+		let read: MentionSource = { models: [], keys: [] };
+		if (source !== undefined) {
+			read = await source();
+		} else if (ctx !== undefined && project !== undefined) {
 			const listed = await ctx.call("orch_list_mentionable", { project });
-			return { models: mentionablesOf(listed), keys: [] };
+			read = {
+				models: mentionablesOf(listed),
+				keys: [],
+				renewing: asObject(listed).renewing === true,
+			};
 		}
-		return { models: [], keys: [] };
+		if (project !== undefined) rememberModelNames(project, read.models);
+		return read;
 	}, [ctx, project, source]);
 
 	const addMentionsFrom = async (next: string): Promise<void> => {
-		let models: readonly Mentionable[] = [];
-		try {
-			models = (await chatSource()).models;
-		} catch {
-			models = [];
+		let models: readonly Mentionable[] = offered?.models ?? [];
+		if (models.length === 0 && project !== undefined) {
+			const cached = cachedModelNames(project);
+			if (cached !== null) models = cached.map(mentionFromName);
 		}
 		const found = models.filter((one) => hasMention(next, one.name));
 		if (found.length > 0) {

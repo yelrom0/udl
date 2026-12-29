@@ -464,6 +464,8 @@ class MentionableList(BaseModel):
     """The models, runners first then providers."""
     not_offered: list[str] = Field(default_factory=list[str])
     """Why some harness models were not offered here (e.g. a remote host with no hub_url)."""
+    renewing: bool = False
+    """Whether a newer read of the harnesses or providers is being made behind this answer."""
 
 
 class MergePolicy(StrEnum):
@@ -1134,6 +1136,8 @@ class Feature(_Model):
     """Where it is: its own setting, or what its tasks make it (orch.records)."""
     order: int = 0
     """Where it sits among its project's features."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 PullStateWord = Literal["open", "closed", "merged"]
@@ -1245,6 +1249,9 @@ class Task(_Model):
     """What it is, for finding it again (29.15): lowercase slugs, sorted and without repeats, so
     two tasks with the same tags read the same. A set in meaning; a list in storage, as `needs`
     is, because every database plugin keeps a record as JSON."""
+
+    url: str | None = None
+    """The task's page on the hub, when udl has a public address (45.39)."""
 
     @computed_field
     @property
@@ -1373,6 +1380,8 @@ class Action(_Model):
     """What came of it: the result of finishing it, or why it was dropped."""
     notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
     """What was said on it, oldest first (66.1)."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 class SetActionRequest(_Model):
@@ -1505,6 +1514,8 @@ class Question(_Model):
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
     """Whether it was passed up from the agent it was asked of."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 class Message(_Model):
@@ -1540,6 +1551,8 @@ class AQuestion(_Model):
     """The features it names (each one the answer is written on)."""
     notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
     """What was said on it, oldest first (66.1)."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 class AskRequest(_Model):
@@ -2406,6 +2419,8 @@ class AgentLine(_Model):
     models_out_until: AwareDatetime | None = None
     """When every model it may use is out, the earliest time one is back (44.2); None when at
     least one is usable."""
+    sign_in: str = "Default"
+    """The sign-in its current session uses (62.12)."""
 
 
 def agent_line(name: str, role: AgentRole, state: AgentStatus, task: str | None) -> str:
@@ -2910,6 +2925,8 @@ class FeatureInfo(_Model):
     """Its notes, oldest first."""
     totals: Totals = Field(default_factory=Totals)
     """The feature's points: what its tasks come to (26.8)."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 class SetFeatureRequest(_Model):
@@ -3199,6 +3216,37 @@ class GetTaskRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
+LocateKind = Literal["task", "feature", "question", "action"]
+"""What a bare link names: a task, a feature, a question or a to-do."""
+
+
+class LocateRequest(_Model):
+    """Finding which project a key is in, over every project the caller may read (45.39)."""
+
+    kind: LocateKind
+    """What kind of key it is."""
+    key: str
+    """The key to find."""
+
+
+class Located(_Model):
+    """One project a key was found in (45.39)."""
+
+    project: Name
+    """The project it is in."""
+    key: str
+    """Its key within that project."""
+    title: str = ""
+    """What it is called, in a line."""
+
+
+class LocatedKeys(_Model):
+    """Where a key was found (45.39): one, several, or none."""
+
+    found: list[Located] = Field(default_factory=list[Located])
+    """The matches, by project name; a project the caller may not read is never here."""
+
+
 class PushGuard(_Model):
     """One guard of a task's last push, as its page shows it."""
 
@@ -3250,6 +3298,8 @@ class TaskInfo(_Model):
     """Its open questions (28.1's record: none yet, so this is empty)."""
     last_push: LastPush | None = None
     """Its newest push job and its guards (None: it has not pushed yet)."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
 
 class SetTaskRequest(_Model):
@@ -3669,6 +3719,8 @@ class AgentReportInfo(_Model):
     """The end of the period it covers."""
     at: AwareDatetime
     """When it was written."""
+    url: str | None = None
+    """Its page on the hub, when udl has a public address (45.39)."""
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:

@@ -25,7 +25,8 @@ tests/contract/test_runner_contract.py is the behaviour every runner must have.
 import re
 import shlex
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -53,6 +54,7 @@ from udl.errors import ErrorCode, PluginError, UDLError
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits, unit_name
 from udl.plugins.requirements import Requirement
 from udl.plugins.ui.base import UIBundle
+from udl.process import CancelToken, ProcessResult
 
 __all__ = [
     "AgentEvent",
@@ -75,6 +77,8 @@ __all__ = [
     "Usage",
     "lines",
     "says_model_gone",
+    "sign_in_env_of",
+    "signed_in_shell",
 ]
 
 
@@ -362,6 +366,145 @@ class RunnerHealth(_Model):
     """What the harness's own doctor says is wrong, when it says anything."""
     detail: str | None = None
     """Anything else worth showing (a missing sign-in's hint)."""
+    auth_method: str | None = None
+    """How it signed in, when the harness says (e.g. `console`)."""
+    api_key_source: str | None = None
+    """Where its API key comes from, when it says (empty for a sign-in without a key)."""
+    capabilities: list[str] = Field(default_factory=lambda: list[str]())
+    """What the harness can do beyond a turn (`several_sign_ins`, 62.12)."""
+
+
+class _EnvShell:
+    """A HostShell that gives every program one sign-in's folder and no other sign-in's
+    variables (62.12): two sign-ins never share a variable, and nothing reaches past this
+    wrapper."""
+
+    def __init__(
+        self,
+        shell: HostShell,
+        *,
+        variable: str,
+        folder: str,
+        drop: frozenset[str],
+    ) -> None:
+        self._shell = shell
+        self.host = shell.host
+        self.variable = variable
+        self.folder = folder
+        self.drop = drop
+        self.sign_in_env = {variable: folder}
+
+    def _env(self, env: Mapping[str, str] | None) -> dict[str, str]:
+        merged = {key: value for key, value in (env or {}).items() if key not in self.drop}
+        merged.pop(self.variable, None)
+        merged.update(self.sign_in_env)
+        return merged
+
+    def _secret(self, secret_env: Mapping[str, str] | None) -> dict[str, str]:
+        return {
+            key: value
+            for key, value in (secret_env or {}).items()
+            if key not in self.drop and key != self.variable
+        }
+
+    def _argv(self, argv: Sequence[str]) -> list[str]:
+        """The argv with the harness's inherited auth variables cleared (a real shell starts
+        from the process environment, which may hold a key from the account's profile)."""
+        from udl.hosts.shell import LocalShell, SshShell
+
+        if not self.drop or not isinstance(self._shell, (LocalShell, SshShell)):
+            return list(argv)
+        cleared = ["env"]
+        for variable in sorted(self.drop):
+            cleared.extend(["-u", variable])
+        return [*cleared, *argv]
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        cancel: CancelToken | None = None,
+        check: bool = True,
+        tail: bool = False,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> Awaitable[ProcessResult]:
+        return self._shell.run(
+            self._argv(argv),
+            cwd=cwd,
+            env=self._env(env),
+            secret_env=self._secret(secret_env),
+            stdin=stdin,
+            within=within,
+            cancel=cancel,
+            check=check,
+            tail=tail,
+            limits=limits,
+            unit=unit,
+        )
+
+    def stream(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> AsyncIterator[bytes]:
+        return self._shell.stream(
+            self._argv(argv),
+            cwd=cwd,
+            env=self._env(env),
+            secret_env=self._secret(secret_env),
+            stdin=stdin,
+            within=within,
+            limits=limits,
+            unit=unit,
+        )
+
+    def interact(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        within: timedelta | None = None,
+    ) -> Awaitable[Interaction]:
+        return self._shell.interact(
+            self._argv(argv),
+            cwd=cwd,
+            env=self._env(env),
+            secret_env=self._secret(secret_env),
+            within=within,
+        )
+
+    def forward(self, port: int) -> AbstractAsyncContextManager[str]:
+        return self._shell.forward(port)
+
+
+def signed_in_shell(
+    shell: HostShell, *, variable: str, folder: str, drop: frozenset[str] = frozenset()
+) -> HostShell:
+    """A shell for one named sign-in: its folder in `variable`, and no variable of the
+    harness's own auth (so another sign-in or the shell's environment cannot leak in)."""
+    return _EnvShell(shell, variable=variable, folder=folder, drop=drop)
+
+
+def sign_in_env_of(shell: HostShell) -> Mapping[str, str]:
+    """The sign-in variables a shell carries, when it is a named sign-in's."""
+    if isinstance(shell, _EnvShell):
+        return shell.sign_in_env
+    return {}
 
 
 class RunnerModel(_Model):
@@ -387,6 +530,12 @@ class AgentRunner[O: RunnerOptions](ABC):
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
     supports_only_udl_tools: ClassVar[bool] = False
     """Whether it can switch off every one of its own tools and leave only udl's MCP tools."""
+    capabilities: ClassVar[frozenset[str]] = frozenset()
+    """What it can do beyond a turn (`several_sign_ins`, 62.12)."""
+    sign_in_variable: ClassVar[str | None] = None
+    """The variable that points the harness at one sign-in's folder (62.12)."""
+    auth_variables: ClassVar[frozenset[str]] = frozenset()
+    """The harness's own sign-in variables: dropped when a named sign-in's folder is given."""
 
     def __init__(self, options: O, *, shell: HostShell, clock: Clock) -> None:
         self._options = options
@@ -447,6 +596,9 @@ class AgentRunner[O: RunnerOptions](ABC):
     async def logout(self) -> None:
         """Sign its account out (25.11). A runner that cannot sign out itself says so."""
         raise PluginError(f"{self.name} cannot sign out by itself")
+
+    async def close(self) -> None:  # noqa: B027 - (optional: most runners start nothing)
+        """Release anything the runner started for itself (a private server, a process)."""
 
     @abstractmethod
     async def start(self, spec: SessionSpec) -> SessionRef:

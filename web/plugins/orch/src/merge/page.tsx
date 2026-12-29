@@ -9,9 +9,10 @@
 
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useInbox, usePageProject, useReading } from "../hooks";
+import { useInbox, useLocatedProject, usePageProject, useReading } from "../hooks";
+import { LocatedChoice } from "../located";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { findInRoot } from "../root";
@@ -99,13 +100,53 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
  * inbox's list at full width rather than the strip the inbox shows.
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "actions", search, true);
-	const ready = page.loaded && page.error === null && !page.none;
-	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
-	const inbox = page.none ? EMPTY_INBOX : readInbox;
-	const shownError = page.none ? null : (page.error ?? error);
+	let hashKey = "";
+	try {
+		hashKey = decodeURIComponent(window.location.hash.slice(1));
+	} catch {
+		hashKey = "";
+	}
+	const pageProject = usePageProject(ctx, "actions", search, true);
+	const [failedKey, setFailedKey] = useState("");
+	const attempt = `action:${hashKey}:${(search.project ?? "").trim()}`;
+	const failed = failedKey === attempt;
+	const located = useLocatedProject(ctx, "action", hashKey, search, failed);
+	const project =
+		pageProject.error !== null
+			? ""
+			: located.project !== ""
+				? located.project
+				: pageProject.project;
+	const none = pageProject.none;
+	const ready = pageProject.loaded && pageProject.error === null && !located.choosing && !none;
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, project, ready);
+	const inbox = none ? EMPTY_INBOX : readInbox;
+	const shownError = none ? null : (pageProject.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
+	const hasAction = inbox?.actions.some((one) => one.key === hashKey) ?? false;
+	useEffect(() => {
+		if (
+			hashKey !== "" &&
+			inbox !== null &&
+			!hasAction &&
+			(pageProject.error === null || pageProject.errorCode === "does_not_exist")
+		) {
+			setFailedKey(attempt);
+		}
+	}, [hashKey, inbox, hasAction, attempt, pageProject.error, pageProject.errorCode]);
+	const finishedHere =
+		hashKey !== "" &&
+		inbox !== null &&
+		!hasAction &&
+		located.found.some((one) => one.project === inbox.project);
 
+	if (located.choosing && pageProject.error === null) {
+		return (
+			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
+				<LocatedChoice ctx={ctx} kind="action" matches={located.matches} />
+			</Page>
+		);
+	}
 	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
@@ -126,6 +167,9 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
+			{finishedHere && (
+				<output className="text-sm opacity-70">{`${hashKey} isn't open any more.`}</output>
+			)}
 			<Actions
 				actions={inbox.actions}
 				ctx={ctx}

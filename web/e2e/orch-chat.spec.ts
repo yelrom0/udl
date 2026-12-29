@@ -72,7 +72,7 @@ async function started(page: Page): Promise<void> {
 	await expect(inside(page, "Start a new chat")).toBeVisible();
 	await inside(page, "Start a new chat").click();
 	await expect(form).toBeVisible();
-	await inside(page, "Harness").selectOption("scripted");
+	await inside(page, "Harness").selectOption("local/scripted");
 	await inside(page, "Folder").fill("/tmp");
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(inside(page, "Transcript")).toBeVisible();
