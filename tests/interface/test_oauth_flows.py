@@ -979,6 +979,60 @@ async def test_cimd_document_needs_admin_approval_when_configured(
         assert record.approved is False
 
 
+async def test_chatgpts_document_signs_in_as_a_public_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What https://chatgpt.com/oauth/client.json said on 29 December 2026: it can sign in
+    # without a client secret, and prefers a signed assertion, which this hub doesn't take.
+    url = "https://chatgpt.com/oauth/client.json"
+    redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+    document = {
+        "client_id": url,
+        "client_uri": "https://chatgpt.com/",
+        "client_ip_ranges_uri": "https://openai.com/chatgpt-connectors-oauth.json",
+        "redirect_uris": [redirect_uri],
+        "client_name": "ChatGPT",
+        "logo_uri": "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+        "grant_types": [
+            "authorization_code",
+            "refresh_token",
+            "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        ],
+        "response_types": ["code"],
+        "token_endpoint_auth_signing_alg": "RS256",
+        "jwks_uri": "https://chatgpt.com/oauth/jwks.json",
+    }
+
+    class ChatGPTFetcher:
+        async def fetch(self, address: str) -> tuple[bytes, dict[str, str]]:
+            assert address == url
+            return json.dumps(document).encode(), {
+                "content-type": "application/json; charset=utf-8"
+            }
+
+    async with hub_client(tmp_path) as (client, _clock, app):
+        user = await _add_user(_hub(app), "alice")
+        monkeypatch.setattr(app.state.oauth_server, "_fetcher", ChatGPTFetcher())
+        verifier, challenge = pkce()
+        code, redirect = await issue_code(
+            client,
+            app,
+            user,
+            client_id=url,
+            verifier=verifier,
+            challenge=challenge,
+            redirect_uri=redirect_uri,
+        )
+        assert redirect.startswith(redirect_uri)
+        exchanged = await exchange(
+            client, code=code, client_id=url, verifier=verifier, redirect_uri=redirect_uri
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        assert exchanged.json()["access_token"]
+
+
 async def test_a_failed_document_fetch_is_invalid_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3056,6 +3110,55 @@ def test_a_client_document_redirect_uri_has_the_same_length_limit() -> None:
     assert at_limit in good.redirect_uris
     with pytest.raises(OAuthFetchError):
         _parse_document(body(at_limit + "a"), url, headers, now)
+
+
+@pytest.mark.parametrize(
+    ("methods", "accepted"),
+    [
+        ({}, True),
+        ({"token_endpoint_auth_method": "none"}, True),
+        ({"token_endpoint_auth_method": "private_key_jwt"}, False),
+        ({"token_endpoint_auth_methods_supported": ["private_key_jwt", "none"]}, True),
+        ({"token_endpoint_auth_methods_supported": ["private_key_jwt"]}, False),
+        ({"token_endpoint_auth_methods_supported": []}, False),
+        # The list says what the client can do; the single method is only its preference.
+        (
+            {
+                "token_endpoint_auth_method": "private_key_jwt",
+                "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            },
+            True,
+        ),
+        (
+            {
+                "token_endpoint_auth_method": "none",
+                "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+            },
+            False,
+        ),
+    ],
+)
+def test_a_client_document_must_offer_the_public_client_method(
+    methods: dict[str, object], accepted: bool
+) -> None:
+    from udl.people.oauth_server import _parse_document  # pyright: ignore[reportPrivateUsage]
+
+    url = "https://example.com/client.json"
+    body = json.dumps(
+        {
+            "client_id": url,
+            "client_name": "doc",
+            "redirect_uris": ["https://example.com/callback"],
+            **methods,
+        }
+    ).encode()
+    headers = {"content-type": "application/json"}
+
+    if accepted:
+        assert _parse_document(body, url, headers, datetime.now(UTC)).name == "doc"
+    else:
+        with pytest.raises(OAuthFetchError, match="Only public clients"):
+            _parse_document(body, url, headers, datetime.now(UTC))
 
 
 async def test_after_a_restart_the_oldest_registered_client_is_evicted(
