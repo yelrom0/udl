@@ -812,20 +812,25 @@ async def test_run_retries_a_broken_recover_and_scheduling(
     monkeypatch.setattr(gates_module, "POLL_SECONDS", 0.01)
     gates = _gates(service)
     calls = {"recover": 0, "reap": 0}
+    retried = asyncio.Event()
     original_recover = gates.recover
+
+    def count(name: str) -> int:
+        calls[name] += 1
+        if calls["recover"] >= 2 and calls["reap"] >= 1:
+            retried.set()
+        return calls[name]
 
     async def original_reap() -> bool:
         return await reap_changed(gates)
 
     async def recover() -> None:
-        calls["recover"] += 1
-        if calls["recover"] == 1:
+        if count("recover") == 1:
             raise RuntimeError("db down")
         await original_recover()
 
     async def reap() -> bool:
-        calls["reap"] += 1
-        if calls["reap"] == 1:
+        if count("reap") == 1:
             raise RuntimeError("db down")
         return await original_reap()
 
@@ -833,7 +838,7 @@ async def test_run_retries_a_broken_recover_and_scheduling(
     monkeypatch.setattr(gates, "_reap_changed", reap)
     stop = asyncio.Event()
     running = asyncio.create_task(gates.run(stop))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(retried.wait(), timeout=5)
     stop.set()
     await asyncio.wait_for(running, timeout=5)
     assert calls["recover"] >= 2
