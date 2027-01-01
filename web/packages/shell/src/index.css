@@ -38,6 +38,13 @@ table {
 	gap: 0.5rem;
 }
 
+/* (The narrowest phones: a handful of icons on one line, 45.36.) */
+@media (max-width: 359px) {
+	.udl-header-slot {
+		gap: 0.125rem;
+	}
+}
+
 .udl-header-slot > .udl-plugin-slot {
 	display: inline-flex;
 	align-items: center;

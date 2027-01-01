@@ -11,6 +11,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef } from "react";
 import { pageCrumbs } from "../crumbs";
+import { Elsewhere } from "../elsewhere";
 import { useInbox, usePageProject, useReading } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
@@ -74,6 +75,7 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 			<Said>{WHAT}</Said>
+			<Elsewhere kinds={["merge", "action"]} page="merge" project={page.project} />
 			<div className="grid gap-4 lg:grid-cols-2" ref={root}>
 				<Merge
 					ctx={ctx}
@@ -126,6 +128,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
+			<Elsewhere kinds={["action"]} page="actions" project={page.project} />
 			<Actions
 				actions={inbox.actions}
 				ctx={ctx}

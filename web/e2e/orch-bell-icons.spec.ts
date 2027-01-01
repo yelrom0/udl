@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
-// 45.17's long-text bug and 45.28's two header icons: every line stays inside its pop-out at a
+// 45.17's long-text bug, and the header icons of 45.28 (questions) and 45.36 (actions): every line stays inside its pop-out at a
 // computer's and a phone's width, in both themes, and the header's height does not move when
 // the numbers change.
 test.use({ storageState: SIGNED_IN });
@@ -114,7 +114,7 @@ async function expectInside(page: Page, panelName: string): Promise<void> {
 	expect(sideways).toBe(false);
 }
 
-test("both icons' pop-outs keep long text inside the window at computer and phone width, in both themes", async ({
+test("the three icons' pop-outs keep long text inside the window at computer and phone width, in both themes", async ({
 	page,
 }) => {
 	await mockWaiting(page, longLines);
@@ -172,6 +172,14 @@ test("both icons' pop-outs keep long text inside the window at computer and phon
 		await expect(page.getByRole("link", { name: "All questions" })).toBeVisible();
 		if (shots) {
 			await page.screenshot({ path: `${shots}/45.17-final-questions-${width}-${theme}.png` });
+		}
+
+		await openPopout(page, /1 thing for you to do/, "To action");
+		await expectInside(page, "To action");
+		await expect(page.getByRole("link", { name: "A-no-task" })).toBeVisible();
+		await expect(page.getByRole("link", { name: "All actions" })).toBeVisible();
+		if (shots) {
+			await page.screenshot({ path: `${shots}/45.36-actions-${width}-${theme}.png` });
 		}
 		await page.keyboard.press("Escape");
 		await expect(page.getByRole("dialog")).toHaveCount(0);

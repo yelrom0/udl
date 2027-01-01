@@ -1,6 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
+import { Elsewhere } from "../elsewhere";
 import { usePageProject, useQuestions } from "../hooks";
 import { Page, Said } from "../page";
 import { Answered, OpenQuestions } from "./questions";
@@ -60,6 +61,7 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
 			<Said>{WHAT}</Said>
+			<Elsewhere kinds={["question"]} page="questions" project={page.project} />
 			<div className="flex flex-wrap items-baseline gap-2">
 				<h2 className="text-lg font-semibold">{`${open.length} open`}</h2>
 				<span className="text-sm opacity-70">

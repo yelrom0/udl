@@ -215,6 +215,7 @@ test("the header is one line over the whole page at every width, with nothing cu
 			expect(bellLabel).toBeDefined();
 			const waits = Number(bellLabel?.split(" ")[0] ?? "0");
 			expect(waits).toBeGreaterThanOrEqual(2);
+			expect(labels.some((label) => /for you to do$/.test(label))).toBe(true);
 			expect(labels).toContain("Hello panel");
 			expect(labels).toContain("Chat");
 			for (const item of measured.items) {
@@ -349,7 +350,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await expect(page.getByRole("button", { name: /wait(s)? on you/ })).toBeVisible();
 	await page.locator("body").focus();
 	const names: string[] = [];
-	for (let step = 0; step < 7; step += 1) {
+	for (let step = 0; step < 8; step += 1) {
 		await page.keyboard.press("Tab");
 		names.push(await activeName(page));
 	}
@@ -360,12 +361,15 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 		expect.stringContaining("Changes"),
 		expect.stringMatching(/wait(s)? on you/),
 		expect.stringMatching(/questions? wait(s)? for an answer|No questions wait/),
+		expect.stringMatching(/for you to do$/),
 		"Hello panel",
 	]);
 	await page.keyboard.press("Tab");
 	expect(await activeName(page)).toBe("Chat");
 	await page.keyboard.press("Shift+Tab");
 	expect(await activeName(page)).toBe("Hello panel");
+	await page.keyboard.press("Shift+Tab");
+	expect(await activeName(page)).toMatch(/for you to do$/);
 	await page.keyboard.press("Shift+Tab");
 	expect(await activeName(page)).toMatch(/questions? wait(s)? for an answer|No questions wait/);
 	await page.keyboard.press("Shift+Tab");

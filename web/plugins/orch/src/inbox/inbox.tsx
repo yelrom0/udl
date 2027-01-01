@@ -3,6 +3,7 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
+import { ELSEWHERE, Elsewhere, useElsewhere } from "../elsewhere";
 import { useInbox, usePageProject, useReading } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { inboxOf, type MentionAnswer } from "../model";
@@ -21,9 +22,15 @@ import { Pinned, Questions } from "./questions";
  * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
  * blocking question is a section of its own, and the agents' strip says so only when it has one.
  */
-function entriesOf(blocking: boolean, agents: boolean, answers: boolean): readonly Entry[] {
+function entriesOf(
+	blocking: boolean,
+	elsewhere: boolean,
+	agents: boolean,
+	answers: boolean,
+): readonly Entry[] {
 	return [
 		...(blocking ? [entryOf("questions", "Questions")] : []),
+		...(elsewhere ? [entryOf("elsewhere", ELSEWHERE)] : []),
 		...(answers ? [entryOf("answers", "Answers")] : []),
 		...(agents ? [entryOf("agents", "Agents")] : []),
 		entryOf("merge", "Ready to merge"),
@@ -94,6 +101,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const now = useNow();
+	const elsewhere = useElsewhere(page.project);
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
 	// called before the early returns below — a hook is called every draw or none.)
 	const { answering, refused, answer } = useAnswer(
@@ -147,7 +155,12 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 				</button>
 			</div>
 			<Contents
-				entries={entriesOf(blocking.length > 0, inbox.agents.length > 0, inbox.answers.length > 0)}
+				entries={entriesOf(
+					blocking.length > 0,
+					elsewhere.lines.length > 0 || elsewhere.failed.length > 0,
+					inbox.agents.length > 0,
+					inbox.answers.length > 0,
+				)}
 				page="inbox"
 			/>
 			{blocking.length > 0 && (
@@ -157,6 +170,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 					))}
 				</Section>
 			)}
+			<Elsewhere page="inbox" project={page.project} />
 			<Counts
 				after={actions.filter((one) => one.when === "after").length}
 				blocking={blocking.length}
