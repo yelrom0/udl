@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useId, useState } from "react";
 import { useRunners } from "../hooks";
@@ -342,13 +343,11 @@ export function AgentEditor({
 			</label>
 			<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-brief`}>
 				Brief
-				<textarea
+				<TextBox
 					aria-label="Brief"
 					className="textarea textarea-bordered textarea-sm min-h-24"
 					id={`${id}-brief`}
-					onChange={(event) => {
-						setBrief(event.target.value);
-					}}
+					onText={setBrief}
 					value={brief}
 				/>
 			</label>

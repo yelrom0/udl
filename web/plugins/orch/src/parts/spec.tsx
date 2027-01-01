@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import { messageOf } from "../json";
@@ -65,11 +66,14 @@ export function SpecCard({ title, spec, onSave, id, page, ctx, project, repo }: 
 			{error !== null && <p className="text-xs text-error">{error}</p>}
 			{editing ? (
 				<div className="flex flex-col gap-2">
-					<textarea
+					<TextBox
 						aria-label={title}
 						className="textarea textarea-bordered min-h-40 font-mono text-xs"
-						onChange={(event) => {
-							setText(event.target.value);
+						onText={setText}
+						onSend={() => {
+							if (!busy && text !== spec) {
+								void save();
+							}
 						}}
 						value={text}
 					/>

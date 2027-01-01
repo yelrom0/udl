@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@replit/codemirror-emacs@6.1.0': 31605a6ee08dd5a1893dc5d9700a882cb5aaf1f6abdd30d7e485c1bc9db94d00
+
 importers:
 
   .:
@@ -425,7 +428,7 @@ importers:
         version: 6.44.5
       '@replit/codemirror-emacs':
         specifier: 6.1.0
-        version: 6.1.0(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.2)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.5)
+        version: 6.1.0(patch_hash=31605a6ee08dd5a1893dc5d9700a882cb5aaf1f6abdd30d7e485c1bc9db94d00)(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.2)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.5)
       '@replit/codemirror-vim':
         specifier: 6.4.0
         version: 6.4.0(@codemirror/commands@6.11.2)(@codemirror/language@6.13.1)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.5)
@@ -3986,7 +3989,7 @@ snapshots:
 
   '@remix-run/route-pattern@0.22.1': {}
 
-  '@replit/codemirror-emacs@6.1.0(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.2)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.5)':
+  '@replit/codemirror-emacs@6.1.0(patch_hash=31605a6ee08dd5a1893dc5d9700a882cb5aaf1f6abdd30d7e485c1bc9db94d00)(@codemirror/autocomplete@6.20.4)(@codemirror/commands@6.11.2)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.5)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/commands': 6.11.2

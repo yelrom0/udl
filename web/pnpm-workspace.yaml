@@ -14,3 +14,5 @@ packageImportMethod: clone-or-copy
 allowBuilds:
   '@scarf/scarf': false
   '@swc/core': true
+patchedDependencies:
+  '@replit/codemirror-emacs@6.1.0': patches/@replit__codemirror-emacs@6.1.0.patch

@@ -30,9 +30,11 @@ export interface TextBoxProps {
 	readonly onText: (text: string, caret: number) => void;
 	/** The caret moved. */
 	readonly onCaret?: ((caret: number) => void) | undefined;
-	/** What the box's own button does: `:w` in Vim and `C-x C-s` in Emacs. */
+	/** What the box's own button does, for `:w` in Vim and `C-x C-s` in Emacs. In a form it is
+	 * the form's button, without this. */
 	readonly onSend?: (() => void) | undefined;
-	/** A key, before the box has it: `preventDefault` keeps it from the box. */
+	/** A key, before the box has it: `preventDefault` keeps it from the box. An Escape that leaves
+	 * one of Vim's modes isn't told. */
 	readonly onKeyDown?: ((event: TextBoxKey) => void) | undefined;
 	readonly onBlur?: (() => void) | undefined;
 	readonly ref?: Ref<TextBoxHandle> | undefined;
@@ -97,6 +99,12 @@ export function TextBox(props: TextBoxProps) {
 	return <Plain {...props} area={area} start={start} />;
 }
 
+/** Where the caret is; at the end where a browser doesn't say. */
+function selectionOf(area: HTMLTextAreaElement): Start {
+	const end = area.value.length;
+	return { from: area.selectionStart ?? end, to: area.selectionEnd ?? end };
+}
+
 function Plain({
 	value,
 	onText,
@@ -126,18 +134,15 @@ function Plain({
 			ref={area}
 			value={value}
 			onFocus={(event) => {
-				const { selectionStart, selectionEnd } = event.currentTarget;
-				start.current = { from: selectionStart, to: selectionEnd };
+				start.current = selectionOf(event.currentTarget);
 			}}
 			onChange={(event) => {
-				const { value: text, selectionStart, selectionEnd } = event.target;
-				start.current = { from: selectionStart, to: selectionEnd };
-				onText(text, selectionStart);
+				start.current = selectionOf(event.target);
+				onText(event.target.value, start.current.from);
 			}}
 			onSelect={(event) => {
-				const { selectionStart, selectionEnd } = event.currentTarget;
-				start.current = { from: selectionStart, to: selectionEnd };
-				onCaret?.(selectionStart);
+				start.current = selectionOf(event.currentTarget);
+				onCaret?.(start.current.from);
 			}}
 			onKeyDown={onKeyDown}
 			onBlur={() => {

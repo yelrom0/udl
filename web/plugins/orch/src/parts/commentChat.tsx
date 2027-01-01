@@ -5,6 +5,7 @@
  * thread and the draft as they are at that moment. Nothing is posted by itself.
  */
 
+import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
@@ -590,10 +591,11 @@ export function CommentChat({
 			)}
 			{place !== "panel" && place !== "window" && (
 				<div className="flex items-end gap-1">
-					<textarea
+					<TextBox
 						aria-label="Question"
 						className="textarea textarea-bordered min-h-16 flex-1 text-sm"
-						onChange={(event) => setQuestion(event.target.value)}
+						onText={setQuestion}
+						onSend={() => void send()}
 						onKeyDown={(event) => {
 							if (event.key === "Enter" && !event.shiftKey) {
 								event.preventDefault();

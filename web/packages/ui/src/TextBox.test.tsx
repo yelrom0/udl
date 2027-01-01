@@ -3,8 +3,9 @@
  * with Vim's or Emacs' keys when the person chose one.
  */
 
+import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createRef, useState } from "react";
+import { createRef, type FormEvent, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fieldOf, TextBox, type TextBoxHandle, type TextBoxProps } from "./TextBox";
 import { setTyping } from "./typing";
@@ -79,6 +80,15 @@ const type = (target: HTMLElement, keys: string): void => {
 	for (const key of keys) press(target, key);
 };
 
+/** Write text where the caret is, as the browser does for keys that no mode takes. */
+function write(content: HTMLElement, words: string): void {
+	const view = EditorView.findFromDOM(content);
+	if (view === null) throw new Error("no editor here");
+	for (const letter of words) {
+		act(() => view.dispatch(view.state.replaceSelection(letter), { userEvent: "input.type" }));
+	}
+}
+
 /** Type into Vim's `:` prompt and press Enter. */
 async function ex(content: HTMLElement, command: string): Promise<void> {
 	press(content, ":", { shiftKey: true });
@@ -130,6 +140,19 @@ describe("the text box in Normal", () => {
 		expect(onKeyDown.mock.calls[0]?.[0]).toMatchObject({ key: "j", ctrlKey: true });
 		fireEvent.blur(box);
 		expect(onBlur).toHaveBeenCalledOnce();
+	});
+
+	it("puts the caret at the end where a browser doesn't say where it is", () => {
+		const onText = vi.fn();
+		const onCaret = vi.fn();
+		render(<Box onText={onText} onCaret={onCaret} />);
+		const area = screen.getByLabelText("Comment");
+		Object.defineProperty(area, "selectionStart", { configurable: true, get: () => null });
+		Object.defineProperty(area, "selectionEnd", { configurable: true, get: () => null });
+		fireEvent.change(area, { target: { value: "one" } });
+		expect(onText).toHaveBeenLastCalledWith("one", 3);
+		fireEvent.select(area);
+		expect(onCaret).toHaveBeenLastCalledWith(3);
 	});
 
 	it("is focused and given a caret through its handle", () => {
@@ -193,6 +216,44 @@ describe("the text box with Vim", () => {
 		}
 	});
 
+	it("doesn't tell the page of an Escape that is Vim's: a list closes at the second one", async () => {
+		const onKeyDown = vi.fn();
+		render(<Box start="one" onKeyDown={onKeyDown} />);
+		const content = await editor();
+		press(content, "Escape");
+		expect(onKeyDown).not.toHaveBeenCalled();
+		press(content, "Escape");
+		expect(onKeyDown).toHaveBeenCalledOnce();
+	});
+
+	it("presses its form's own button with :w, unless that is off", async () => {
+		const onSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+		const form = (off: boolean) => (
+			<form onSubmit={onSubmit}>
+				<Box start="one" />
+				<button type="submit" disabled={off}>
+					Save
+				</button>
+			</form>
+		);
+		const { rerender } = render(form(true));
+		const content = await editor();
+		press(content, "Escape");
+		await ex(content, "w");
+		expect(onSubmit).not.toHaveBeenCalled();
+		rerender(form(false));
+		await ex(content, "w");
+		expect(onSubmit).toHaveBeenCalledOnce();
+	});
+
+	it("does nothing with :w where there's nothing to send", async () => {
+		render(<Box start="one" />);
+		const content = await editor();
+		press(content, "Escape");
+		await ex(content, "w");
+		expect(said()).toBe("one");
+	});
+
 	it("leaves the box with :q and keeps the text", async () => {
 		const onSend = vi.fn();
 		render(<Box start="one" onSend={onSend} />);
@@ -247,6 +308,98 @@ describe("the text box when its code can't be loaded", () => {
 	});
 });
 
+describe("undo with Vim's keys", () => {
+	beforeEach(() => {
+		setTyping("vim");
+		vi.useFakeTimers({ toFake: ["Date"] });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Time passes: what is one step for Vim doesn't depend on how fast somebody types. */
+	const wait = (): void => {
+		vi.setSystemTime(Date.now() + 60_000);
+	};
+
+	async function vimOn(start: string): Promise<HTMLElement> {
+		render(<Box start={start} />);
+		const content = await editor();
+		press(content, "Escape");
+		return content;
+	}
+
+	it("takes a changed word back in one step, and brings it again", async () => {
+		const content = await vimOn("one two three");
+		type(content, "wciw");
+		wait();
+		write(content, "2");
+		wait();
+		write(content, "nd");
+		press(content, "Escape");
+		expect(said()).toBe("one 2nd three");
+		type(content, "u");
+		expect(said()).toBe("one two three");
+		press(content, "r", { ctrlKey: true });
+		expect(said()).toBe("one 2nd three");
+	});
+
+	it("takes back all that was typed in one go, new lines too", async () => {
+		const content = await vimOn("");
+		type(content, "i");
+		write(content, "one");
+		wait();
+		press(content, "Enter");
+		wait();
+		write(content, "two");
+		press(content, "Escape");
+		expect(said()).toBe("one\ntwo");
+		type(content, "u");
+		expect(said()).toBe("");
+	});
+
+	it("keeps two commands two steps, however fast they were", async () => {
+		const content = await vimOn("one two three");
+		type(content, "dwx");
+		type(content, "i");
+		write(content, "b");
+		press(content, "Escape");
+		expect(said()).toBe("bwo three");
+		type(content, "u");
+		expect(said()).toBe("wo three");
+		type(content, "u");
+		expect(said()).toBe("two three");
+		type(content, "u");
+		expect(said()).toBe("one two three");
+	});
+
+	it("starts a new step where the caret was put somewhere else while typing", async () => {
+		const content = await vimOn("");
+		type(content, "i");
+		write(content, "one");
+		const view = EditorView.findFromDOM(content);
+		act(() => view?.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" }));
+		write(content, "two");
+		press(content, "Escape");
+		expect(said()).toBe("twoone");
+		type(content, "u");
+		expect(said()).toBe("one");
+	});
+
+	it("brings back what was sent, apart from what is typed after it", async () => {
+		const content = await vimOn("one");
+		type(content, "i");
+		fireEvent.click(screen.getByText("Empty it"));
+		write(content, "two");
+		press(content, "Escape");
+		type(content, "u");
+		expect(said()).toBe("");
+		type(content, "u");
+		expect(said()).toBe("one");
+	});
+});
+
 describe("the text box with Emacs", () => {
 	beforeEach(() => setTyping("emacs"));
 
@@ -261,6 +414,23 @@ describe("the text box with Emacs", () => {
 		press(content, "x", { ctrlKey: true });
 		press(content, "s", { ctrlKey: true });
 		expect(onSend).toHaveBeenCalledOnce();
+	});
+
+	it("cuts from where C-a goes, with the keys' own codes, and keeps the cut text for C-y", async () => {
+		render(<Box start="one two" />);
+		const content = await editor();
+		act(() => content.focus());
+		for (const [letter, code] of [
+			["e", "KeyE"],
+			["a", "KeyA"],
+			["k", "KeyK"],
+		] as const) {
+			press(content, "Control", { ctrlKey: true, code: "ControlLeft" });
+			press(content, letter, { ctrlKey: true, code });
+		}
+		expect(said()).toBe("");
+		press(content, "y", { ctrlKey: true, code: "KeyY" });
+		expect(said()).toBe("one two");
 	});
 
 	it("goes by the letter on a key, not by its place: a German Y sits where Z is here", async () => {
@@ -405,6 +575,14 @@ describe.each(["vim", "emacs"] as const)("the text box with %s", (mode) => {
 		expect(press(content, "Tab").defaultPrevented).toBe(false);
 		expect(press(content, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
 		expect(said()).toBe("one");
+	});
+
+	it("is as high as its rows say, also when they change", async () => {
+		const { rerender } = render(<Box rows={4} />);
+		const host = ((await editor()).getRootNode() as ShadowRoot).host as HTMLElement;
+		expect(host.style.getPropertyValue("--rows")).toBe("4");
+		rerender(<Box rows={7} />);
+		expect(host.style.getPropertyValue("--rows")).toBe("7");
 	});
 
 	it("follows its value from outside without saying it back", async () => {

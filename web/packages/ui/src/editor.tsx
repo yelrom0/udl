@@ -6,7 +6,7 @@
  * CodeMirror adds to a page, and in a shadow root it adopts its style sheets instead.
  */
 
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderText } from "@codemirror/view";
 import { EmacsHandler, emacs } from "@replit/codemirror-emacs";
@@ -14,9 +14,19 @@ import { getCM, Vim, vim } from "@replit/codemirror-vim";
 import { useImperativeHandle, useLayoutEffect, useRef } from "react";
 import type { Start, TextBoxProps } from "./TextBox";
 import type { Typing } from "./typing";
+import { vimUndo } from "./vimUndo";
 
-/** What the keys that aren't about text do, by editor: send the text, or leave the box. */
+/** What sends the text, by editor: `:w` and `C-x C-s` are the same for all of them. */
 const sends = new WeakMap<EditorView, () => void>();
+
+/** Press the button of the form that the box is in, as Enter does in a field with one line. */
+function submit(host: HTMLElement): void {
+	const form = host.closest("form");
+	const button = form?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? null;
+	if (form !== null && button?.disabled !== true) {
+		form.requestSubmit(button);
+	}
+}
 
 /** Leave the box, once the `:` prompt has closed (closing it gives the editor the focus back). */
 function leave(view: EditorView): void {
@@ -48,9 +58,19 @@ EmacsHandler.getKey = (event) => {
 /** A change that came from the page, not from typing: it isn't said back to the page. */
 const fromPage = Annotation.define<boolean>();
 
+/** The box's own size: a page's classes on it (a height, a smallest height) go before these. */
+const SIZE = `:host {
+	display: flex;
+	flex-direction: column;
+	min-height: calc(var(--rows) * 1lh + 1rem);
+	max-height: 60vh;
+	overflow: hidden;
+	resize: vertical;
+}`;
+
 /** The box looks like the plain one: its host has the same classes, and the editor adds none. */
 const look = EditorView.theme({
-	"&": { backgroundColor: "transparent", height: "100%" },
+	"&": { backgroundColor: "transparent", flex: "1", minHeight: "0" },
 	"&.cm-focused": { outline: "none" },
 	".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflow: "auto" },
 	".cm-content": { padding: "0", caretColor: "currentColor", minHeight: "100%" },
@@ -67,8 +87,21 @@ const look = EditorView.theme({
 		minHeight: "1.25rem",
 		padding: "0",
 	},
+	// (The block caret is light pink in both themes, and hides a light letter under it: it gets the
+	// text's colour instead, and its letter the page's.)
+	".cm-fat-cursor": {
+		background: "currentColor !important",
+		WebkitTextFillColor: "var(--color-base-100, Canvas)",
+	},
+	"&:not(.cm-focused) .cm-fat-cursor": {
+		background: "none !important",
+		outline: "1px solid var(--color-base-content, CanvasText) !important",
+		WebkitTextFillColor: "transparent",
+	},
 	".cm-vim-panel input": { backgroundColor: "transparent", color: "inherit", font: "inherit" },
 });
+
+const inserting = (view: EditorView): boolean => getCM(view)?.state.vim?.insertMode === true;
 
 /** Whether Escape still means something to Vim here: a mode to leave, or a command half typed. */
 function vimHolds(view: EditorView): boolean {
@@ -144,6 +177,9 @@ export function Editor(props: EditorProps) {
 			return;
 		}
 		const root = element.shadowRoot ?? element.attachShadow({ mode: "open" });
+		// Escape is Vim's as long as it means something to it, so it doesn't close a dialog or a
+		// list of the page's too.
+		let held = false;
 		const made = new EditorView({
 			root,
 			parent: root,
@@ -153,14 +189,16 @@ export function Editor(props: EditorProps) {
 					Prec.highest(
 						EditorView.domEventHandlers({
 							keydown: (event) => {
+								if (held) {
+									return false;
+								}
 								now.current.onKeyDown?.(event);
 								return event.defaultPrevented;
 							},
 							blur: () => now.current.onBlur?.(),
 						}),
 					),
-					typing === "vim" ? vim({ status: true }) : emacs(),
-					history(),
+					typing === "vim" ? [vim({ status: true }), vimUndo(inserting)] : [emacs(), history()],
 					keymap.of([...defaultKeymap, ...historyKeymap]),
 					EditorView.lineWrapping,
 					look,
@@ -180,7 +218,19 @@ export function Editor(props: EditorProps) {
 			}),
 		});
 		view.current = made;
-		sends.set(made, () => now.current.onSend?.());
+		sends.set(made, () => {
+			const { onSend } = now.current;
+			if (onSend === undefined) {
+				submit(element);
+			} else {
+				onSend();
+			}
+		});
+		const size = typeof CSSStyleSheet === "function" ? new CSSStyleSheet() : null;
+		if (size !== null && "replaceSync" in size && "adoptedStyleSheets" in root) {
+			size.replaceSync(SIZE);
+			root.adoptedStyleSheets = [...root.adoptedStyleSheets, size];
+		}
 
 		// Tab goes to the next field, as in every other box: neither Vim nor Emacs gets it.
 		const onTab = (event: Event): void => {
@@ -189,8 +239,6 @@ export function Editor(props: EditorProps) {
 				event.stopPropagation();
 			}
 		};
-		// Escape is Vim's as long as it means something to it, so it doesn't close a dialog too.
-		let held = false;
 		const before = (event: Event): void => {
 			held = event instanceof KeyboardEvent && event.key === "Escape" && vimHolds(made);
 		};
@@ -246,9 +294,13 @@ export function Editor(props: EditorProps) {
 		made.dispatch({
 			changes: { from: 0, to: made.state.doc.length, insert: value },
 			selection: { anchor: caret },
-			annotations: fromPage.of(true),
+			annotations: [fromPage.of(true), isolateHistory.of("full")],
 		});
 	}, [value]);
+
+	useLayoutEffect(() => {
+		host.current?.style.setProperty("--rows", String(rows));
+	}, [rows]);
 
 	// (On every draw, because the words of a label or a description can change without the props.)
 	useLayoutEffect(() => {
@@ -295,7 +347,6 @@ export function Editor(props: EditorProps) {
 			data-textbox={typing}
 			data-unread={props["data-unread"]}
 			className={className}
-			style={{ height: "auto", minHeight: `calc(${rows}lh + 2.25rem)` }}
 		/>
 	);
 }

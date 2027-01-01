@@ -1,3 +1,4 @@
+import { TextBox, type TextBoxHandle } from "@udl/ui";
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
@@ -271,7 +272,7 @@ export function Comments({
 		readonly picked: readonly Mentionable[];
 		readonly replyTo: string | null;
 	} | null>(null);
-	const box = useRef<HTMLTextAreaElement>(null);
+	const box = useRef<TextBoxHandle>(null);
 	const [backTo, setBackTo] = useState<number | null>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
@@ -808,15 +809,16 @@ export function Comments({
 								Undo
 							</button>
 						)}
-						<textarea
+						<TextBox
 							aria-label="Comment"
 							ref={box}
 							className="textarea textarea-ghost w-full"
-							onChange={(event) => {
-								change(
-									event.target.value,
-									event.target.selectionStart ?? event.target.value.length,
-								);
+							onText={change}
+							onCaret={setCaret}
+							onSend={() => {
+								if (!busy && text.trim() !== "") {
+									void add();
+								}
 							}}
 							onKeyDown={(event) => {
 								if (event.key === "Escape") setPicking(false);
@@ -827,9 +829,6 @@ export function Comments({
 										setChatOpen(true);
 									}
 								}
-							}}
-							onSelect={(event) => {
-								setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
 							}}
 							placeholder="Write a comment, or @ a model, task, feature or question"
 							value={text}
