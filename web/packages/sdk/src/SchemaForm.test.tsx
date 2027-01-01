@@ -11,7 +11,7 @@
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { type FormValue, SchemaForm } from "./SchemaForm";
+import { type FormValue, isSendable, SchemaForm } from "./SchemaForm";
 
 const request = {
 	type: "object",
@@ -276,6 +276,28 @@ describe("a box of JSON", () => {
 		expect(onChange).toHaveBeenCalledWith({ extra: { a: 1 } });
 	});
 
+	it("says that it can't read what was typed once the person leaves it (45.44)", () => {
+		render(<SchemaForm schema={request} value={{}} onChange={() => {}} />);
+
+		const box = screen.getByLabelText(/Extra/);
+		fireEvent.change(box, { target: { value: "rc" } });
+		// (Half-typed is not wrong yet. How to type it stands there from the start, so nothing on
+		// the page moves under a click that leaves the box.)
+		expect(screen.queryByRole("alert")).toBeNull();
+		const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+		expect(hint?.textContent).toContain("in quotes");
+		fireEvent.blur(box);
+
+		const said = screen.getByRole("alert");
+		expect(said.textContent).toContain("isn't sent");
+		expect(box.getAttribute("aria-invalid")).toBe("true");
+		expect(box.getAttribute("aria-describedby")).toBe(said.id);
+
+		fireEvent.change(box, { target: { value: '{"a": 1}' } });
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(box.hasAttribute("aria-invalid")).toBe(false);
+	});
+
 	it("is taken out when it is emptied", () => {
 		// (Null is what a non-nullable object field refuses.)
 		const onChange = vi.fn();
@@ -284,6 +306,34 @@ describe("a box of JSON", () => {
 		fireEvent.change(screen.getByLabelText(/Extra/), { target: { value: "" } });
 
 		expect(onChange).toHaveBeenCalledWith({});
+	});
+});
+
+describe("whether a form can be sent (45.44)", () => {
+	const nested = {
+		type: "object",
+		properties: {
+			name: { type: "string", title: "Name" },
+			extra: { type: "object", title: "Extra", "x-udl-ui": { advanced: true } },
+		},
+	};
+
+	it("can, while every box can be read", () => {
+		const { container } = render(<SchemaForm schema={nested} value={{}} onChange={() => {}} />);
+
+		expect(isSendable(container)).toBe(true);
+		expect(isSendable(null)).toBe(true);
+	});
+
+	it("can't, while one can't, and the person is taken to it, also in a folded part", async () => {
+		const { container } = render(<SchemaForm schema={nested} value={{}} onChange={() => {}} />);
+		const box = screen.getByLabelText(/Extra/);
+		fireEvent.change(box, { target: { value: "rc" } });
+
+		expect(isSendable(container)).toBe(false);
+		expect(document.activeElement).toBe(box);
+		expect(box.closest("details")?.open).toBe(true);
+		expect(await screen.findByRole("alert")).toBeDefined();
 	});
 });
 
@@ -517,6 +567,31 @@ describe("a list of lines (29.9)", () => {
 		expect(box.tagName).toBe("TEXTAREA");
 		expect(box.getAttribute("placeholder")).toBe("acme/widgets");
 		expect((box as HTMLTextAreaElement).value).toBe("a/one\nb/two");
+	});
+
+	it("says how to fill it when the field doesn't (45.44)", () => {
+		const plain = {
+			type: "object",
+			properties: { tags: { type: "array", items: { type: "string" } } },
+		};
+		render(<SchemaForm schema={plain} value={{}} onChange={() => {}} />);
+
+		expect(screen.getByLabelText(/Tags/i).getAttribute("placeholder")).toBe("One on each line");
+	});
+
+	it.each([
+		["[]", []],
+		['["a/one", "b/two"]', ["a/one", "b/two"]],
+		// (Not a list of words: lines, as they stand.)
+		["[draft] one", ["[draft] one"]],
+		["[1]", ["[1]"]],
+	])("reads %s, so that an empty list can be sent too (45.44)", (typed, sent) => {
+		const onChange = vi.fn();
+		render(<SchemaForm schema={schema} value={{}} onChange={onChange} />);
+
+		fireEvent.change(screen.getByLabelText("Repositories"), { target: { value: typed } });
+
+		expect(onChange).toHaveBeenLastCalledWith({ repos: sent });
 	});
 
 	it("takes the field out when every line is gone, as the other boxes do", () => {

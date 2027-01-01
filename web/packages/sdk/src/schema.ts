@@ -178,8 +178,13 @@ function widgetOf(property: Schema): FieldWidget {
 		return "select";
 	}
 	if (asString(property.type) === "array") {
-		// (pydantic writes `list[Literal[...]]`'s enum under `items`: that is a multiselect.)
-		return asArray(asObject(property.items)?.enum) === undefined ? "json" : "multiselect";
+		// (pydantic writes `list[Literal[...]]`'s enum under `items`: that is a multiselect. A
+		// list of words is typed one on each line, 45.44.)
+		const items = asObject(property.items);
+		if (asArray(items?.enum) !== undefined) {
+			return "multiselect";
+		}
+		return asString(items?.type) === "string" ? "lines" : "json";
 	}
 	switch (asString(property.type)) {
 		case "boolean":

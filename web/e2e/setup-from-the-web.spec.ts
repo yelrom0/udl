@@ -157,6 +157,8 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 	const project = card(page, "Create or edit a project");
 	await project.getByRole("textbox", { name: "Project" }).fill("web");
 	await project.getByRole("textbox", { name: "title" }).fill("The web");
+	// (A list of words is typed as words, 45.44: it used to be left out without a word.)
+	await project.getByRole("textbox", { name: "promotion" }).fill("rc");
 	await project.getByRole("button", { name: "Run" }).click();
 	// (The repo names the project, so the project's write must land first: a repo that arrives
 	// before it fails with "no project web", and the poll below would only time out.)
@@ -168,6 +170,13 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 		return answer.ok();
 	};
 	await expect.poll(projectExists, { timeout: 30_000 }).toBe(true);
+	const saved = await page.request.post("/plugins/orch/get_project", {
+		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
+		data: { name: "web" },
+	});
+	expect(
+		((await saved.json()) as { project?: { promotion?: string[] } }).project?.promotion,
+	).toEqual(["rc"]);
 	if (made !== null) {
 		made.project = true;
 	}

@@ -114,17 +114,31 @@ describe("a field's widget", () => {
 		expect(found?.widget).toBe("text");
 	});
 
-	it("is json for what it cannot tell (an object with no fields, an array, no type)", () => {
+	it("is json for what it cannot tell (an object with no fields, a list of objects, no type)", () => {
 		const found = of({
 			type: "object",
 			properties: {
 				box: { type: "object" },
-				list: { type: "array", items: { type: "string" } },
+				list: { type: "array", items: { type: "object" } },
 				unknown: {},
 			},
 		});
 
 		expect(found.map((field) => field.widget)).toEqual(["json", "json", "json"]);
+	});
+
+	it("is lines for a list of words, also one that may be null (45.44)", () => {
+		const list = { type: "array", items: { type: "string", minLength: 1 } };
+		const found = of({
+			type: "object",
+			properties: {
+				tags: list,
+				promotion: { anyOf: [list, { type: "null" }] },
+				own: { ...list, "x-udl-ui": { widget: "json" } },
+			},
+		});
+
+		expect(found.map((field) => field.widget)).toEqual(["lines", "lines", "json"]);
 	});
 });
 

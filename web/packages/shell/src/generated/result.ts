@@ -54,9 +54,9 @@ export interface JsonShape {
 
 export type ResultShape = TableShape | FieldsShape | JsonShape;
 
-/** Whether a field is a column: a scalar the table can show in one line. */
+/** Whether a field is a column: a scalar the table can show in one line (a list is not one). */
 function isColumn(field: FieldSpec): boolean {
-	return field.fields === undefined && field.widget !== "json";
+	return field.fields === undefined && field.widget !== "json" && field.widget !== "lines";
 }
 
 /** The columns of a table of `items`. */

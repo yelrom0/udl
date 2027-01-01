@@ -53,6 +53,27 @@ export interface SchemaFormProps {
 	readonly disabled?: boolean;
 }
 
+/**
+ * Whether everything typed in `container`'s forms can be sent (45.44). A box of JSON keeps text
+ * that it can't read to itself, so the value a page holds is not what the person sees: the page
+ * asks this before it sends, and the person is taken to the first such box.
+ */
+export function isSendable(container: ParentNode | null): boolean {
+	const box = container?.querySelector<HTMLTextAreaElement>("textarea[data-unread]") ?? null;
+	if (box === null) {
+		return true;
+	}
+	const folded = box.closest("details");
+	if (folded !== null) {
+		folded.open = true;
+	}
+	// (Left and entered again: a box says what is wrong once it has been left.)
+	box.focus();
+	box.blur();
+	box.focus();
+	return false;
+}
+
 /** The path of a field, as an error is keyed by it (`options.label`). */
 function keyOf(field: FieldSpec): string {
 	return field.path.join(".");
@@ -443,11 +464,23 @@ interface LinesBoxProps {
 	readonly onClear: () => void;
 }
 
+/** What was typed in a box of lines: its lines that aren't empty, each trimmed — or the words of
+ * a JSON list, which is how an empty list (`[]`) is sent (45.44). */
+function linesOf(typed: string): string[] {
+	const read = readJson(typed);
+	if (Array.isArray(read) && read.every((item) => typeof item === "string")) {
+		return read;
+	}
+	return typed
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "");
+}
+
 /**
- * A list of lines (29.9): one item a line, for the lists that are typed as lines rather than as
- * a JSON array (`repos`, the plan files). What was typed is kept as it was, so a line that is
- * half-typed is not turned into an item and then read back trimmed; the value is the lines that
- * are not empty, each trimmed.
+ * A list of lines (29.9): one item a line, which is how a list of words is typed. What was typed
+ * is kept as it was, so a line that is half-typed is not turned into an item and then read back
+ * trimmed.
  */
 function LinesBox({ id, value, placeholder, disabled, invalid, onChange, onClear }: LinesBoxProps) {
 	const printed = Array.isArray(value) ? value.map((item) => String(item)).join("\n") : "";
@@ -467,16 +500,13 @@ function LinesBox({ id, value, placeholder, disabled, invalid, onChange, onClear
 			className={`textarea w-full${invalid ? " textarea-error" : ""}`}
 			value={text}
 			disabled={disabled}
-			{...(placeholder === undefined ? {} : { placeholder })}
+			placeholder={placeholder ?? "One on each line"}
 			onChange={(event) => {
 				const typed = event.target.value;
 				setText(typed);
-				const lines = typed
-					.split("\n")
-					.map((line) => line.trim())
-					.filter((line) => line !== "");
+				const lines = linesOf(typed);
 				setWas(lines.join("\n"));
-				if (lines.length === 0) {
+				if (typed.trim() === "") {
 					// (Emptied: the field is taken out, not sent as `[]`, which a `min_length=1` list refuses.)
 					onClear();
 					return;
@@ -495,14 +525,26 @@ interface JsonBoxProps {
 	readonly disabled: boolean;
 }
 
+/** `text` as JSON, or `undefined` when it isn't. */
+function readJson(text: string): JsonValue | undefined {
+	try {
+		return JSON.parse(text) as JsonValue;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * A box of JSON: what it holds, printed. What is typed is kept as text while it is not JSON
  * (half-typed), and the value is only changed when it is — so a form never sends half a value.
+ * Once the person leaves it, it says so, and `isSendable` stops the page from sending (45.44).
  */
 function JsonBox({ id, value, onChange, onClear, disabled }: JsonBoxProps) {
 	const printed = value === undefined ? "" : JSON.stringify(value, null, 2);
 	const [text, setText] = useState(printed);
 	const [was, setWas] = useState(printed);
+	const [left, setLeft] = useState(false);
+	const saidId = useId();
 
 	// (The value changed from outside the box — a reset, a loaded account: draw it again.)
 	if (printed !== was) {
@@ -510,27 +552,46 @@ function JsonBox({ id, value, onChange, onClear, disabled }: JsonBoxProps) {
 		setText(printed);
 	}
 
+	const isUnread = text.trim() !== "" && readJson(text) === undefined;
+	const isSaid = isUnread && left;
+
 	return (
-		<textarea
-			id={id}
-			className="textarea w-full font-mono text-xs"
-			value={text}
-			disabled={disabled}
-			rows={Math.min(12, Math.max(3, text.split("\n").length))}
-			onChange={(event) => {
-				setText(event.target.value);
-				if (event.target.value.trim() === "") {
-					// (Emptied: the field is taken out, not sent as null, which a non-nullable one refuses.)
-					onClear();
-					return;
-				}
-				try {
-					onChange(JSON.parse(event.target.value) as JsonValue);
-				} catch {
+		<>
+			<textarea
+				id={id}
+				className={`textarea w-full font-mono text-xs${isSaid ? " textarea-error" : ""}`}
+				value={text}
+				disabled={disabled}
+				rows={Math.min(12, Math.max(3, text.split("\n").length))}
+				{...(isUnread ? { "data-unread": "" } : {})}
+				aria-describedby={saidId}
+				{...(isSaid ? { "aria-invalid": true } : {})}
+				onBlur={() => setLeft(true)}
+				onChange={(event) => {
+					setText(event.target.value);
+					if (event.target.value.trim() === "") {
+						// (Emptied: the field is taken out, not sent as null, which a non-nullable one refuses.)
+						onClear();
+						return;
+					}
 					// (Not JSON yet: it stays in the box, and the value does not change.)
-				}
-			}}
-		/>
+					const read = readJson(event.target.value);
+					if (read !== undefined) {
+						onChange(read);
+					}
+				}}
+			/>
+			{/* (There from the start: a line that came as the person left the box would move the
+			    button they are pressing away from under the press.) */}
+			<p
+				id={saidId}
+				className={`mt-1 text-xs ${isSaid ? "text-error" : "opacity-60"}`}
+				{...(isSaid ? { role: "alert" } : {})}
+			>
+				{isSaid ? "Can't be read, so it isn't sent" : "JSON"}: <code>"text"</code> in quotes,{" "}
+				<code>["a", "list"]</code> in brackets.
+			</p>
+		</>
 	);
 }
 

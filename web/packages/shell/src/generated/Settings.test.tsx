@@ -118,6 +118,23 @@ describe("a plugin's settings", () => {
 		expect(sent).toEqual({ values: { label: "inbox" } });
 	});
 
+	it("does not save while a box holds what it can't read (45.44)", async () => {
+		const fake = new FakeUdl().handle("get_plugin_settings", () => ({
+			...info(),
+			json_schema: {
+				type: "object",
+				properties: { extra: { type: "object", title: "extra" } },
+			},
+		}));
+		render(<SettingsTab plugin={plugin()} api={fake.api()} />);
+
+		fireEvent.change(await screen.findByLabelText("extra"), { target: { value: "rc" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		expect(screen.getByRole("alert").textContent).toContain("isn't sent");
+		expect(fake.calls.map((one) => one.id)).not.toContain("set_plugin_settings");
+	});
+
 	it("gives a contributed panel the save, and sends only what it changed", async () => {
 		// (The panel draws its own form, so it is the shell that leaves out the file-only field
 		// and the secret's mask, as its own form does: udl refuses the first and would store
