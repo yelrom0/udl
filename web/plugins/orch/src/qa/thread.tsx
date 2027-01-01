@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
@@ -141,13 +142,11 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					>
 						<label className="text-sm">
 							Answer
-							<textarea
+							<TextBox
 								className="textarea textarea-bordered w-full"
 								rows={3}
 								value={typed ?? ""}
-								onChange={(event) => {
-									setTyped(event.target.value);
-								}}
+								onText={setTyped}
 							/>
 						</label>
 						<div className="flex items-center gap-2">
@@ -201,13 +200,11 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					>
 						<label className="text-sm">
 							Follow up
-							<textarea
+							<TextBox
 								className="textarea textarea-bordered w-full"
 								rows={3}
 								value={typing ?? ""}
-								onChange={(event) => {
-									setTyping(event.target.value);
-								}}
+								onText={setTyping}
 							/>
 						</label>
 						{replyFailed !== null && replyFailed !== "" && (

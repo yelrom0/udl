@@ -15,6 +15,7 @@
  * `react` entry, so a UI plugin draws the same form udl's own pages do.
  */
 
+import { fieldOf, TextBox } from "@udl/ui";
 import { type ReactNode, useId, useState } from "react";
 import type { JsonValue } from "./index";
 import {
@@ -59,14 +60,15 @@ export interface SchemaFormProps {
  * asks this before it sends, and the person is taken to the first such box.
  */
 export function isSendable(container: ParentNode | null): boolean {
-	const box = container?.querySelector<HTMLTextAreaElement>("textarea[data-unread]") ?? null;
-	if (box === null) {
+	const found = container?.querySelector<HTMLElement>("[data-unread]") ?? null;
+	if (found === null) {
 		return true;
 	}
-	const folded = box.closest("details");
+	const folded = found.closest("details");
 	if (folded !== null) {
 		folded.open = true;
 	}
+	const box = fieldOf(found);
 	// (Left and entered again: a box says what is wrong once it has been left.)
 	box.focus();
 	box.blur();
@@ -362,13 +364,13 @@ function Control({ id, field, value, onChange, onClear, disabled, invalid, secre
 	}
 	if (field.widget === "textarea" || field.widget === "markdown") {
 		return (
-			<textarea
+			<TextBox
 				id={id}
 				className={`textarea w-full${invalid ? " textarea-error" : ""}`}
 				value={text}
 				disabled={disabled}
 				placeholder={field.placeholder ?? ""}
-				onChange={(event) => onChange(event.target.value)}
+				onText={(typed) => onChange(typed)}
 			/>
 		);
 	}
@@ -495,14 +497,13 @@ function LinesBox({ id, value, placeholder, disabled, invalid, onChange, onClear
 	}
 
 	return (
-		<textarea
+		<TextBox
 			id={id}
 			className={`textarea w-full${invalid ? " textarea-error" : ""}`}
 			value={text}
 			disabled={disabled}
 			placeholder={placeholder ?? "One on each line"}
-			onChange={(event) => {
-				const typed = event.target.value;
+			onText={(typed) => {
 				setText(typed);
 				const lines = linesOf(typed);
 				setWas(lines.join("\n"));
@@ -557,7 +558,7 @@ function JsonBox({ id, value, onChange, onClear, disabled }: JsonBoxProps) {
 
 	return (
 		<>
-			<textarea
+			<TextBox
 				id={id}
 				className={`textarea w-full font-mono text-xs${isSaid ? " textarea-error" : ""}`}
 				value={text}
@@ -567,15 +568,15 @@ function JsonBox({ id, value, onChange, onClear, disabled }: JsonBoxProps) {
 				aria-describedby={saidId}
 				{...(isSaid ? { "aria-invalid": true } : {})}
 				onBlur={() => setLeft(true)}
-				onChange={(event) => {
-					setText(event.target.value);
-					if (event.target.value.trim() === "") {
+				onText={(typed) => {
+					setText(typed);
+					if (typed.trim() === "") {
 						// (Emptied: the field is taken out, not sent as null, which a non-nullable one refuses.)
 						onClear();
 						return;
 					}
 					// (Not JSON yet: it stays in the box, and the value does not change.)
-					const read = readJson(event.target.value);
+					const read = readJson(typed);
 					if (read !== undefined) {
 						onChange(read);
 					}

@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 /** The literal parts of a backtick template that starts at `start`, without its `${…}`. */
@@ -96,14 +97,19 @@ function missingClasses(css: string, classes: readonly string[]): string[] {
 	});
 }
 
-function build(cwd: string, out: string): string {
-	execFileSync("pnpm", ["exec", "vite", "build", "--outDir", out], { cwd, stdio: "ignore" });
+// (Not minified: only the style sheets are read, and the scripts take most of a build's time.)
+async function build(cwd: string, out: string): Promise<string> {
+	await promisify(execFile)(
+		"pnpm",
+		["exec", "vite", "build", "--minify", "false", "--outDir", out],
+		{ cwd },
+	);
 	return builtStyles(out);
 }
 
 /** 45.31: the shell and the orchestrator both style every class a shared component uses. */
 describe("the shared components' styles", () => {
-	it("are in both built style sheets", () => {
+	it("are in both built style sheets", async () => {
 		const shell = process.cwd();
 		const uiSrc = path.resolve(shell, "../ui/src");
 		const orch = path.resolve(shell, "../../plugins/orch");
@@ -113,8 +119,7 @@ describe("the shared components' styles", () => {
 		try {
 			const shellOut = path.join(scratch, "shell");
 			const orchOut = path.join(scratch, "orch");
-			const shellCss = build(shell, shellOut);
-			const orchCss = build(orch, orchOut);
+			const [shellCss, orchCss] = await Promise.all([build(shell, shellOut), build(orch, orchOut)]);
 			expect(missingClasses(shellCss, classes)).toEqual([]);
 			expect(missingClasses(orchCss, classes)).toEqual([]);
 		} finally {

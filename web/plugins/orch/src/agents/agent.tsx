@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
@@ -362,12 +363,10 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 											>
 												<label className="flex flex-col gap-1 text-xs" htmlFor="say-something">
 													Say something to it
-													<textarea
+													<TextBox
 														className="textarea textarea-bordered textarea-sm min-h-20"
 														id="say-something"
-														onChange={(event) => {
-															setSaying(event.target.value);
-														}}
+														onText={setSaying}
 														value={saying}
 													/>
 												</label>

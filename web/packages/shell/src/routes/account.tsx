@@ -7,6 +7,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { StartPageSelect } from "../components/StartPageSelect";
+import { TypingSelect } from "../components/TypingSelect";
 import {
 	type AccessNoticeInfo,
 	type Account,
@@ -220,6 +221,9 @@ function AccountPage() {
 			<NoticesSection />
 			<Card title="Start page">
 				<StartPageSelect pages={shownPages} />
+			</Card>
+			<Card title="Typing">
+				<TypingSelect />
 			</Card>
 			<Card title="You">
 				<p className="text-lg font-semibold break-words">

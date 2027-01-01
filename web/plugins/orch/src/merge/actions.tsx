@@ -8,6 +8,7 @@
  * with the result, which udl writes as a note on the task it is about.
  */
 
+import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../markdown";
@@ -84,12 +85,10 @@ function Row({
 			>
 				<label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
 					Result
-					<textarea
+					<TextBox
 						aria-label={`Result for ${action.key}`}
 						className="textarea textarea-bordered w-full"
-						onChange={(event) => {
-							setResult(event.target.value);
-						}}
+						onText={setResult}
 						rows={2}
 						value={result}
 					/>

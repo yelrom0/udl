@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { JsonObject, JsonValue, RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -384,10 +385,10 @@ function GuardForm({
 			</label>
 			<label className="flex flex-col gap-1">
 				<span>Command</span>
-				<textarea
+				<TextBox
 					className="textarea textarea-bordered textarea-sm"
-					onChange={(event) => {
-						onChange({ ...draft, command: event.target.value });
+					onText={(command) => {
+						onChange({ ...draft, command });
 					}}
 					value={draft.command}
 				/>
@@ -445,10 +446,10 @@ function GuardForm({
 					</label>
 					<label className="flex flex-col gap-1">
 						<span>Services (JSON: image, env, args, in_memory, port, ready, memory)</span>
-						<textarea
+						<TextBox
 							className="textarea textarea-bordered textarea-sm"
-							onChange={(event) => {
-								onChange({ ...draft, services: event.target.value });
+							onText={(services) => {
+								onChange({ ...draft, services });
 							}}
 							value={draft.services}
 						/>
@@ -497,20 +498,20 @@ function GuardForm({
 			</label>
 			<label className="flex flex-col gap-1">
 				<span>Paths (one a line)</span>
-				<textarea
+				<TextBox
 					className="textarea textarea-bordered textarea-sm"
-					onChange={(event) => {
-						onChange({ ...draft, paths: event.target.value });
+					onText={(paths) => {
+						onChange({ ...draft, paths });
 					}}
 					value={draft.paths}
 				/>
 			</label>
 			<label className="flex flex-col gap-1">
 				<span>Environment (KEY=VALUE, one a line)</span>
-				<textarea
+				<TextBox
 					className="textarea textarea-bordered textarea-sm"
-					onChange={(event) => {
-						onChange({ ...draft, env: event.target.value });
+					onText={(env) => {
+						onChange({ ...draft, env });
 					}}
 					value={draft.env}
 				/>

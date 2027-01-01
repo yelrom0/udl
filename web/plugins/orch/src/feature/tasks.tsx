@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import { useState } from "react";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
@@ -54,6 +55,15 @@ export function Tasks({ tasks, project, pulls, onAdd, onSplit, id, page }: Tasks
 			setBusy(false);
 		}
 	};
+	const split = (key: string): void => {
+		if (onSplit === undefined || busy || linesOf(pieces).length < 2) {
+			return;
+		}
+		void doing(async () => {
+			await onSplit(key, linesOf(pieces));
+			setSplitting(null);
+		});
+	};
 	return (
 		<Section id={id ?? ""} page={page ?? ""} title="Tasks">
 			{error !== null && <p className="text-xs text-error">{error}</p>}
@@ -97,12 +107,11 @@ export function Tasks({ tasks, project, pulls, onAdd, onSplit, id, page }: Tasks
 							</div>
 							{splitting === task.key && onSplit !== undefined && (
 								<div className="flex flex-col gap-2">
-									<textarea
+									<TextBox
 										aria-label="Pieces"
 										className="textarea textarea-bordered min-h-20 text-xs"
-										onChange={(event) => {
-											setPieces(event.target.value);
-										}}
+										onText={setPieces}
+										onSend={() => split(task.key)}
 										placeholder={"The pieces it becomes, one title a line"}
 										value={pieces}
 									/>
@@ -110,12 +119,7 @@ export function Tasks({ tasks, project, pulls, onAdd, onSplit, id, page }: Tasks
 										<button
 											className="btn btn-xs btn-primary"
 											disabled={busy || linesOf(pieces).length < 2}
-											onClick={() => {
-												void doing(async () => {
-													await onSplit(task.key, linesOf(pieces));
-													setSplitting(null);
-												});
-											}}
+											onClick={() => split(task.key)}
 											type="button"
 										>
 											Split task

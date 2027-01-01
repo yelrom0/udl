@@ -95,6 +95,24 @@ shows who you are on this hub. The login keeps the workspace chosen in the brows
 `--workspace` is given. Later `udl --hub <name>` commands use that workspace, and `-W <name>`
 overrides it for one command.
 
+## Typing with Vim's or Emacs' keys
+
+**Account** → **Typing** offers Normal, Vim and Emacs. The choice belongs to your account, so it
+holds in every workspace and on every computer you sign in on, and open pages follow at once. It
+works in every text box with more than one line: comments, answers, results, specs, chats, briefs
+and the settings forms. Fields with one line, such as a search, stay as the browser makes them.
+
+- **Vim:** a box opens in Insert mode, and the line under it shows the mode. `:w` does what the
+  box's own button does, and `:q` leaves the box and keeps the text. Escape goes to Normal mode
+  first; pressed again, it closes a dialog or a list.
+- **Emacs:** the usual keys for moving, marking, cutting and pasting. `C-x C-s` does what the
+  box's own button does. Chrome on Windows and Linux keeps Ctrl+W, Ctrl+N and Ctrl+T for itself:
+  copy with Alt+W, and move with the arrow keys.
+- **Both:** Tab goes to the next field. In a chat, Enter sends and Shift+Enter starts a new line.
+
+A phone has no Escape key, so udl always types normally there. Your own key maps (a `.vimrc`)
+aren't read.
+
 ## When somebody cannot get in
 
 By default, too many wrong tries lock an account for fifteen minutes (ten failures) or a client
