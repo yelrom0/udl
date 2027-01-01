@@ -11,6 +11,9 @@ import { gotoWorkspace } from "./helpers";
  * its `confirm` field says the thing's id, and a setting is changed from its form.
  */
 
+/** Where the fake integration's list is asked for. */
+const LIST_THINGS = "/integrations/fake/list_things";
+
 test("a plugin with no UI plugin gets a page that does something", async ({ page }, info) => {
 	// (The two projects share one server and its database: each connects an account of its own.)
 	const name = `work-${info.project.name}`;
@@ -46,16 +49,20 @@ test("a plugin with no UI plugin gets a page that does something", async ({ page
 	await expect(row.getByText("ok", { exact: true })).toBeVisible();
 
 	// -- a read-only operation: its table ------------------------------------------------
+	// (A list asks udl by itself when it opens: that one is answered before anything is counted.)
+	const opened = page.waitForResponse((one) => one.url().includes(LIST_THINGS));
 	await page.getByRole("tab", { name: "operations" }).click();
+	await opened;
 	const listCard = page.locator("article", { hasText: "List the things" });
 	// (It ran on open; with two accounts on the server it asks which, so name this project's —
 	// the field takes one or many, so its box holds JSON.)
 	const which = listCard.getByRole("textbox", { name: /^Account/ });
 	// (Without its quotes it can't be read: the card says so and asks udl nothing, 45.44.)
+	// (Any request counts, also one without the account: leaving the field out was the fault.)
 	const asked: string[] = [];
 	page.on("request", (request) => {
-		if (request.url().includes("/integrations/fake/list_things")) {
-			asked.push(request.url());
+		if (request.url().includes(LIST_THINGS)) {
+			asked.push(request.postData() ?? "");
 		}
 	});
 	await which.fill(`fake:${name}`);
@@ -69,8 +76,8 @@ test("a plugin with no UI plugin gets a page that does something", async ({ page
 	// default 5s, as `orch.spec.ts` gives the server's own waits.)
 	await expect(listCard.getByText("The first thing")).toBeVisible({ timeout: 15_000 });
 	await expect(listCard.getByText("The second thing")).toBeVisible({ timeout: 15_000 });
-	// (That one was asked, so the empty list above meant something.)
-	expect(asked.length).toBeGreaterThan(0);
+	// (That one was asked, with the account: so the empty list above meant something.)
+	expect(asked.some((body) => body.includes(`fake:${name}`))).toBe(true);
 
 	// -- a destructive one: only after confirming -----------------------------------------
 	const deleteCard = page.locator("article", { hasText: "Delete a thing" });
