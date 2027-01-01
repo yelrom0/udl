@@ -3,65 +3,43 @@
  * refused. A list the page cannot read is a problem it shows, never a page that fails to open.
  */
 
-import { type BundleProblem, setPlugins, type UIPluginInfo } from "../stores/plugins";
+import type { Contributions, Generated } from "@udl/ui-sdk";
+import { onlyTexts } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
+import { setPlugins } from "../stores/plugins";
 import { workspaceFetch } from "../workspace";
 import { registerPlugins } from "./shell";
 
 /** Where udl lists the UI plugins (18.7). */
 export const PLUGINS_URL = "/ui/plugins.json";
 
-/** What `/ui/plugins.json` answers (`UIPluginList`). */
-export interface PluginList {
-	readonly plugins: readonly UIPluginInfo[];
-	readonly problems: readonly BundleProblem[];
-}
+/** An object, kept as it came: udl checked the manifest against its schema before it listed it. */
+const fromManifest = <Part>() =>
+	z.custom<Part>((value) => typeof value === "object" && value !== null);
 
-/** Whether `value` is what udl says a plugin is (`UIPluginInfo`, 18.7). */
-function isPlugin(value: unknown): value is UIPluginInfo {
-	if (typeof value !== "object" || value === null) {
-		return false;
-	}
-	const one = value as Record<string, unknown>;
-	return (
-		typeof one.name === "string" &&
-		typeof one.version === "string" &&
-		typeof one.base_url === "string" &&
-		typeof one.entry_url === "string" &&
-		Array.isArray(one.styles) &&
-		one.styles.every((style: unknown) => typeof style === "string") &&
-		(one.isolation === "shadow" || one.isolation === "none") &&
-		typeof one.contributes === "object" &&
-		one.contributes !== null &&
-		(one.plugin === null || typeof one.plugin === "string") &&
-		// (Its guidance is read tolerantly where it is used: this only says it is an object.)
-		(one.generated === undefined || one.generated === null || typeof one.generated === "object")
-	);
-}
+/** What udl says a plugin is (`UIPluginInfo`, 18.7). */
+const Plugin = z.object({
+	name: z.string(),
+	version: z.string(),
+	base_url: z.string(),
+	entry_url: z.string(),
+	styles: z.array(z.string()),
+	isolation: z.enum(["shadow", "none"]),
+	contributes: fromManifest<Contributions>(),
+	plugin: z.nullable(z.string()),
+	// (Its guidance is read tolerantly where it is used: this only says it is an object.)
+	generated: z.exactOptional(z.nullable(fromManifest<Generated>())),
+	problems: z.exactOptional(onlyTexts),
+});
 
-/** Whether `value` is what udl says a refused bundle is (`UIBundleProblem`, 18.7). */
-function isProblem(value: unknown): value is BundleProblem {
-	if (typeof value !== "object" || value === null) {
-		return false;
-	}
-	const one = value as Record<string, unknown>;
-	return typeof one.origin === "string" && typeof one.error === "string";
-}
-
-/** The list, when `value` is one (`null` when udl answered something else). */
-function pluginList(value: unknown): PluginList | null {
-	if (typeof value !== "object" || value === null) {
-		return null;
-	}
-	const one = value as Record<string, unknown>;
-	if (!Array.isArray(one.plugins) || !one.plugins.every(isPlugin)) {
-		return null;
-	}
-	const problems = one.problems ?? [];
-	if (!Array.isArray(problems) || !problems.every(isProblem)) {
-		return null;
-	}
-	return { plugins: one.plugins, problems };
-}
+/** What `/ui/plugins.json` answers (`UIPluginList`), with the bundles it refused. */
+const PluginList = z.object({
+	plugins: z.array(Plugin),
+	problems: z._default(
+		z.nullable(z.array(z.object({ origin: z.string(), error: z.string() }))),
+		[],
+	),
+});
 
 /** The list, or a problem that says why the page has none. */
 export async function loadPlugins(
@@ -74,8 +52,8 @@ export async function loadPlugins(
 			registerPlugins([]);
 			return;
 		}
-		const list = pluginList(await response.json());
-		if (list === null) {
+		const list = z.safeParse(PluginList, await response.json());
+		if (!list.success) {
 			// (Not a list at all: said as a problem, and the shell's own pages are all there are.)
 			setPlugins(
 				[],
@@ -84,8 +62,8 @@ export async function loadPlugins(
 			registerPlugins([]);
 			return;
 		}
-		setPlugins(list.plugins, list.problems);
-		registerPlugins(list.plugins);
+		setPlugins(list.data.plugins, list.data.problems ?? []);
+		registerPlugins(list.data.plugins);
 	} catch (error) {
 		const said = error instanceof Error ? error.message : String(error);
 		setPlugins([], [{ origin: PLUGINS_URL, error: said }]);

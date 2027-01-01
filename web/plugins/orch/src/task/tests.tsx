@@ -1,67 +1,40 @@
 import type { UIContext } from "@udl/ui-sdk";
+import { anyJson, list, made, type Read, record, shape, text } from "@udl/ui-sdk/read";
 import { useCallback, useEffect, useState } from "react";
 import { messageOf } from "../json";
 import { coalesced, onChanges, orNone } from "../stores/once";
 
 /** One gate job as the task's Tests section draws it (63.5). */
-export interface GateRow {
-	readonly id: string;
-	readonly purpose: string;
-	readonly check: string;
-	readonly state: string;
-	readonly host: string;
-	readonly queued_at: string;
-	readonly started_at: string;
-	readonly ended_at: string;
-	readonly why: string;
-	readonly output: string;
-	readonly pull: string;
-}
+const Gate = shape({
+	id: text,
+	purpose: text,
+	check: text,
+	state: text,
+	host: text,
+	queued_at: text,
+	started_at: text,
+	ended_at: text,
+	why: text,
+	output: text,
+	pull: text,
+});
+export type GateRow = Read<typeof Gate>;
 
 /** One found test as the task's Tests section draws it (63.5, 63.8). */
-export interface FoundTestRow {
-	readonly id: string;
-	readonly name: string;
-	readonly command: string;
-	readonly host: string;
-	readonly agent: string;
-}
+const FoundTest = shape({ id: text, name: text, command: text, host: text, agent: text });
+export type FoundTestRow = Read<typeof FoundTest>;
 
 /** A repo's checks: its gate and the named checks beside it. */
-export interface RepoChecks {
-	readonly name: string;
-	readonly checks: readonly string[];
-}
+const Checks = made(shape({ name: text, checks: record(anyJson) }), ({ name, checks }) => ({
+	name,
+	checks: ["gate", ...Object.keys(checks)],
+}));
+export type RepoChecks = Read<typeof Checks>;
 
-function rowOf(value: unknown): GateRow {
-	const one = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-	const text = (field: unknown): string => (typeof field === "string" ? field : "");
-	return {
-		id: text(one.id),
-		purpose: text(one.purpose),
-		check: text(one.check),
-		state: text(one.state),
-		host: text(one.host),
-		queued_at: text(one.queued_at),
-		started_at: text(one.started_at),
-		ended_at: text(one.ended_at),
-		why: text(one.why),
-		output: text(one.output),
-		pull: text(one.pull),
-	};
-}
-
-function testOf(value: unknown): FoundTestRow {
-	const one = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-	const text = (field: unknown): string => (typeof field === "string" ? field : "");
-	return {
-		id: text(one.id),
-		name: text(one.name),
-		command: text(one.command),
-		host: text(one.host),
-		agent: text(one.agent),
-	};
-}
+/** What `orch_gates`, `orch_list_tests` and `orch_get_project` answer. */
+const Gates = shape({ items: list(Gate) });
+const FoundTests = shape({ items: list(FoundTest) });
+const ProjectChecks = shape({ repos: list(Checks) });
 
 /** The words a job's state is shown in (63.5): a person reads them, not the enum. */
 export function stateWords(state: string): string {
@@ -104,22 +77,6 @@ export function localTime(value: string): string {
 	}).format(at);
 }
 
-function checksOf(value: unknown): RepoChecks[] {
-	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
-		string,
-		unknown
-	>;
-	const repos = Array.isArray(answer.repos) ? answer.repos : [];
-	return repos.map((raw) => {
-		const repo = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-		const named = typeof repo.checks === "object" && repo.checks !== null ? repo.checks : {};
-		return {
-			name: typeof repo.name === "string" ? repo.name : "",
-			checks: ["gate", ...Object.keys(named as Record<string, unknown>)],
-		};
-	});
-}
-
 /** The "Tests here" section of a task's page (63.5): its gate jobs newest first, each with the
  * end of its output and a stop button while it waits or runs; a button per repo check; and the
  * tests found in its worktree, each with a stop button. */
@@ -145,26 +102,21 @@ export function TestsHere({
 			orNone(ctx.call("orch_list_tests", { project, task, limit: 50 })),
 			orNone(ctx.call("orch_get_project", { name: project })),
 		]);
-		const listedObject = (listed ?? {}) as Record<string, unknown>;
-		const foundObject = (found ?? {}) as Record<string, unknown>;
-		const summaries = Array.isArray(listedObject.items) ? listedObject.items : [];
-		const rows = summaries
-			.map(rowOf)
-			.slice()
-			.sort((a, b) => b.queued_at.localeCompare(a.queued_at));
+		const rows = [...Gates.parse(listed).items].sort((a, b) =>
+			b.queued_at.localeCompare(a.queued_at),
+		);
 		setGates(rows);
 		// (Only the newest ended job's output is read by itself; the others when opened.)
 		const newestEnded = rows.find((row) => ENDED.has(row.state));
 		if (newestEnded !== undefined && newestEnded.output === "") {
 			const one = await orNone(ctx.call("orch_get_gate", { job: newestEnded.id }));
 			if (one !== undefined) {
-				const full = rowOf(one);
+				const full = Gate.parse(one);
 				setOutputs((previous) => ({ ...previous, [newestEnded.id]: full.output }));
 			}
 		}
-		const items = Array.isArray(foundObject.items) ? foundObject.items : [];
-		setTests(items.map(testOf));
-		const all = checksOf(info);
+		setTests(FoundTests.parse(found).items);
+		const all = ProjectChecks.parse(info).repos;
 		const only = repo !== "" ? all.filter((one) => one.name === repo) : all.length === 1 ? all : [];
 		setRepos(only);
 	}, [ctx, task, project, repo]);
@@ -197,7 +149,7 @@ export function TestsHere({
 	const open = async (id: string): Promise<void> => {
 		try {
 			const one = await ctx.call("orch_get_gate", { job: id });
-			setOutputs((previous) => ({ ...previous, [id]: rowOf(one).output }));
+			setOutputs((previous) => ({ ...previous, [id]: Gate.parse(one).output }));
 		} catch (failure) {
 			ctx.toast(messageOf(failure), "error");
 		}

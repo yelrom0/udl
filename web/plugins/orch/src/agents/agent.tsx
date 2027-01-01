@@ -1,12 +1,13 @@
 import { TextBox } from "@udl/ui";
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { shape, text } from "@udl/ui-sdk/read";
 import { useState } from "react";
 import type { Entry } from "../contents";
 import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useReading, useSession } from "../hooks";
-import { asObject, asText, messageOf } from "../json";
+import { messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type AgentUsage, switchedNote } from "../model";
 import { ModelLink } from "../modelLink";
@@ -21,6 +22,9 @@ import { Queue } from "./queue";
 import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
 import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
+
+/** What `orch_issue_token` answers. */
+const IssuedToken = shape({ token: text });
 
 /**
  * What an agent's page is made of, in its order (29.14's contents list): its usage only when
@@ -191,7 +195,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										void ctx
 											.call("orch_issue_token", { agent: agent.name })
 											.then((answer) => {
-												setToken(asText(asObject(answer).token));
+												setToken(IssuedToken.parse(answer).token);
 											})
 											.catch((failure: unknown) => {
 												ctx.toast(messageOf(failure), "error");

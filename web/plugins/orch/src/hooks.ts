@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
+import { filled, made, shape, some } from "@udl/ui-sdk/read";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
 import { type BoardState, boardStore, NO_PART_ARRIVED } from "./stores/board";
@@ -465,10 +465,9 @@ async function keysOf(
 ): Promise<string[]> {
 	try {
 		// (Each list operation answers its own collection: `tasks`, `features`, `questions`.)
-		const answer = asObject(await ctx.call(name, project === "" ? {} : { project }));
-		return asArray(answer[collection])
-			.map((item) => asText(asObject(item)[field]))
-			.filter((key) => key !== "");
+		const answer = await ctx.call(name, project === "" ? {} : { project });
+		const named = some(made(shape({ [field]: filled }), (item) => item[field] ?? null));
+		return [...(shape({ [collection]: named }).parse(answer)[collection] ?? [])];
 	} catch {
 		// (A key list that cannot be read is a completion with fewer keys, not an error.)
 		return [];

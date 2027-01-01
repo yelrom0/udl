@@ -4,9 +4,11 @@
 	"private": true,
 	"type": "module",
 	"description": "What a udl UI plugin is written against: the manifest's types (from udl's model), defineUIPlugin, the mount contract, and react().",
+	"sideEffects": false,
 	"exports": {
 		".": "./src/index.ts",
-		"./react": "./src/react.ts"
+		"./react": "./src/react.ts",
+		"./read": "./src/read.ts"
 	},
 	"scripts": {
 		"manifest": "json2ts src/manifest.schema.json --output src/manifest.ts",
@@ -40,6 +42,7 @@
 		"vitest": "5.1.0"
 	},
 	"dependencies": {
-		"@udl/ui": "workspace:*"
+		"@udl/ui": "workspace:*",
+		"zod": "4.6.7"
 	}
 }

@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "../json";
-import { type Runner, runnersOf } from "../model";
+import { messageOf } from "../json";
+import { type Runner, runnerListOf } from "../model";
 import type { Loaded } from "./inbox";
 
 /** What an editor reads: the harnesses, and what a host could not say about its own. */
@@ -32,13 +32,12 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 	let stopped = false;
 	const read = async (): Promise<void> => {
 		try {
-			const answer = asObject(
+			const answer = runnerListOf(
 				await ctx.call("orch_list_runners", host === undefined ? {} : { host }),
 			);
 			if (!stopped) {
 				store.setState({
-					items: runnersOf(answer),
-					problems: asArray(answer.problems).map((one) => asText(one)),
+					...answer,
 					answered: true,
 					loaded: true,
 					error: null,

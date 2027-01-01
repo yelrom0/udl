@@ -1,5 +1,6 @@
-import type { JsonObject, JsonValue, UIContext, WidgetProps } from "@udl/ui-sdk";
+import type { JsonObject, UIContext, WidgetProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { filled, made, number, type Read, shape, some, text } from "@udl/ui-sdk/read";
 import {
 	type KeyboardEvent,
 	type TouchEvent,
@@ -10,26 +11,11 @@ import {
 } from "react";
 import { usePageProject } from "./hooks";
 import { ago } from "./inbox/ago";
-import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "./json";
+import { isRefusal, messageOf } from "./json";
 import { Markdown } from "./markdown";
 import { whenLiveBack } from "./stores/once";
 
 /** One supervisor's summary, as `orch_reports` answers it (45.33). */
-export interface Report {
-	readonly id: string;
-	readonly project: string;
-	readonly author: string;
-	readonly text: string;
-	readonly at: string;
-}
-
-interface Page {
-	readonly reports: Report[];
-	readonly total: number;
-	readonly newer: number;
-	readonly oldestAt: string | null;
-}
-
 interface ReportsState {
 	readonly loaded: boolean;
 	readonly reports: readonly Report[];
@@ -58,32 +44,29 @@ const NO_REPORTS: ReportsState = {
 	loadingOlder: false,
 };
 
-function parseReports(value: JsonValue | undefined): Page {
-	const answer = asObject(value);
-	const reports: Report[] = [];
-	for (const item of asArray(answer.reports)) {
-		const one = asObject(item);
-		const id = asText(one.id);
-		if (id === "") {
-			continue;
-		}
-		reports.push({
-			id,
-			project: asText(one.project),
-			author: asText(one.author),
-			text: asText(one.text),
-			at: asText(one.at),
-		});
-	}
-	const stated = asNumber(answer.total, reports.length);
-	const oldest = asText(answer.oldest_at);
-	return {
+/** One report. One without an id is left out. */
+const ReportRow = made(
+	shape({ id: text, project: text, author: text, text, at: text }),
+	(report) => (report.id === "" ? null : report),
+);
+
+export type Report = NonNullable<Read<typeof ReportRow>>;
+
+/** What `orch_reports` answers: never fewer in all than it sent. */
+const ReportsPage = made(
+	shape({ reports: some(ReportRow), total: number, newer: number, oldest_at: filled }),
+	({ reports, total, newer, oldest_at }) => ({
 		reports,
-		total: Math.max(stated, reports.length),
-		newer: asNumber(answer.newer, 0),
-		oldestAt: oldest === "" ? null : oldest,
-	};
-}
+		total: Math.max(total, reports.length),
+		newer,
+		oldestAt: oldest_at,
+	}),
+);
+
+type Page = Read<typeof ReportsPage>;
+
+/** What an `orch.report.written` event says. */
+const ReportWritten = shape({ project: text });
 
 /** Read one page of reports (newest first), with the server's count and oldest date. */
 async function readPage(
@@ -98,7 +81,7 @@ async function readPage(
 	if (options.until !== undefined && options.until !== null && options.until !== "") {
 		request.until = options.until;
 	}
-	return parseReports(await ctx.call("orch_reports", request));
+	return ReportsPage.parse(await ctx.call("orch_reports", request));
 }
 
 function exactTime(at: string): string {
@@ -377,8 +360,8 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			return;
 		}
 		const unsubscribe = ctx.events.subscribe("orch.report.written", (event) => {
-			const data = asObject(event.data);
-			if (page.project !== "" && asText(data.project) !== page.project) {
+			const { project } = ReportWritten.parse(event.data);
+			if (page.project !== "" && project !== page.project) {
 				return;
 			}
 			void refreshNewest();

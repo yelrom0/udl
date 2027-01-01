@@ -3,6 +3,9 @@
  * `fetch` every request of the shell uses so that udl answers for that workspace.
  */
 
+import { shape, someByKey, textOrNull } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
+
 export const WORKSPACE_HEADER = "X-UDL-Workspace";
 
 /** The addresses that have no workspace in them, as before: sign-in, invitation, reset, pairing,
@@ -125,15 +128,15 @@ export interface Workspaces {
 	readonly renamed: ReadonlyMap<string, string>;
 }
 
-function renamedIn(body: object): ReadonlyMap<string, string> {
-	const given = "renamed" in body ? body.renamed : null;
-	if (typeof given !== "object" || given === null) {
-		return new Map();
-	}
-	return new Map(
-		Object.entries(given).filter((one): one is [string, string] => typeof one[1] === "string"),
-	);
-}
+/** What `/session/workspaces` answers. It is strict about the list alone: without one, the page
+ * doesn't know where this person may go. */
+const WorkspaceList = z.object({
+	workspaces: z.array(textOrNull),
+	renamed: someByKey(textOrNull),
+});
+
+/** What the preferences say of the workspace this person used last. */
+const LastWorkspace = shape({ workspace: shape({ name: textOrNull }) });
 
 /** The workspaces this person may open, or `null` when the list cannot be read. */
 export async function readWorkspaces(): Promise<Workspaces | null> {
@@ -144,19 +147,11 @@ export async function readWorkspaces(): Promise<Workspaces | null> {
 		if (!answer.ok) {
 			return null;
 		}
-		const body: unknown = await answer.json();
-		if (
-			typeof body === "object" &&
-			body !== null &&
-			"workspaces" in body &&
-			Array.isArray(body.workspaces)
-		) {
-			return {
-				names: body.workspaces.filter((one): one is string => typeof one === "string"),
-				renamed: renamedIn(body),
-			};
-		}
-		return null;
+		const { workspaces, renamed } = z.parse(WorkspaceList, await answer.json());
+		return {
+			names: workspaces.filter((name) => name !== null),
+			renamed: new Map(Object.entries(renamed)),
+		};
 	} catch {
 		return null;
 	}
@@ -170,22 +165,11 @@ async function readLastWorkspace(): Promise<string | null> {
 		if (!saved.ok) {
 			return null;
 		}
-		const values: unknown = await saved.json();
-		if (typeof values === "object" && values !== null && "workspace" in values) {
-			const value = values.workspace;
-			if (
-				typeof value === "object" &&
-				value !== null &&
-				"name" in value &&
-				typeof value.name === "string"
-			) {
-				return value.name;
-			}
-		}
+		return LastWorkspace.parse(await saved.json()).workspace.name;
 	} catch {
 		// (No remembered workspace: the default is used.)
+		return null;
 	}
-	return null;
 }
 
 export interface RouteOptions {

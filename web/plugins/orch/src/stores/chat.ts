@@ -6,9 +6,10 @@
  */
 
 import type { JsonObject, UIContext } from "@udl/ui-sdk";
+import { shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
 import { subscribePick } from "../chatLink";
-import { asObject, messageOf } from "../json";
+import { messageOf } from "../json";
 import { type Chat, chatOf, chatsOf } from "../model";
 import { scopedKey } from "../workspace";
 import type { Loaded } from "./inbox";
@@ -106,11 +107,8 @@ const WATCHED: readonly string[] = [
 	"orch.chat.permission",
 ];
 
-/** The chat named `data.chat` (empty when the event names none). */
-function chatOfEvent(data: JsonObject): string {
-	const named = data.chat;
-	return typeof named === "string" ? named : "";
-}
+/** The chat an event names (empty when it names none). */
+export const ChatEvent = shape({ chat: text });
 
 /**
  * The chat's store (29.12): its list, the one on show, and every write a person makes. A chat
@@ -212,7 +210,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 
 	const stopWatching = WATCHED.map((type) =>
 		ctx.events.subscribe(type, (event) => {
-			const named = chatOfEvent(asObject(event.data));
+			const named = ChatEvent.parse(event.data).chat;
 			// (A chat's events name it: another chat's stream is not this panel's to read.)
 			if (showing === null || (named !== "" && named !== showing)) {
 				return;

@@ -4,6 +4,8 @@
  * a normal outcome, not an error.
  */
 
+import { shape, text } from "@udl/ui-sdk/read";
+
 export type PasskeyResult =
 	| { readonly kind: "ok"; readonly credential: unknown }
 	| { readonly kind: "cancelled" }
@@ -20,17 +22,8 @@ export function passkeysSupported(): boolean {
 	);
 }
 
-function errorName(error: unknown): string {
-	if (
-		typeof error === "object" &&
-		error !== null &&
-		"name" in error &&
-		typeof error.name === "string"
-	) {
-		return error.name;
-	}
-	return "";
-}
+/** A browser's error, by its name. */
+const Failure = shape({ name: text });
 
 function credentialJson(credential: Credential): unknown {
 	if (credential instanceof PublicKeyCredential) {
@@ -80,7 +73,7 @@ export async function createPasskey(
 		}
 		return { kind: "ok", credential: credentialJson(credential) };
 	} catch (error) {
-		const name = errorName(error);
+		const name = Failure.parse(error).name;
 		if (name === "NotAllowedError" || name === "AbortError") {
 			return { kind: "cancelled" };
 		}
@@ -117,7 +110,7 @@ export async function getPasskey(options: unknown): Promise<PasskeyResult> {
 		}
 		return { kind: "ok", credential: credentialJson(credential) };
 	} catch (error) {
-		const name = errorName(error);
+		const name = Failure.parse(error).name;
 		if (name === "NotAllowedError" || name === "AbortError") {
 			return { kind: "cancelled" };
 		}

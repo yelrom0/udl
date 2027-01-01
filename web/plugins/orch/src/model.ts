@@ -1,6 +1,6 @@
 /**
  * What the plugin reads of udl's answers: the orchestrator's own shapes, as the operations send
- * them, as schemas (45.48). Only what the plugin draws is here, and reading is lenient (`read.ts`):
+ * them, as schemas (45.48). Only what the plugin draws is here, and reading is lenient (`@udl/ui-sdk/read`):
  * a page never reads a field blind, and never fails on one.
  */
 
@@ -29,7 +29,7 @@ import {
 	textOrNull,
 	wordOr,
 	yesNoOrNull,
-} from "./read";
+} from "@udl/ui-sdk/read";
 
 /** A task's size (26.8). */
 const Size = oneOf(["S", "M", "L", "XL"]);
@@ -1094,14 +1094,14 @@ export function mergeListOf(value: JsonValue | undefined): MergeList {
 	return MergeList.parse(value);
 }
 
-/** A found task, from what the operation answered. */
-export function foundOf(value: JsonValue): Found {
-	return Found.parse(value);
+/** What a search found, as `orch_search` answers it. */
+export function foundTasksOf(value: JsonValue) {
+	return shape({ project: text, query: text, tasks: list(Found) }).parse(value);
 }
 
-/** A question, as `orch_list_questions` and `orch_inbox` send it. */
-export function questionOf(value: JsonValue): Question {
-	return Question.parse(value);
+/** A project's questions, as `orch_list_questions` answers them. */
+export function questionListOf(value: JsonValue) {
+	return shape({ project: text, questions: list(Question) }).parse(value);
 }
 
 /** A question with everything about it, as `orch_get_question` answers it. */
@@ -1191,9 +1191,10 @@ export function tasksOf(value: JsonValue | undefined): Task[] {
 	return [...shape({ tasks: list(Task) }).parse(value).tasks];
 }
 
-/** The harnesses, as `orch_list_runners` answers them (25.11): what an agent's editor offers. */
-export function runnersOf(value: JsonValue | undefined): Runner[] {
-	return [...shape({ items: list(Runner) }).parse(value).items];
+/** The harnesses, as `orch_list_runners` answers them (25.11): what an agent's editor offers, and
+ * what was wrong with the others. */
+export function runnerListOf(value: JsonValue | undefined) {
+	return shape({ items: list(Runner), problems: list(text) }).parse(value);
 }
 
 /** The harnesses, host by host, as `orch_list_runners` answers them (29.9's Machines view). */

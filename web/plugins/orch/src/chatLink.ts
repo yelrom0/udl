@@ -5,8 +5,17 @@
  * every view of the same person sees the same thing without a server round trip.
  */
 
+import {
+	count,
+	objectOrNull,
+	onlyTexts,
+	shape,
+	stored,
+	text,
+	textOr,
+	textOrNull,
+} from "@udl/ui-sdk/read";
 import { useEffect, useState } from "react";
-import { count, objectOrNull, onlyTexts, shape, stored, text, textOr, textOrNull } from "./read";
 import { basePath, scopedKey } from "./workspace";
 
 export const DRAFT_PREFIX = "udl-comments-draft:";
@@ -310,11 +319,11 @@ export function useCurrentAbout(): string | null {
 	return item;
 }
 
-/** The chat id and item label from what a chat's `about` says. */
+const About = shape({ item: text });
+
+/** The item that a chat's `about` names (empty when it names none). */
 export function aboutItem(about: unknown): string {
-	if (typeof about !== "object" || about === null) return "";
-	const item = (about as { item?: unknown }).item;
-	return typeof item === "string" ? item : "";
+	return About.parse(about).item;
 }
 
 /** Remember which chat the comment box of `item` was showing (what its own storage keeps). */

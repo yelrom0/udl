@@ -1,9 +1,13 @@
 import type { UIContext } from "@udl/ui-sdk";
+import { shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
-import { asObject, asText, messageOf } from "../json";
+import { messageOf } from "../json";
 import { type Session, sessionOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced } from "./once";
+
+/** The session an event names (empty when it names none). */
+const SessionEvent = shape({ session: text });
 
 /** What the sessions store holds: each session it was asked for, by its id. */
 export interface SessionsState {
@@ -68,7 +72,7 @@ export function sessionsStore(ctx: UIContext): Sessions {
 		await ask(session);
 	};
 	const unsubscribe = ctx.events.subscribe("orch.session.*", (event) => {
-		const named = asText(asObject(event.data).session);
+		const named = SessionEvent.parse(event.data).session;
 		for (const session of [...watched]) {
 			if (named === "" || named === session) {
 				void ask(session);

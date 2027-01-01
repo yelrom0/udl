@@ -22,6 +22,7 @@ import {
 import { codeOf, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
+import { ChatEvent } from "../stores/chat";
 import { scopedKey, workspaceHref } from "../workspace";
 import type { MentionSource } from "./comments";
 
@@ -252,8 +253,7 @@ export function CommentChat({
 	useEffect(() => {
 		const subscriptions = WATCHED.map((type) =>
 			ctx.events.subscribe(type, (event) => {
-				const data = event.data as Record<string, unknown>;
-				const named = typeof data.chat === "string" ? data.chat : "";
+				const named = ChatEvent.parse(event.data).chat;
 				if (chatId.current === "" || (named !== "" && named !== chatId.current)) return;
 				void loadChat(chatId.current);
 			}),

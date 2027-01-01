@@ -1,6 +1,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
-import { asObject, asText, isRefusal, messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import {
 	type Agent,
 	type Board,
@@ -13,6 +14,9 @@ import {
 } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges } from "./once";
+
+/** The project an answer is of. */
+const Named = shape({ project: text });
 
 /** What the board store holds: a project's features, tasks, agents and suggestions. */
 export interface BoardState extends Board {
@@ -237,7 +241,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 				return;
 			}
 			got("features", features);
-			const project = asText(asObject(features).project);
+			const project = Named.parse(features).project;
 			await Promise.all([
 				part("tasks", ctx.call("orch_list_tasks", { project, brief: true })),
 				part("agents", ctx.call("orch_list_agents", { project })),

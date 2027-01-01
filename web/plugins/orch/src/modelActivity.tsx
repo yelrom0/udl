@@ -7,37 +7,24 @@
  * shell knows nothing of the orchestrator.
  */
 
-import type { AIModelProps, AIModelsProps, JsonValue } from "@udl/ui-sdk";
+import type { AIModelProps, AIModelsProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { filled, list, number, type Read, shape, text } from "@udl/ui-sdk/read";
 import { useEffect, useState } from "react";
 import { counted } from "./format";
 import { useModelActivity, useReading } from "./hooks";
 import { ago } from "./inbox/ago";
-import { asArray, asNumber, asObject, asText, messageOf } from "./json";
+import { messageOf } from "./json";
 import { KeyLink } from "./keyLink";
 import { rememberChat } from "./stores/chat";
 import type { ActivityRow as Row } from "./stores/modelActivity";
 import { useProjectList } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
-interface UsedModel {
-	readonly provider: string;
-	readonly name: string;
-	readonly running: number;
-	readonly last_used: string | null;
-}
-
-function usedModels(value: JsonValue | undefined): UsedModel[] {
-	return asArray(asObject(value).models).map((one) => {
-		const row = asObject(one);
-		return {
-			provider: asText(row.provider),
-			name: asText(row.name),
-			running: asNumber(row.running),
-			last_used: asText(row.last_used) === "" ? null : asText(row.last_used),
-		};
-	});
-}
+/** What `orch_models_in_use` answers. */
+const UsedModel = shape({ provider: text, name: text, running: number, last_used: filled });
+type UsedModel = Read<typeof UsedModel>;
+const UsedModels = shape({ models: list(UsedModel) });
 
 function kindWord(kind: string): string {
 	switch (kind) {
@@ -117,7 +104,7 @@ export const ModelsInUse: Component<AIModelsProps> = ({ ctx, modelHref }) => {
 			.call("orch_models_in_use", {})
 			.then((answer) => {
 				if (live) {
-					setUsed(usedModels(answer));
+					setUsed(UsedModels.parse(answer).models);
 				}
 			})
 			.catch((failure: unknown) => {

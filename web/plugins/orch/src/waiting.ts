@@ -7,25 +7,46 @@
  */
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import {
+	filled,
+	flag,
+	type MayOmit,
+	made,
+	type Read,
+	shape,
+	some,
+	text,
+	textOrNull,
+} from "@udl/ui-sdk/read";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
+import { isRefusal, messageOf } from "./json";
 import { coalesced } from "./stores/once";
 import { openWorkspace, workspaceProjectHref } from "./workspace";
 
 export { openWorkspace };
 
+/** One thing that waits. One that says neither what nor which it is, is left out. */
+const Waits = made(
+	shape({
+		kind: text,
+		key: text,
+		title: text,
+		project: text,
+		blocking: flag,
+		since: textOrNull,
+		task: filled,
+		owner_kind: filled,
+	}),
+	(line) => (line.kind === "" || line.key === "" ? null : line),
+);
+
 /** One thing that waits, in its workspace. */
-export interface WaitingLine {
+export type WaitingLine = MayOmit<NonNullable<Read<typeof Waits>>, "owner_kind"> & {
 	readonly workspace: string;
-	readonly kind: string;
-	readonly key: string;
-	readonly title: string;
-	readonly project: string;
-	readonly blocking: boolean;
-	readonly since: string | null;
-	readonly task: string | null;
-	readonly owner_kind?: string | null;
-}
+};
+
+/** What `orch_waiting` answers. */
+const WaitingAnswer = shape({ lines: some(Waits) });
 
 /** What the bell reads: every line, the workspaces that failed, and the workspaces asked. */
 export interface WaitingState {
@@ -137,28 +158,7 @@ export function refreshWaitingNow(): void {
 
 /** The lines `orch_waiting` answered for `workspace`. */
 export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine[] {
-	const found: WaitingLine[] = [];
-	for (const item of asArray(asObject(value).lines)) {
-		const one = asObject(item);
-		const kind = asText(one.kind);
-		const key = asText(one.key);
-		if (kind === "" || key === "") {
-			continue;
-		}
-		const ownerKind = asText(one.owner_kind);
-		found.push({
-			workspace,
-			kind,
-			key,
-			title: asText(one.title),
-			project: asText(one.project),
-			blocking: one.blocking === true,
-			since: typeof one.since === "string" ? one.since : null,
-			task: typeof one.task === "string" && one.task !== "" ? one.task : null,
-			owner_kind: ownerKind === "" ? null : ownerKind,
-		});
-	}
-	return found;
+	return WaitingAnswer.parse(value).lines.map((line) => ({ workspace, ...line }));
 }
 
 /** Blocking first, then newest. */

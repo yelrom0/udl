@@ -6,10 +6,18 @@
  * to the start page. The query and hash are always dropped.
  */
 
+import { onlyTexts, shape, text } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { GENERATED_URL } from "./generated/load";
 import { PLUGINS_URL } from "./plugins/list";
 import { matchRoute } from "./plugins/routes";
 import { WORKSPACE_HEADER } from "./workspace";
+
+/** What the page asks of each plugin: its name, and the pages it brings itself. */
+const Manifests = z.object({
+	plugins: z.array(shape({ name: text, contributes: shape({ routes: onlyTexts }) })),
+});
+const Generated = z.object({ plugins: z.array(shape({ name: text })) });
 
 /** Where a change to `name` goes from `path` (a router path under the shell's base). */
 export async function destinationInWorkspace(
@@ -58,47 +66,19 @@ export async function destinationInWorkspace(
 		return "/";
 	}
 	const [pluginsBody, generatedBody] = both;
-	if (typeof pluginsBody !== "object" || pluginsBody === null || !("plugins" in pluginsBody)) {
+	const listed = z.safeParse(Manifests, pluginsBody);
+	if (!listed.success) {
 		return "/";
 	}
-	const plugins = pluginsBody.plugins;
-	if (!Array.isArray(plugins)) {
-		return "/";
-	}
-	const manifest = plugins.find(
-		(one: unknown): one is Record<string, unknown> =>
-			typeof one === "object" &&
-			one !== null &&
-			"name" in one &&
-			(one as Record<string, unknown>).name === plugin,
-	);
+	const manifest = listed.data.plugins.find((one) => one.name === plugin);
 	if (manifest !== undefined) {
-		const contributes = manifest.contributes;
-		const routes =
-			typeof contributes === "object" && contributes !== null && "routes" in contributes
-				? (contributes as Record<string, unknown>).routes
-				: undefined;
-		const routeList = Array.isArray(routes)
-			? routes.filter((one: unknown): one is string => typeof one === "string")
-			: [];
-		const matched = matchRoute(routeList, rest);
+		const matched = matchRoute(manifest.contributes.routes, rest);
 		if (matched !== null) {
 			return matched.route.includes("$") ? "/" : here;
 		}
 	}
-	if (
-		typeof generatedBody === "object" &&
-		generatedBody !== null &&
-		"plugins" in generatedBody &&
-		Array.isArray(generatedBody.plugins) &&
-		generatedBody.plugins.some(
-			(one: unknown) =>
-				typeof one === "object" &&
-				one !== null &&
-				"name" in one &&
-				(one as Record<string, unknown>).name === plugin,
-		)
-	) {
+	const generated = z.safeParse(Generated, generatedBody);
+	if (generated.success && generated.data.plugins.some((one) => one.name === plugin)) {
 		return here;
 	}
 	return "/";

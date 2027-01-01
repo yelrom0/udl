@@ -5,7 +5,9 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
+import { onlyTexts, type Read, shape, some } from "@udl/ui-sdk/read";
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as z from "zod/mini";
 import { api } from "../../api";
 import { OperationsTab } from "../../generated/Operations";
 import type { GeneratedOperation, GeneratedPlugin } from "../../generated/spec";
@@ -22,11 +24,6 @@ export const Route = createFileRoute("/ai/")({
 	component: AIPage,
 });
 
-interface ListedModel {
-	readonly provider: string;
-	readonly name: string;
-}
-
 const OPERATIONS: readonly string[] = ["list_ai_providers", "list_ai_models", "set_ai_provider"];
 const PAGE = 50;
 
@@ -41,35 +38,14 @@ export function modelPageHref(provider: string, name: string): string {
 	return `${basePath()}/ai/models/${encodeURIComponent(provider === "" ? "-" : provider)}/${modelNamePath(name)}`;
 }
 
-function listedModels(value: unknown): ListedModel[] {
-	if (typeof value !== "object" || value === null || !("models" in value)) {
-		return [];
-	}
-	const models = (value as { models?: unknown }).models;
-	if (!Array.isArray(models)) {
-		return [];
-	}
-	return models.flatMap((one: unknown) => {
-		if (typeof one !== "object" || one === null) {
-			return [];
-		}
-		const row = one as { provider?: unknown; name?: unknown };
-		if (typeof row.provider !== "string" || typeof row.name !== "string") {
-			return [];
-		}
-		return [{ provider: row.provider, name: row.name }];
-	});
-}
+const ListedModel = z.object({ provider: z.string(), name: z.string() });
+type ListedModel = Readonly<Read<typeof ListedModel>>;
 
-function listedProblems(value: unknown): string[] {
-	if (typeof value !== "object" || value === null || !("problems" in value)) {
-		return [];
-	}
-	const problems = (value as { problems?: unknown }).problems;
-	return Array.isArray(problems)
-		? problems.filter((one): one is string => typeof one === "string")
-		: [];
-}
+/** What `list_ai_models` answers. A model that doesn't say both its names is left out. */
+const Listed = shape({
+	models: some(z.catch(z.nullable(ListedModel), null)),
+	problems: onlyTexts,
+});
 
 function AIPage() {
 	const generated = useGeneratedPlugin("udl");
@@ -113,8 +89,9 @@ function AIPage() {
 				if (!live) {
 					return;
 				}
-				setModels(listedModels(answer));
-				setProblems(listedProblems(answer));
+				const listed = Listed.parse(answer);
+				setModels(listed.models);
+				setProblems(listed.problems);
 				setError(null);
 			} catch (failure) {
 				if (live) {

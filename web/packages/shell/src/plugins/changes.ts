@@ -5,8 +5,8 @@
  */
 
 import type { ChangeNotice, ChangesSource } from "@udl/ui-sdk";
-import { isJsonObject } from "@udl/ui-sdk";
 import { useEffect, useRef } from "react";
+import * as z from "zod/mini";
 
 /** A listener: the kinds it asked for, and what to call. */
 interface Listener {
@@ -19,16 +19,17 @@ const listeners = new Set<Listener>();
 /** The notice that means "read everything again" (a reconnection or a lagged stream). */
 const RELOAD: ChangeNotice = { workspace: "*", kind: "*", resource: "*" };
 
+/** What udl says of a change. */
+const Notice = z.object({ workspace: z.string(), kind: z.string(), resource: z.string() });
+
 /** Hand `change` to every listener whose kinds match it. */
 export function publishChange(change: unknown): void {
-	if (!isJsonObject(change)) {
+	const read = z.safeParse(Notice, change);
+	if (!read.success) {
 		return;
 	}
-	const { workspace, kind, resource } = change;
-	if (typeof workspace !== "string" || typeof kind !== "string" || typeof resource !== "string") {
-		return;
-	}
-	const notice: ChangeNotice = { workspace, kind, resource };
+	const notice: ChangeNotice = read.data;
+	const { kind } = notice;
 	for (const listener of [...listeners]) {
 		if (kind !== "*" && !listener.kinds.has(kind) && !listener.kinds.has("*")) {
 			continue;

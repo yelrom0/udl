@@ -6,7 +6,9 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
+import { text } from "@udl/ui-sdk/read";
 import { useEffect } from "react";
+import * as z from "zod/mini";
 import { mayReadPlugin } from "../../../../people/nav";
 import { usePeople } from "../../../../people/store";
 import { shellRegistry } from "../../../../plugins/shell";
@@ -14,16 +16,11 @@ import { PluginSlot } from "../../../../plugins/slot";
 import { usePlugins } from "../../../../stores/plugins";
 import { rememberTitle } from "../../../../stores/visited";
 
-interface ModelSearch {
-	readonly kind: string;
-	readonly project: string;
-}
+/** What its activity is narrowed to. */
+const ModelSearch = z.object({ kind: text, project: text });
 
 export const Route = createFileRoute("/ai/models/$provider/$")({
-	validateSearch: (search: Record<string, unknown>): ModelSearch => ({
-		kind: typeof search.kind === "string" ? search.kind : "",
-		project: typeof search.project === "string" ? search.project : "",
-	}),
+	validateSearch: ModelSearch,
 	component: ModelPage,
 });
 

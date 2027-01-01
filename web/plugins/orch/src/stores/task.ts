@@ -1,6 +1,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { list, onlyTexts, shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, isRefusal, messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import {
 	type Estimate,
 	estimateOf,
@@ -71,7 +72,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 		async () => {
 			const info = await ctx.call("orch_get_task", { key });
 			// (The project is the feature's own answer: `orch_estimate` names it.)
-			const project = asText(asObject(asObject(info).feature).project);
+			const project = TaskAnswer.parse(info).feature.project;
 			// (Each of these is beside the task, not the task: one udl cannot answer — no GitHub
 			// account is connected, say — leaves its own card unsaid, and the page stands.)
 			const [estimate, readiness, agents, tasks] = await Promise.all([
@@ -89,7 +90,7 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 					estimate: estimate === undefined ? null : estimateOf(estimate),
 					readiness: readiness === undefined ? null : readinessOf(readiness),
 					session: sessionOfTask(agents, key),
-					agents: namesOf(agents),
+					agents: AgentNames.parse(agents).items.map((one) => one.agent.name),
 					error: null,
 					refused: false,
 				});
@@ -134,19 +135,18 @@ export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loade
 	};
 }
 
+/** The task's own answer, as far as asking for the rest needs it. */
+const TaskAnswer = shape({ feature: shape({ project: text }) });
+
 /** Every agent's name, as `orch_list_agents` sends them. */
-function namesOf(agents: JsonValue | undefined): string[] {
-	return asArray(asObject(agents).items).map((item) => asText(asObject(asObject(item).agent).name));
-}
+const AgentNames = shape({ items: list(shape({ agent: shape({ name: text }) })) });
+
+/** What each of a project's tasks waits for, as `orch_list_tasks` answers it. */
+const Needs = shape({ tasks: list(shape({ key: text, needs: onlyTexts })) });
 
 /** The keys of the tasks whose `needs` name `key` (in the order udl lists them). */
 function unblocksOf(tasks: JsonValue | undefined, key: string): string[] {
-	const keys: string[] = [];
-	for (const value of asArray(asObject(tasks).tasks)) {
-		const task = asObject(value);
-		if (asArray(task.needs).some((need) => asText(need) === key)) {
-			keys.push(asText(task.key));
-		}
-	}
-	return keys;
+	return Needs.parse(tasks)
+		.tasks.filter((task) => task.needs.includes(key))
+		.map((task) => task.key);
 }

@@ -1,4 +1,5 @@
 import createClient, { type Client, type Middleware } from "openapi-fetch";
+import * as z from "zod/mini";
 import { type OperationId, operations } from "./operations";
 import type { components, operations as Operations, paths } from "./schema";
 
@@ -205,7 +206,7 @@ function headersFor(method: string, hasBody: boolean): Record<string, string> {
 function parse(text: string): unknown {
 	if (text === "") return undefined;
 	try {
-		return JSON.parse(text);
+		return z.parse(z.unknown(), JSON.parse(text));
 	} catch {
 		return undefined;
 	}
@@ -228,16 +229,16 @@ function fieldName(loc: readonly unknown[]): string | null {
 	return name === "" ? null : name;
 }
 
+/** One thing FastAPI says is wrong with a request: where, and what. */
+const Invalid = z.array(z.object({ loc: z.array(z.unknown()), msg: z.string() }));
+
 /** A validation error's `detail` as one sentence, or null when it is not one udl describes. */
 function validationMessage(detail: unknown): string | null {
 	if (typeof detail === "string") return detail === "" ? null : detail;
-	if (!Array.isArray(detail) || detail.length === 0) return null;
+	const found = z.safeParse(Invalid, detail);
+	if (!found.success || found.data.length === 0) return null;
 	const parts: string[] = [];
-	for (const item of detail) {
-		if (typeof item !== "object" || item === null) return null;
-		const loc = "loc" in item ? item.loc : null;
-		const msg = "msg" in item ? item.msg : null;
-		if (!Array.isArray(loc) || typeof msg !== "string") return null;
+	for (const { loc, msg } of found.data) {
 		const name = fieldName(loc);
 		if (name === null) return null;
 		parts.push(`${name}: ${msg}`);
@@ -245,30 +246,26 @@ function validationMessage(detail: unknown): string | null {
 	return parts.join("; ");
 }
 
+/** What udl says of a request it refused, kept as it came. Its code and its message have to be
+ * there; a code of a newer udl, which this page doesn't know, is shown by its message. */
+const Said = z.object({ code: z.string(), message: z.string() });
+const Refusal = z.custom<ErrorInfo>((value) => z.safeParse(Said, value).success);
+
+/** An answer that has a `detail` (FastAPI's own refusals). */
+const Detailed = z.object({ detail: z.unknown() });
+
 /** `value` as an `ErrorInfo`: what udl answered, or — a status that is not udl's — one made
  * from the status alone. */
 function asErrorInfo(value: unknown): ErrorInfo {
-	if (isErrorInfo(value)) return value;
-	let message = "udl answered with a status it did not explain";
-	if (typeof value === "object" && value !== null && "detail" in value) {
-		const described = validationMessage(value.detail);
-		if (described !== null) message = described;
-	}
+	const refusal = z.safeParse(Refusal, value);
+	if (refusal.success) return refusal.data;
+	const detailed = z.safeParse(Detailed, value);
+	const described = detailed.success ? validationMessage(detailed.data.detail) : null;
 	return {
 		code: "udl_error",
-		message,
+		message: described ?? "udl answered with a status it did not explain",
 		hint: null,
 		retry_after: null,
 		tool: null,
 	};
-}
-
-function isErrorInfo(value: unknown): value is ErrorInfo {
-	if (typeof value !== "object" || value === null) return false;
-	return (
-		"code" in value &&
-		"message" in value &&
-		typeof value.code === "string" &&
-		typeof value.message === "string"
-	);
 }

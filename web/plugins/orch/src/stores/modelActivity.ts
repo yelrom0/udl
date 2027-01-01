@@ -1,23 +1,28 @@
-import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import type { UIContext } from "@udl/ui-sdk";
+import { count, decimal, list, number, type Read, shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
-import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges } from "./once";
 
+const ActivityRow = shape({
+	kind: text,
+	title: text,
+	project: text,
+	key: text,
+	agent: text,
+	state: text,
+	start: text,
+	end: text,
+	turns: number,
+	tokens: number,
+	cost: decimal,
+});
 /** One row of what a model worked on. */
-export interface ActivityRow {
-	readonly kind: string;
-	readonly title: string;
-	readonly project: string;
-	readonly key: string;
-	readonly agent: string;
-	readonly state: string;
-	readonly start: string;
-	readonly end: string;
-	readonly turns: number;
-	readonly tokens: number;
-	readonly cost: number | null;
-}
+export type ActivityRow = Read<typeof ActivityRow>;
+
+/** What `orch_model_activity` answers. */
+const Activity = shape({ now: list(ActivityRow), recent: list(ActivityRow), total: count });
 
 /** What a model's page holds: what runs on it now, what it worked on lately, and the total. */
 export interface ModelActivityState {
@@ -38,27 +43,6 @@ const KINDS: readonly string[] = [
 	"orch_action",
 	"orch_question",
 ];
-
-/** The rows of an answer's `now` or `recent` list. */
-export function rowsOf(value: JsonValue | undefined): ActivityRow[] {
-	return asArray(value).map((one) => {
-		const row = asObject(one);
-		const cost = row.cost;
-		return {
-			kind: asText(row.kind),
-			title: asText(row.title),
-			project: asText(row.project),
-			key: asText(row.key),
-			agent: asText(row.agent),
-			state: asText(row.state),
-			start: asText(row.start),
-			end: asText(row.end),
-			turns: asNumber(row.turns),
-			tokens: asNumber(row.tokens),
-			cost: typeof cost === "number" ? cost : typeof cost === "string" ? Number(cost) : null,
-		};
-	});
-}
 
 /** The empty state of a model's page before its first read. */
 export const NO_MODEL_ACTIVITY: ModelActivityState = {
@@ -103,12 +87,11 @@ export function modelActivityStore(
 			}
 			const answer = await ctx.call("orch_model_activity", request);
 			if (!stopped) {
-				const said = asObject(answer);
-				const recent = rowsOf(said.recent);
+				const { now, recent, total } = Activity.parse(answer);
 				store.setState({
-					now: rowsOf(said.now),
+					now,
 					recent,
-					total: asNumber(said.total, recent.length),
+					total: total ?? recent.length,
 					loaded: true,
 					error: null,
 					refused: false,

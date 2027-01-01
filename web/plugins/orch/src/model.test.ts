@@ -27,8 +27,8 @@ import {
 	progressWords,
 	readinessOf,
 	reportOf,
+	runnerListOf,
 	runnerProblemsOf,
-	runnersOf,
 	sessionOf,
 	sessionOfTask,
 	switchedNote,
@@ -611,7 +611,7 @@ describe("an agent's page (29.6)", () => {
 	});
 
 	it("reads the harnesses a host has, and what each can run", () => {
-		const runners = runnersOf({
+		const { items: runners } = runnerListOf({
 			items: [
 				{
 					host: "local",
@@ -632,7 +632,7 @@ describe("an agent's page (29.6)", () => {
 		});
 		expect(runners[0]?.models).toEqual([{ id: "deepseek-v4.1", name: "DeepSeek V4.1" }]);
 		expect(runners[1]?.installed).toBe(false);
-		expect(runnersOf(undefined)).toEqual([]);
+		expect(runnerListOf(undefined)).toEqual({ items: [], problems: [] });
 	});
 
 	it("walks up the tree from an agent to the humans", () => {

@@ -5,6 +5,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { ErrorCard, TimeAgo } from "@udl/ui";
+import { shape, text } from "@udl/ui-sdk/read";
 import { api, given } from "../api";
 import { UDL } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -101,12 +102,14 @@ function Live() {
 				<ul className="mt-1 space-y-1">
 					{Object.entries(runs)
 						.slice(0, 5)
-						.map(([id, run]) => (
-							<li key={id} className="text-sm">
-								<span className="font-mono">{id.slice(0, 8)}</span> {said(run, "summary")}{" "}
-								{said(run, "status")}
-							</li>
-						))}
+						.map(([id, run]) => {
+							const { summary, status } = ShownRun.parse(run);
+							return (
+								<li key={id} className="text-sm">
+									<span className="font-mono">{id.slice(0, 8)}</span> {summary} {status}
+								</li>
+							);
+						})}
 				</ul>
 			)}
 
@@ -117,7 +120,7 @@ function Live() {
 				<ul className="mt-1 space-y-1">
 					{newest.map((event, index) => (
 						<li key={`${event.at}-${index}`} className="text-sm">
-							<TimeAgo at={event.at} /> — {said(event.data, "subject") || event.name}
+							<TimeAgo at={event.at} /> — {ShownEvent.parse(event.data).subject || event.name}
 						</li>
 					))}
 				</ul>
@@ -126,16 +129,6 @@ function Live() {
 	);
 }
 
-/** A field of what udl sent, when it is a string (an event's subject, a run's summary). */
-function said(value: unknown, field: string): string {
-	if (!isRecord(value)) {
-		return "";
-	}
-	const found = value[field];
-	return typeof found === "string" ? found : "";
-}
-
-/** Whether `value` is an object with named fields (what udl's JSON is). */
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
+/** What the page shows of a run, and of an event. */
+const ShownRun = shape({ summary: text, status: text });
+const ShownEvent = shape({ subject: text });

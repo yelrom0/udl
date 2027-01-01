@@ -9,190 +9,119 @@
  * under the pseudo-plugin `udl`.
  *
  * It is not the OpenAPI document (it is the page's own, and it is only what a page needs), so
- * the types are written here, and `generatedUI()` checks what udl answered before a page draws
+ * its schemas are written here, and `generatedUI()` checks what udl answered before a page draws
  * it: a field the page does not understand is a page that does not open.
  */
 
-import type { JsonValue } from "@udl/ui-sdk";
+import { type Answer, anyJson, flag, jsonIfSent, text } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 
 /** Which view an operation opens in (`auto` is already resolved by udl). */
 export const VIEWS = ["list", "detail", "form", "action"] as const;
 export type View = (typeof VIEWS)[number];
 
 /** What an operation does to the world (the API's `OperationHints`). */
-export interface GeneratedHints {
-	readonly read_only: boolean;
-	readonly destructive: boolean;
-	readonly idempotent: boolean;
-	readonly open_world: boolean;
-	readonly admin: boolean;
-	readonly mcp: boolean;
-}
+const GeneratedHints = z.object({
+	read_only: z.boolean(),
+	destructive: z.boolean(),
+	idempotent: z.boolean(),
+	open_world: z.boolean(),
+	admin: z.boolean(),
+	mcp: z.boolean(),
+});
+export type GeneratedHints = Answer<typeof GeneratedHints>;
 
 /** How the page shows an operation (the API's `UISpec`, with `view` resolved). */
-export interface GeneratedUISpec {
-	readonly group: string | null;
-	readonly order: number;
-	readonly view: View;
-	readonly icon: string | null;
-	readonly hidden: boolean;
+const GeneratedUISpec = z.object({
+	group: z.nullable(z.string()),
+	order: z.number(),
+	view: z.enum(VIEWS),
+	icon: z.nullable(z.string()),
+	hidden: z.boolean(),
 	/** A request field that must equal a named thing before the button enables. */
-	readonly confirm_field: string | null;
-}
+	confirm_field: z.nullable(z.string()),
+});
+export type GeneratedUISpec = Answer<typeof GeneratedUISpec>;
 
 /** One operation, as the page draws it. */
-export interface GeneratedOperation {
+const GeneratedOperation = z.object({
 	/** Its name (the API's operationId). */
-	readonly name: string;
-	readonly title: string;
-	readonly summary: string;
-	readonly description: string;
-	readonly hints: GeneratedHints;
-	readonly ui: GeneratedUISpec;
+	name: z.string(),
+	title: z.string(),
+	summary: z.string(),
+	description: z.string(),
+	hints: GeneratedHints,
+	ui: GeneratedUISpec,
 	/** Its route's method and path (`null` for udl's own: the page names those by operation). */
-	readonly method: string | null;
-	readonly path: string | null;
+	method: z.nullable(z.string()),
+	path: z.nullable(z.string()),
 	/** Its request's JSON Schema, `$defs` inlined: the form is drawn from it. */
-	readonly request_schema: JsonValue;
+	request_schema: anyJson,
 	/** Its response's JSON Schema, `$defs` inlined: the table is drawn from it. */
-	readonly response_schema: JsonValue;
-}
+	response_schema: anyJson,
+});
+export type GeneratedOperation = Answer<typeof GeneratedOperation>;
 
 /** A plugin's settings, as a form. */
-export interface GeneratedForm {
-	readonly json_schema: JsonValue;
+const GeneratedForm = z.object({
+	json_schema: anyJson,
 	/** The fields only the config file sets. */
-	readonly read_only: readonly string[];
+	read_only: z.array(z.string()),
 	/** The fields the secret store keeps. */
-	readonly secret: readonly string[];
-}
+	secret: z.array(z.string()),
+});
+export type GeneratedForm = Answer<typeof GeneratedForm>;
 
 /** How an integration's accounts connect. */
-export interface GeneratedAccounts {
+const GeneratedAccounts = z.object({
 	/** How they connect, the usual first (`oauth`, `tokens`, `none`). */
-	readonly connect: readonly string[];
+	connect: z.array(z.string()),
 	/** What an account may be connected for, the default first. */
-	readonly access_levels: readonly string[];
-	readonly options_schema: JsonValue;
+	access_levels: z.array(z.string()),
+	options_schema: anyJson,
 	/** The tokens an account is connected with, as a schema (absent or empty: it takes none, or
 	 * udl does not say which, and the form takes their names and values as text). */
-	readonly tokens_schema?: JsonValue;
-}
+	tokens_schema: jsonIfSent,
+});
+export type GeneratedAccounts = Answer<typeof GeneratedAccounts>;
 
 /** One plugin's page. */
-export interface GeneratedPlugin {
-	readonly name: string;
+const GeneratedPlugin = z.object({
+	name: z.string(),
 	/** Its kind (its entry point group), `null` for `udl`. */
-	readonly kind: string | null;
-	readonly title: string;
-	readonly summary: string;
+	kind: z.nullable(z.string()),
+	title: z.string(),
+	summary: text,
 	/** Whether it brings a UI plugin of its own (which the shell loads instead). */
-	readonly has_ui_plugin: boolean;
-	readonly operations: readonly GeneratedOperation[];
-	readonly settings: GeneratedForm | null;
-	readonly accounts: GeneratedAccounts | null;
+	has_ui_plugin: flag,
+	operations: z.array(GeneratedOperation),
+	settings: z.nullable(GeneratedForm),
+	accounts: z.nullable(GeneratedAccounts),
 	/** The event types it publishes. */
-	readonly event_types: readonly string[];
+	event_types: z.array(z.string()),
 	/** What its UI plugin's guidance names that it has not (24.7): said, never fatal. */
-	readonly problems?: readonly string[];
+	problems: z.optional(z.array(z.string())),
 	/** The permission area whose rule lets a person see this page (`null`: everybody may open
 	 * it; absent: the plugin's own name). */
-	readonly area?: string | null;
+	area: z.optional(z.nullable(z.string())),
 	/** Whether a person needs the area's `<area>.read` permission (the default) or its
 	 * `<area>.admin` permission to see this page. */
-	readonly needs?: "read" | "admin";
+	needs: z.optional(z.enum(["read", "admin"])),
 	/** Where its drawer entry sits: the main menu (the default) or the Settings list (45.7). */
-	readonly section?: "main" | "settings";
+	section: z.optional(z.enum(["main", "settings"])),
 	/** The record kinds its generated page follows live (45.30). */
-	readonly kinds?: readonly string[];
-}
+	kinds: z.optional(z.array(z.string())),
+});
+export type GeneratedPlugin = Answer<typeof GeneratedPlugin>;
 
 /** Everything the page generates from: udl's own operations, then each plugin's. */
-export interface GeneratedUI {
-	readonly plugins: readonly GeneratedPlugin[];
-}
-
-/** Whether `value` is an object the page can read fields from. */
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringArray(value: unknown): value is readonly string[] {
-	return Array.isArray(value) && value.every((one: unknown) => typeof one === "string");
-}
-
-function isView(value: unknown): value is View {
-	return typeof value === "string" && (VIEWS as readonly string[]).includes(value);
-}
-
-function isHints(value: unknown): value is GeneratedHints {
-	return (
-		isObject(value) &&
-		["read_only", "destructive", "idempotent", "open_world", "admin", "mcp"].every(
-			(key) => typeof value[key] === "boolean",
-		)
-	);
-}
-
-function isUISpec(value: unknown): value is GeneratedUISpec {
-	return (
-		isObject(value) &&
-		(value.group === null || typeof value.group === "string") &&
-		typeof value.order === "number" &&
-		isView(value.view) &&
-		(value.icon === null || typeof value.icon === "string") &&
-		typeof value.hidden === "boolean" &&
-		(value.confirm_field === null || typeof value.confirm_field === "string")
-	);
-}
-
-function isOperation(value: unknown): value is GeneratedOperation {
-	return (
-		isObject(value) &&
-		typeof value.name === "string" &&
-		typeof value.title === "string" &&
-		typeof value.summary === "string" &&
-		typeof value.description === "string" &&
-		isHints(value.hints) &&
-		isUISpec(value.ui) &&
-		(value.method === null || typeof value.method === "string") &&
-		(value.path === null || typeof value.path === "string")
-	);
-}
-
-function isForm(value: unknown): value is GeneratedForm {
-	return isObject(value) && isStringArray(value.read_only) && isStringArray(value.secret);
-}
-
-function isAccounts(value: unknown): value is GeneratedAccounts {
-	return isObject(value) && isStringArray(value.connect) && isStringArray(value.access_levels);
-}
-
-function isPlugin(value: unknown): value is GeneratedPlugin {
-	return (
-		isObject(value) &&
-		typeof value.name === "string" &&
-		typeof value.title === "string" &&
-		(value.kind === null || typeof value.kind === "string") &&
-		Array.isArray(value.operations) &&
-		value.operations.every(isOperation) &&
-		(value.settings === null || isForm(value.settings)) &&
-		(value.accounts === null || isAccounts(value.accounts)) &&
-		isStringArray(value.event_types) &&
-		(value.problems === undefined || isStringArray(value.problems)) &&
-		(value.area === undefined || value.area === null || typeof value.area === "string") &&
-		(value.needs === undefined || value.needs === "read" || value.needs === "admin") &&
-		(value.section === undefined || value.section === "main" || value.section === "settings") &&
-		(value.kinds === undefined || isStringArray(value.kinds))
-	);
-}
+const GeneratedUI = z.object({ plugins: z.array(GeneratedPlugin) });
+export type GeneratedUI = Answer<typeof GeneratedUI>;
 
 /** What udl answered, when it is a generated UI (`null` when it is something else). */
 export function generatedUI(value: unknown): GeneratedUI | null {
-	if (!isObject(value) || !Array.isArray(value.plugins) || !value.plugins.every(isPlugin)) {
-		return null;
-	}
-	return { plugins: value.plugins };
+	const read = z.safeParse(GeneratedUI, value);
+	return read.success ? read.data : null;
 }
 
 /** The plugin `name`'s page, or `undefined` when udl lists none of that name. */

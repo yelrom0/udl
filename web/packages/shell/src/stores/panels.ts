@@ -5,6 +5,7 @@
  * is not a broken page: the panels start closed, at their own width.
  */
 
+import { count, onlyTexts, shape, stored } from "@udl/ui-sdk/read";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { scopedKey } from "../workspace";
@@ -32,28 +33,24 @@ export interface PanelsState {
 	readonly width: number;
 }
 
-/** `value`, when it is a width a panel may have. */
-function widthOf(value: unknown): number | null {
-	if (typeof value !== "number" || !Number.isFinite(value)) {
-		return null;
-	}
+/** What this browser keeps of the panels. */
+const Kept = shape({ open: onlyTexts, width: count });
+
+/** `value`, as a width a panel may have. */
+function widthOf(value: number): number {
 	return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(value)));
 }
 
 /** What this browser kept, as the page's panels start. */
 function initial(): PanelsState {
 	try {
-		const saved: unknown = JSON.parse(localStorage.getItem(storageKey()) ?? "null");
-		if (typeof saved !== "object" || saved === null) {
-			return { open: [], width: DEFAULT_WIDTH };
-		}
-		const one = saved as Record<string, unknown>;
-		const open = Array.isArray(one.open)
-			? one.open.filter((key: unknown): key is string => typeof key === "string" && key !== "")
-			: [];
-		return { open, width: widthOf(one.width) ?? DEFAULT_WIDTH };
+		const kept = stored(localStorage.getItem(storageKey()), Kept);
+		return {
+			open: kept?.open.filter((key) => key !== "") ?? [],
+			width: widthOf(kept?.width ?? DEFAULT_WIDTH),
+		};
 	} catch {
-		// (Storage that cannot be read, or is not JSON: the panels start closed.)
+		// (Storage that cannot be read: the panels start closed.)
 		return { open: [], width: DEFAULT_WIDTH };
 	}
 }

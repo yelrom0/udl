@@ -8,50 +8,24 @@
  */
 
 import { TimeAgo } from "@udl/ui";
-import type { JsonObject, JsonValue, OperationViewProps } from "@udl/ui-sdk";
+import type { JsonObject, OperationViewProps } from "@udl/ui-sdk";
+import { type Read, shape, some } from "@udl/ui-sdk/read";
 import { useCallback, useEffect, useState } from "react";
+import * as z from "zod/mini";
 import { api } from "../api";
 import { saidBy } from "../generated/run";
 
-interface LockedAccount {
-	readonly user: string;
-	readonly until: string;
-}
+const LockedAccount = z.object({ user: z.string(), until: z.string() });
+type LockedAccount = Readonly<Read<typeof LockedAccount>>;
 
-interface LockedAddress {
-	readonly address: string;
-	readonly until: string;
-}
+const LockedAddress = z.object({ address: z.string(), until: z.string() });
+type LockedAddress = Readonly<Read<typeof LockedAddress>>;
 
-function isObject(value: JsonValue): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function accountsOf(value: JsonValue): readonly LockedAccount[] {
-	if (!isObject(value) || !Array.isArray(value.accounts)) {
-		return [];
-	}
-	const found: LockedAccount[] = [];
-	for (const one of value.accounts) {
-		if (isObject(one) && typeof one.user === "string" && typeof one.until === "string") {
-			found.push({ user: one.user, until: one.until });
-		}
-	}
-	return found;
-}
-
-function addressesOf(value: JsonValue): readonly LockedAddress[] {
-	if (!isObject(value) || !Array.isArray(value.addresses)) {
-		return [];
-	}
-	const found: LockedAddress[] = [];
-	for (const one of value.addresses) {
-		if (isObject(one) && typeof one.address === "string" && typeof one.until === "string") {
-			found.push({ address: one.address, until: one.until });
-		}
-	}
-	return found;
-}
+/** What `list_sign_in_locks` answers. A lock that isn't whole is left out. */
+const Locks = shape({
+	accounts: some(z.catch(z.nullable(LockedAccount), null)),
+	addresses: some(z.catch(z.nullable(LockedAddress), null)),
+});
 
 export function SignInLocksView({ run }: OperationViewProps) {
 	const [accounts, setAccounts] = useState<readonly LockedAccount[]>([]);
@@ -61,9 +35,9 @@ export function SignInLocksView({ run }: OperationViewProps) {
 
 	const load = useCallback(async () => {
 		try {
-			const value = await run({});
-			setAccounts(accountsOf(value));
-			setAddresses(addressesOf(value));
+			const locks = Locks.parse(await run({}));
+			setAccounts(locks.accounts);
+			setAddresses(locks.addresses);
 			setProblem(null);
 		} catch (error) {
 			setProblem(saidBy(error));

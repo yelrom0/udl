@@ -9,6 +9,8 @@
 
 import { operations } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
+import { anyJson } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { asError } from "../api";
 import { WORKSPACE_HEADER, workspaceFetch } from "../workspace";
 
@@ -108,7 +110,7 @@ export async function callOperation(
 	let answered: JsonValue = null;
 	if (said !== "") {
 		try {
-			answered = JSON.parse(said);
+			answered = z.parse(anyJson, JSON.parse(said));
 		} catch {
 			answered = said;
 		}

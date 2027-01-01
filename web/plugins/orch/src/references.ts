@@ -9,26 +9,33 @@
  */
 
 import type { JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
-import { asArray, asObject, asText } from "./json";
+import { filled, made, type Read, shape, some, text } from "@udl/ui-sdk/read";
 import { projectQuery } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
-/** One reference as `orch_references` answers it. */
-export interface Reference {
-	readonly ref: string;
-	readonly kind: string;
-	readonly key: string;
-	readonly title: string;
-	readonly state: string;
-	readonly url: string;
-	readonly project: string;
-	readonly summary: string | null;
-	readonly assignee: string | null;
-	readonly size: string | null;
-	readonly updatedAt: string | null;
-	readonly checks: string | null;
-	readonly review: string | null;
-}
+/** One reference as `orch_references` answers it. One that names nothing is left out. */
+const ReferenceRow = made(
+	shape({
+		ref: text,
+		kind: text,
+		key: text,
+		title: text,
+		state: text,
+		url: text,
+		project: text,
+		summary: filled,
+		assignee: filled,
+		size: filled,
+		updated_at: filled,
+		checks: filled,
+		review: filled,
+	}),
+	({ updated_at: updatedAt, ...read }) => (read.ref === "" ? null : { ...read, updatedAt }),
+);
+export type Reference = NonNullable<Read<typeof ReferenceRow>>;
+
+/** What `orch_references` answers. */
+const ReferencesAnswer = shape({ refs: some(ReferenceRow), later: some(filled) });
 
 /** What one candidate in a text is: its place in the text and what to ask about. */
 export interface Candidate {
@@ -144,46 +151,12 @@ export function wholeCandidate(text: string): string | null {
 
 /** The refs `answer` says were not looked up this time (the budget, the time or a failure). */
 export function laterOf(answer: JsonValue): ReadonlySet<string> {
-	const later = new Set<string>();
-	for (const item of asArray(asObject(answer).later)) {
-		const ref = asText(item);
-		if (ref !== "") {
-			later.add(ref);
-		}
-	}
-	return later;
+	return new Set(ReferencesAnswer.parse(answer).later);
 }
 
 /** The references `answer` carries, as objects a page reads. */
 export function referencesOf(answer: JsonValue): readonly Reference[] {
-	const found: Reference[] = [];
-	for (const item of asArray(asObject(answer).refs)) {
-		const one = asObject(item);
-		const ref = asText(one.ref);
-		if (ref === "") {
-			continue;
-		}
-		const optional = (value: JsonValue | undefined): string | null => {
-			const text = asText(value);
-			return text === "" ? null : text;
-		};
-		found.push({
-			ref,
-			kind: asText(one.kind),
-			key: asText(one.key),
-			title: asText(one.title),
-			state: asText(one.state),
-			url: asText(one.url),
-			project: asText(one.project),
-			summary: optional(one.summary),
-			assignee: optional(one.assignee),
-			size: optional(one.size),
-			updatedAt: optional(one.updated_at),
-			checks: optional(one.checks),
-			review: optional(one.review),
-		});
-	}
-	return found;
+	return ReferencesAnswer.parse(answer).refs;
 }
 
 interface Waiter {

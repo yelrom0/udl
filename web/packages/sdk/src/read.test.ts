@@ -3,10 +3,12 @@
 import { describe, expect, it } from "vitest";
 import { config } from "zod/mini";
 import {
+	anyJson,
 	count,
 	decimal,
 	filled,
 	flag,
+	jsonIfSent,
 	jsonObject,
 	list,
 	made,
@@ -19,6 +21,8 @@ import {
 	orNull,
 	record,
 	shape,
+	some,
+	someByKey,
 	stored,
 	text,
 	textIfSent,
@@ -140,6 +144,45 @@ describe("several values", () => {
 	it("are an object by its keys", () => {
 		expect(record(number).parse({ a: 1, b: "2" })).toEqual({ a: 1, b: 0 });
 		expect(record(number).parse([1])).toEqual({});
+	});
+});
+
+describe("the items that can be read", () => {
+	const row = made(shape({ name: filled }), ({ name }) => (name === null ? null : { name }));
+
+	it("are a list, where the ones that say nothing are left out", () => {
+		const rows = some(row);
+		expect(rows.parse([{ name: "a" }, { name: "" }, 3, null, { name: "b" }])).toEqual([
+			{ name: "a" },
+			{ name: "b" },
+		]);
+		expect(rows.parse({ name: "a" })).toEqual([]);
+		expect(rows.parse(undefined)).toEqual([]);
+	});
+
+	it("are an object by its keys, where the ones that say nothing are left out", () => {
+		const rows = someByKey(row);
+		expect(rows.parse({ one: { name: "a" }, two: {}, three: null })).toEqual({
+			one: { name: "a" },
+		});
+		expect(rows.parse(["a"])).toEqual({});
+		expect(rows.parse(null)).toEqual({});
+	});
+});
+
+describe("JSON, kept as it came", () => {
+	it("is anything that JSON can hold", () => {
+		const deep = { a: [1, { b: null }] };
+		expect(anyJson.parse(deep)).toBe(deep);
+		expect(anyJson.parse(null)).toBeNull();
+		expect(anyJson.parse("a")).toBe("a");
+	});
+
+	it("is null when nothing was sent", () => {
+		expect(anyJson.parse(undefined)).toBeNull();
+		expect(shape({ schema: anyJson }).parse({})).toEqual({ schema: null });
+		expect(shape({ schema: jsonIfSent }).parse({}).schema).toBeUndefined();
+		expect(shape({ schema: jsonIfSent }).parse({ schema: null })).toEqual({ schema: null });
 	});
 });
 

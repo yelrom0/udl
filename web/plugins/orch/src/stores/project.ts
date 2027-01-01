@@ -5,8 +5,9 @@
  */
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { made, type Read, shape, some, text } from "@udl/ui-sdk/read";
 import { useEffect, useSyncExternalStore } from "react";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { messageOf } from "../json";
 import { openWorkspace, scopedKey } from "../workspace";
 import { onChanges } from "./once";
 
@@ -114,23 +115,18 @@ export function projectQuery(project: string): string {
 }
 
 /** A project as the pages and the menu need it: its name and how it is shown. */
-export interface ProjectOption {
-	readonly name: string;
-	readonly title: string;
-}
+const Project = made(shape({ name: text, title: text }), (project) => {
+	const name = project.name.trim();
+	return name === "" ? null : { name, title: project.title.trim() || name };
+});
+export type ProjectOption = NonNullable<Read<typeof Project>>;
+
+/** What `orch_list_projects` answers. */
+const Projects = shape({ projects: some(Project) });
 
 /** The projects `orch_list_projects` answers, by name. */
 export function projectsOf(answer: JsonValue): readonly ProjectOption[] {
-	const found: ProjectOption[] = [];
-	for (const item of asArray(asObject(answer).projects)) {
-		const one = asObject(item);
-		const name = asText(one.name).trim();
-		if (name === "") {
-			continue;
-		}
-		found.push({ name, title: asText(one.title).trim() || name });
-	}
-	return found.sort((left, right) =>
+	return [...Projects.parse(answer).projects].sort((left, right) =>
 		left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
 	);
 }

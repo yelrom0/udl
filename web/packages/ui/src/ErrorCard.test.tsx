@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { describe as describeError, ErrorCard } from "./ErrorCard";
 
 describe("ErrorCard", () => {
+	it("shows an error's own message when it carries nothing of udl's", () => {
+		const refused = Object.assign(new Error("It stopped."), { info: null });
+		expect(describeError(refused)).toEqual({ message: "It stopped.", hint: null });
+	});
+
 	it("says udl's message and hint", () => {
 		const error = new UdlError(
 			{ code: "does_not_exist", message: "No such site", hint: "List the sites first." },

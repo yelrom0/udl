@@ -8,6 +8,8 @@
  * everything an older read or write still had to say.
  */
 
+import { shape, textOrNull } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
@@ -37,20 +39,15 @@ interface KeyQueue {
 	next: PendingOp | null;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+/** What udl says when it refuses: a route's own words, or FastAPI's. */
+const Refusal = shape({ message: textOrNull, detail: textOrNull });
 
 async function messageOf(answer: Response): Promise<string> {
 	try {
-		const body: unknown = await answer.json();
-		if (isObject(body)) {
-			if (typeof body.message === "string") {
-				return body.message;
-			}
-			if (typeof body.detail === "string") {
-				return body.detail;
-			}
+		const { message, detail } = Refusal.parse(await answer.json());
+		const said = message ?? detail;
+		if (said !== null) {
+			return said;
 		}
 	} catch {
 		// (No body, or not JSON: the status is all udl said.)
@@ -58,23 +55,24 @@ async function messageOf(answer: Response): Promise<string> {
 	return `udl answered ${answer.status}`;
 }
 
+/** Every preference by its key. It is strict: a list that isn't one must not replace what the
+ * page has, and what one of them holds is for whoever keeps it. */
+const Preferences = z.record(
+	z.string(),
+	z.record(z.string(), z.unknown(), "preference value"),
+	"preferences",
+);
+
 async function read(): Promise<Record<string, PreferenceValue>> {
 	const answer = await fetch("/session/preferences", { credentials: "same-origin" });
 	if (!answer.ok) {
 		throw new Error(await messageOf(answer));
 	}
-	const body: unknown = await answer.json();
-	if (!isObject(body)) {
-		throw new Error("udl gave an unexpected answer (preferences)");
+	const found = z.safeParse(Preferences, await answer.json());
+	if (!found.success) {
+		throw new Error(`udl gave an unexpected answer (${found.error.issues[0]?.message})`);
 	}
-	const values: Record<string, PreferenceValue> = {};
-	for (const [key, value] of Object.entries(body)) {
-		if (!isObject(value)) {
-			throw new Error("udl gave an unexpected answer (preference value)");
-		}
-		values[key] = value;
-	}
-	return values;
+	return found.data;
 }
 
 async function write(path: string, method: "PUT" | "DELETE", body?: unknown): Promise<Response> {

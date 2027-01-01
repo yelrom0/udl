@@ -7,6 +7,8 @@
  */
 
 import type { Crumb, VisitedPage } from "@udl/ui-sdk";
+import { some, stored, textOrNull } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { basePath, workspaceFromLocation } from "../workspace";
 import { person } from "./person";
 
@@ -96,37 +98,29 @@ export function neverKept(path: string): boolean {
 	return NEVER.some((one) => normalized === one || normalized.startsWith(`${one}/`));
 }
 
+/** The pages this tab keeps. One that isn't whole is left out. */
+const Kept = some(
+	z.catch(
+		z.nullable(
+			z.object({
+				path: z.string(),
+				address: z.string(),
+				title: z.string(),
+				workspace: textOrNull,
+			}),
+		),
+		null,
+	),
+);
+
 function read(): VisitedPage[] {
 	try {
-		const raw = sessionStorage.getItem(KEY);
-		if (raw === null) {
-			return [];
-		}
-		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed)) {
-			return [];
-		}
-		const found: VisitedPage[] = [];
-		for (const item of parsed) {
-			if (
-				typeof item === "object" &&
-				item !== null &&
-				"path" in item &&
-				"address" in item &&
-				"title" in item &&
-				typeof item.path === "string" &&
-				typeof item.address === "string" &&
-				typeof item.title === "string"
-			) {
-				const workspace =
-					"workspace" in item && typeof item.workspace === "string"
-						? item.workspace
-						: workspaceOfAddress(item.address);
-				found.push({ path: item.path, address: item.address, title: item.title, workspace });
-			}
-		}
-		return found.slice(-MOST);
+		const pages = stored(sessionStorage.getItem(KEY), Kept) ?? [];
+		return pages
+			.map((page) => ({ ...page, workspace: page.workspace ?? workspaceOfAddress(page.address) }))
+			.slice(-MOST);
 	} catch {
+		// (A browser that lets nothing be read keeps no trail.)
 		return [];
 	}
 }

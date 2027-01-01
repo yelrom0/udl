@@ -13,7 +13,19 @@
  * says what was wrong.
  */
 
-import type { JsonValue } from "./index";
+import * as z from "zod/mini";
+import type { JsonObject, JsonValue } from "./index";
+import {
+	anyJson,
+	count,
+	flag,
+	jsonIfSent,
+	onlyTexts,
+	type Read,
+	record,
+	shape,
+	textIfSent,
+} from "./read";
 
 /** How a form shows a field: what ui_field's `widget=` may say, and what a type means by default. */
 export type FieldWidget =
@@ -100,32 +112,49 @@ export interface FieldSpec {
 	readonly writeOnly: boolean;
 }
 
-type Schema = Readonly<Record<string, JsonValue>>;
+/** What udl's own hints on a field say (`x-udl-ui`). */
+const Hints = shape({
+	label: textIfSent,
+	help: textIfSent,
+	placeholder: textIfSent,
+	widget: textIfSent,
+	methods: onlyTexts,
+	advanced: flag,
+	filled: flag,
+	order: count,
+});
+
+/** An object of a schema, kept as it came, or nothing. */
+const objectIfSent = z.catch(z.optional(z.custom<JsonObject>(isJsonObject)), undefined);
+
+/** A list of a schema's, kept as it came, or nothing. */
+const listIfSent = z.catch(z.optional(z.array(anyJson)), undefined);
+
+/** What a form reads of a JSON Schema: a property's, or a whole object's. */
+const Schema = shape({
+	type: textIfSent,
+	format: textIfSent,
+	title: textIfSent,
+	description: textIfSent,
+	writeOnly: flag,
+	default: jsonIfSent,
+	enum: listIfSent,
+	items: objectIfSent,
+	properties: record(anyJson),
+	required: listIfSent,
+	anyOf: listIfSent,
+	oneOf: listIfSent,
+	"x-udl-ui": Hints,
+});
+type Schema = Read<typeof Schema>;
 
 /** Whether a value is a JSON object (not an array, not null). */
-export function isJsonObject(value: unknown): value is Schema {
+export function isJsonObject(value: unknown): value is Readonly<Record<string, JsonValue>> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asObject(value: JsonValue | undefined): Schema | undefined {
-	return isJsonObject(value) ? value : undefined;
-}
-
-function asArray(value: JsonValue | undefined): readonly JsonValue[] | undefined {
-	return Array.isArray(value) ? value : undefined;
-}
-
-function asString(value: JsonValue | undefined): string | undefined {
-	return typeof value === "string" ? value : undefined;
 }
 
 function isWidget(value: string): value is FieldWidget {
 	return (fieldWidgets as readonly string[]).includes(value);
-}
-
-function asWidget(value: JsonValue | undefined): FieldWidget | undefined {
-	const found = asString(value);
-	return found !== undefined && isWidget(found) ? found : undefined;
 }
 
 /** What a choice says: its text, or the JSON of anything else. */
@@ -139,7 +168,7 @@ function labelOf(value: JsonValue): string {
  */
 function effective(property: Schema): Schema {
 	for (const key of ["anyOf", "oneOf"] as const) {
-		const branches = asArray(property[key]);
+		const branches = property[key];
 		if (branches === undefined || branches.length !== 2) {
 			continue;
 		}
@@ -147,10 +176,10 @@ function effective(property: Schema): Schema {
 		const isNull = (branch: JsonValue | undefined): boolean =>
 			isJsonObject(branch) && (branch.type === "null" || branch.const === null);
 		if (isNull(right) && isJsonObject(left)) {
-			return left;
+			return Schema.parse(left);
 		}
 		if (isNull(left) && isJsonObject(right)) {
-			return right;
+			return Schema.parse(right);
 		}
 	}
 	return property;
@@ -158,10 +187,10 @@ function effective(property: Schema): Schema {
 
 /** The widget a field's type and format mean, when nothing says otherwise. */
 function widgetOf(property: Schema): FieldWidget {
-	if (property.writeOnly === true) {
+	if (property.writeOnly) {
 		return "password";
 	}
-	switch (asString(property.format)) {
+	switch (property.format) {
 		case "date-time":
 			return "datetime";
 		case "uri":
@@ -174,19 +203,19 @@ function widgetOf(property: Schema): FieldWidget {
 		case "markdown":
 			return "markdown";
 	}
-	if (asArray(property.enum) !== undefined) {
+	if (property.enum !== undefined) {
 		return "select";
 	}
-	if (asString(property.type) === "array") {
+	if (property.type === "array") {
 		// (pydantic writes `list[Literal[...]]`'s enum under `items`: that is a multiselect. A
 		// list of words is typed one on each line, 45.44.)
-		const items = asObject(property.items);
-		if (asArray(items?.enum) !== undefined) {
+		const items = Schema.parse(property.items);
+		if (items.enum !== undefined) {
 			return "multiselect";
 		}
-		return asString(items?.type) === "string" ? "lines" : "json";
+		return items.type === "string" ? "lines" : "json";
 	}
-	switch (asString(property.type)) {
+	switch (property.type) {
 		case "boolean":
 			return "switch";
 		case "integer":
@@ -208,25 +237,21 @@ function fieldOf(
 	index: number,
 	required: boolean,
 ): FieldSpec {
-	const hints = asObject(property["x-udl-ui"]) ?? {};
+	const hints = property["x-udl-ui"];
 	// (What the schema says, with `T | None`'s anyOf taken off: a nullable field is its type's.)
 	const said = effective(property);
-	const own = fieldsOf(said, path);
-	const item = asObject(said.items);
-	const choices = asArray(said.enum) ?? asArray(item?.enum);
-	const help = asString(hints.help) ?? asString(said.description);
-	const placeholder = asString(hints.placeholder);
-	const asked = asString(hints.widget);
-	const methods = asArray(hints.methods)?.filter(
-		(value): value is string => typeof value === "string",
-	);
+	const own = fieldsIn(said, path);
+	const item = said.items === undefined ? undefined : Schema.parse(said.items);
+	const choices = said.enum ?? item?.enum;
+	const help = hints.help ?? said.description;
+	const { placeholder, methods, widget: asked } = hints;
 	return {
 		name,
 		path,
-		label: asString(hints.label) ?? asString(said.title) ?? name,
+		label: hints.label ?? said.title ?? name,
 		...(help === undefined ? {} : { help }),
 		...(placeholder === undefined ? {} : { placeholder }),
-		widget: asWidget(hints.widget) ?? widgetOf(said),
+		widget: asked !== undefined && isWidget(asked) ? asked : widgetOf(said),
 		...(asked === undefined || isWidget(asked) ? {} : { asked }),
 		required,
 		...(said.default === undefined ? {} : { default: said.default }),
@@ -235,11 +260,11 @@ function fieldOf(
 			: { options: choices.map((value) => ({ value, label: labelOf(value) })) }),
 		...(own.length === 0 ? {} : { fields: own }),
 		...(item === undefined ? {} : { items: fieldOf(name, path, item, index, required) }),
-		advanced: hints.advanced === true,
-		...(methods === undefined || methods.length === 0 ? {} : { methods }),
-		filled: hints.filled === true,
-		order: typeof hints.order === "number" ? hints.order : index,
-		writeOnly: said.writeOnly === true,
+		advanced: hints.advanced,
+		...(methods.length === 0 ? {} : { methods }),
+		filled: hints.filled,
+		order: hints.order ?? index,
+		writeOnly: said.writeOnly,
 	};
 }
 
@@ -249,13 +274,14 @@ function fieldOf(
  * properties has no fields (and no error).
  */
 export function fieldsOf(schema: JsonValue, at: readonly string[] = []): readonly FieldSpec[] {
-	const properties = asObject(asObject(schema)?.properties);
-	if (properties === undefined) {
-		return [];
-	}
-	const required = new Set((asArray(asObject(schema)?.required) ?? []).map((name) => String(name)));
-	const found = Object.entries(properties).map(([name, property], index) =>
-		fieldOf(name, [...at, name], asObject(property) ?? {}, index, required.has(name)),
+	return fieldsIn(Schema.parse(schema), at);
+}
+
+/** The fields of an object's schema that has been read. */
+function fieldsIn(schema: Schema, at: readonly string[]): readonly FieldSpec[] {
+	const required = new Set((schema.required ?? []).map((name) => String(name)));
+	const found = Object.entries(schema.properties).map(([name, property], index) =>
+		fieldOf(name, [...at, name], Schema.parse(property), index, required.has(name)),
 	);
 	// (A stable sort: a field without an order keeps its declared place, and one with an order
 	// sits at it — two fields of the same order keep the schema's.)
@@ -317,11 +343,10 @@ export function resolveRefs(schema: JsonValue, root: JsonValue = schema): JsonVa
 export function valueAt(value: JsonValue, path: readonly string[]): JsonValue | undefined {
 	let found: JsonValue | undefined = value;
 	for (const name of path) {
-		const object = asObject(found);
-		if (object === undefined) {
+		if (!isJsonObject(found)) {
 			return undefined;
 		}
-		found = object[name];
+		found = found[name];
 	}
 	return found;
 }
@@ -332,7 +357,7 @@ export function withValue(value: JsonValue, path: readonly string[], set: JsonVa
 	if (name === undefined) {
 		return set;
 	}
-	const object = asObject(value) ?? {};
+	const object = isJsonObject(value) ? value : {};
 	const current = object[name];
 	const next = rest.length === 0 ? set : withValue(current ?? {}, rest, set);
 	return { ...object, [name]: next };
@@ -344,15 +369,14 @@ export function withoutValue(value: JsonValue, path: readonly string[]): JsonVal
 	if (name === undefined) {
 		return value;
 	}
-	const object = asObject(value);
-	if (object === undefined || !(name in object)) {
+	if (!isJsonObject(value) || !(name in value)) {
 		return value;
 	}
 	if (rest.length === 0) {
-		const { [name]: _removed, ...others } = object;
+		const { [name]: _removed, ...others } = value;
 		return others;
 	}
-	return { ...object, [name]: withoutValue(object[name] ?? {}, rest) };
+	return { ...value, [name]: withoutValue(value[name] ?? {}, rest) };
 }
 
 /** What a plugin's own widget for a field is given (a manifest's `fieldWidgets`). */

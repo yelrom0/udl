@@ -17,7 +17,9 @@
 
 import { fieldOf, TextBox } from "@udl/ui";
 import { type ReactNode, useId, useState } from "react";
+import * as z from "zod/mini";
 import type { JsonValue } from "./index";
+import { anyJson } from "./read";
 import {
 	type FieldSpec,
 	type FieldWidgetProps,
@@ -529,7 +531,7 @@ interface JsonBoxProps {
 /** `text` as JSON, or `undefined` when it isn't. */
 function readJson(text: string): JsonValue | undefined {
 	try {
-		return JSON.parse(text) as JsonValue;
+		return z.parse(anyJson, JSON.parse(text));
 	} catch {
 		return undefined;
 	}

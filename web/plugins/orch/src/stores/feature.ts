@@ -1,6 +1,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { count, filled, list, number, type Read, shape, text } from "@udl/ui-sdk/read";
 import { createStore } from "zustand/vanilla";
-import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges, orNone } from "./once";
@@ -95,7 +96,7 @@ export function featureStore(
 			// (The project's progress, for its own row: the page does not read the whole project's
 			// burn-up — 29.11's page does. It is asked for the feature's project, which is the
 			// feature's own answer.)
-			const project = asText(asObject(asObject(info).feature).project);
+			const project = FeatureAnswer.parse(info).feature.project;
 			// (The progress is beside the feature: if udl cannot answer it, the page says so of its
 			// own card and draws the rest.)
 			const [progress, merge] = await Promise.all([
@@ -105,11 +106,12 @@ export function featureStore(
 			]);
 			if (!stopped) {
 				const feature = featureInfoOf(info);
+				const said = ProgressAnswer.parse(progress);
 				knownProject = feature.feature.project;
 				store.setState({
 					info: feature,
-					points: pointsOf(progress, feature.feature.key),
-					pace: asNumber(asObject(progress).pace),
+					points: pointsOf(said, feature.feature.key),
+					pace: said.pace,
 					pulls: pullsOf(merge),
 					progressAnswered: progress !== undefined,
 					error: null,
@@ -156,37 +158,48 @@ export function featureStore(
 	};
 }
 
+/** The feature's own answer, as far as asking for the rest needs it. */
+const FeatureAnswer = shape({ feature: shape({ project: text }) });
+
+/** `orch_merge_list`'s rows, as far as a task's chip needs them. */
+const Pulls = list(shape({ task: text, number, url: text }));
+const MergeAnswer = shape({ ready: Pulls, coming: Pulls, held: Pulls });
+
 /** The pull open on each task, from `orch_merge_list`'s four lists (a merged or done one is not
  * open, so it is not there). */
 function pullsOf(merge: JsonValue | undefined): Record<string, OpenPull> {
 	const pulls: Record<string, OpenPull> = {};
-	const list = asObject(merge);
-	for (const row of [...asArray(list.ready), ...asArray(list.coming), ...asArray(list.held)]) {
-		const one = asObject(row);
-		const task = asText(one.task);
-		if (task === "") {
-			continue;
+	const { ready, coming, held } = MergeAnswer.parse(merge);
+	for (const { task, ...pull } of [...ready, ...coming, ...held]) {
+		if (task !== "") {
+			pulls[task] = pull;
 		}
-		pulls[task] = { number: asNumber(one.number), url: asText(one.url) };
 	}
 	return pulls;
 }
 
+/** What `orch_progress` says of the project, and of each of its features. */
+const ProgressAnswer = shape({
+	pace: number,
+	features: list(
+		shape({
+			key: text,
+			points: number,
+			merged: number,
+			tasks: count,
+			tasks_merged: number,
+			unsized: number,
+			forecast: shape({ likely: filled }),
+		}),
+	),
+});
+
 /** One feature's row of `orch_progress`, by its key. */
-function pointsOf(progress: JsonValue | undefined, key: string): FeaturePoints {
-	for (const value of asArray(asObject(progress).features)) {
-		const row = asObject(value);
-		if (asText(row.key) !== key) {
-			continue;
-		}
-		return {
-			points: asNumber(row.points),
-			merged: asNumber(row.merged),
-			tasks: typeof row.tasks === "number" ? row.tasks : null,
-			tasks_merged: asNumber(row.tasks_merged),
-			unsized: asNumber(row.unsized),
-			forecast: asText(asObject(row.forecast).likely) || null,
-		};
+function pointsOf(progress: Read<typeof ProgressAnswer>, key: string): FeaturePoints {
+	const row = progress.features.find((one) => one.key === key);
+	if (row === undefined) {
+		return NO_POINTS;
 	}
-	return NO_POINTS;
+	const { key: _key, forecast, ...points } = row;
+	return { ...points, forecast: forecast.likely };
 }

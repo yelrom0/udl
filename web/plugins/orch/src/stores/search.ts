@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "../json";
-import { type Found, foundOf } from "../model";
+import { messageOf } from "../json";
+import { type Found, foundTasksOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges } from "./once";
 
@@ -40,13 +40,7 @@ export function searchStore(ctx: UIContext, query: string, project = ""): Loaded
 					...(project === "" ? {} : { project }),
 				});
 				if (!stopped) {
-					const body = asObject(value);
-					store.setState({
-						project: asText(body.project),
-						query: asText(body.query),
-						tasks: asArray(body.tasks).map(foundOf),
-						error: null,
-					});
+					store.setState({ ...foundTasksOf(value), error: null });
 				}
 			} catch (error) {
 				if (!stopped) {

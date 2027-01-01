@@ -10,6 +10,7 @@
 
 import { operations, type UdlApi } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
+import { objectOrNull, shape, textOrNull } from "@udl/ui-sdk/read";
 import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
 import type { GeneratedOperation } from "./spec";
 
@@ -42,17 +43,13 @@ export function requestFor(
 	return { params, body: Object.keys(body).length === 0 ? undefined : body };
 }
 
+/** An error that carries what udl said (a `UdlError`'s `info`). */
+const Refused = shape({
+	info: objectOrNull(shape({ code: textOrNull, message: textOrNull, hint: textOrNull })),
+});
+
 function needsConfirmation(error: unknown): boolean {
-	if (typeof error !== "object" || error === null || !("info" in error)) {
-		return false;
-	}
-	const info = error.info;
-	return (
-		typeof info === "object" &&
-		info !== null &&
-		"code" in info &&
-		info.code === "confirmation_required"
-	);
+	return Refused.parse(error).info?.code === "confirmation_required";
 }
 
 /** Run `operation` with `values` (its form's), and answer what udl said. */
@@ -124,15 +121,9 @@ export function jsonObject(value: unknown): JsonObject {
 
 /** What udl said about a request it refused: its message, and its hint when it has one. */
 export function saidBy(error: unknown): { message: string; hint: string | null } {
-	if (typeof error === "object" && error !== null && "info" in error) {
-		const info = error.info;
-		if (typeof info === "object" && info !== null && "message" in info) {
-			const said = info as { message: unknown; hint?: unknown };
-			return {
-				message: typeof said.message === "string" ? said.message : String(said.message),
-				hint: typeof said.hint === "string" ? said.hint : null,
-			};
-		}
+	const { info } = Refused.parse(error);
+	if (info !== null && info.message !== null) {
+		return { message: info.message, hint: info.hint };
 	}
 	return { message: error instanceof Error ? error.message : String(error), hint: null };
 }

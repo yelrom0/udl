@@ -5,6 +5,7 @@
  */
 
 import type { UIPluginSpec } from "@udl/ui-sdk";
+import * as z from "zod/mini";
 import type { UIPluginInfo } from "../stores/plugins";
 
 /** How a bundle is imported (a test's own, and the browser's `import()`). */
@@ -15,16 +16,18 @@ const importing: Importer = (url) => import(/* @vite-ignore */ url);
 
 const cache = new Map<string, Promise<UIPluginSpec>>();
 
+/** A plugin's entry: its default export is what `defineUIPlugin` made. */
+const Entry = z.object({
+	default: z.custom<UIPluginSpec>((spec) => typeof spec === "object" && spec !== null),
+});
+
 /** What a module is, as a plugin's entry: its default export. */
 function specOf(module: unknown, url: string): UIPluginSpec {
-	if (typeof module !== "object" || module === null || !("default" in module)) {
+	const entry = z.safeParse(Entry, module);
+	if (!entry.success) {
 		throw new Error(`${url} exports no plugin: its default export is what the shell mounts`);
 	}
-	const spec = module.default;
-	if (typeof spec !== "object" || spec === null) {
-		throw new Error(`${url} exports no plugin: its default export is what the shell mounts`);
-	}
-	return spec as UIPluginSpec;
+	return entry.data.default;
 }
 
 /**

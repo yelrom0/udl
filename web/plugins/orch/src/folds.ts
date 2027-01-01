@@ -5,7 +5,7 @@
  * page open rather than failing it.
  */
 
-import { onlyTexts, record, stored } from "./read";
+import { onlyTexts, record, stored } from "@udl/ui-sdk/read";
 import { scopedKey } from "./workspace";
 
 /** Where the folds are kept. */

@@ -4,6 +4,8 @@
  * `PeopleError` carries the server's own words, and nothing here stores a secret.
  */
 
+import { type Answer, count as countOrNull, shape, textOrNull } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
 import { workspaceFetch } from "../workspace";
 
@@ -29,213 +31,206 @@ export class PeopleError extends Error {
 	}
 }
 
-export interface InviteInfo {
-	readonly workspace: string;
-	readonly role: string;
-	readonly email: string;
-	readonly expires_at: string;
-}
+/*
+ * What udl answers, as schemas. They are strict, unlike the pages' own reading: an answer about
+ * somebody's account that isn't what it should be is refused, in the words each part is given.
+ */
+const text = (what: string) => z.string(what);
+const flag = (what: string) => z.boolean(what);
+const number = (what: string) => z.number(what);
+const list = <One extends z.core.$ZodType>(what: string, one: One) => z.array(one, what);
+const texts = (what: string) => list(what, text(what));
+const object = <Fields extends z.core.$ZodLooseShape>(what: string, fields: Fields) =>
+	z.object(fields, what);
+/** `one`, or null when it is null or wasn't sent. */
+const optional = <One extends z.core.$ZodType>(one: One) => z._default(z.nullable(one), null);
 
-export interface AccountUser {
-	readonly handle: string;
-	readonly display_name: string;
-	readonly email: string | null;
-	readonly status: string;
-	readonly hub_admin: boolean;
-	readonly default_workspace: string | null;
-}
+const InviteInfo = object("invite", {
+	workspace: text("workspace"),
+	role: text("role"),
+	email: text("email"),
+	expires_at: text("expires_at"),
+});
+export type InviteInfo = Answer<typeof InviteInfo>;
 
-export interface MembershipInfo {
-	readonly workspace: string;
-	readonly role: string;
-}
+const AccountUser = object("user", {
+	handle: text("handle"),
+	display_name: text("display_name"),
+	email: optional(text("email")),
+	status: text("status"),
+	hub_admin: flag("hub_admin"),
+	default_workspace: optional(text("default_workspace")),
+});
+export type AccountUser = Answer<typeof AccountUser>;
 
-export interface PasskeyInfo {
-	readonly id: string;
-	readonly credential_id: string;
-	readonly name: string;
-	readonly transports: readonly string[];
-	readonly rp_id: string;
-	readonly sign_count: number;
-	readonly created_at: string;
-	readonly last_used_at: string | null;
-}
+const MembershipInfo = object("membership", {
+	workspace: text("workspace"),
+	role: text("role"),
+});
+export type MembershipInfo = Answer<typeof MembershipInfo>;
 
-export interface SessionInfo {
-	readonly id: string;
-	readonly ip: string;
-	readonly user_agent: string;
-	readonly created_at: string;
-	readonly last_seen_at: string;
-	readonly expires_at: string;
-	readonly current: boolean;
-	readonly signed_in_with: string | null;
-}
+const PasskeyInfo = object("passkey", {
+	id: text("passkey id"),
+	credential_id: text("credential id"),
+	name: text("passkey name"),
+	transports: texts("transports"),
+	rp_id: text("rp_id"),
+	sign_count: number("sign_count"),
+	created_at: text("created_at"),
+	last_used_at: optional(text("last_used_at")),
+});
+export type PasskeyInfo = Answer<typeof PasskeyInfo>;
 
-export interface TokenInfo {
-	readonly id: string;
-	readonly name: string;
-	readonly prefix: string;
-	readonly scopes: readonly string[];
-	readonly workspaces: readonly string[] | null;
-	readonly created_at: string;
-	readonly expires_at: string;
-	readonly last_used_at: string | null;
-}
+const SessionInfo = object("session", {
+	id: text("session id"),
+	ip: text("ip"),
+	user_agent: text("user_agent"),
+	created_at: text("created_at"),
+	last_seen_at: text("last_seen_at"),
+	expires_at: text("expires_at"),
+	current: flag("current"),
+	signed_in_with: optional(text("signed_in_with")),
+});
+export type SessionInfo = Answer<typeof SessionInfo>;
 
-export interface AIStepInfo {
-	readonly command: string | null;
-	readonly text: string | null;
-}
+const TokenInfo = object("token", {
+	id: text("token id"),
+	name: text("token name"),
+	prefix: text("token prefix"),
+	scopes: texts("scopes"),
+	workspaces: optional(texts("workspaces")),
+	created_at: text("created_at"),
+	expires_at: text("expires_at"),
+	last_used_at: optional(text("last_used_at")),
+});
+export type TokenInfo = Answer<typeof TokenInfo>;
 
-export interface AIProgramInfo {
-	readonly key: string;
-	readonly name: string;
-	readonly steps: readonly AIStepInfo[];
-	readonly note: string | null;
-}
+const AIStepInfo = object("ai program step", {
+	command: optional(text("ai program step command")),
+	text: optional(text("ai program step text")),
+});
+export type AIStepInfo = Answer<typeof AIStepInfo>;
 
-export interface AISetupInfo {
-	readonly available: boolean;
-	readonly text: string;
-	readonly address: string;
-	readonly workspace: string;
-	readonly hub: boolean;
-	readonly check_operation: string;
-	readonly programs: readonly AIProgramInfo[];
-}
+const AIProgramInfo = object("ai program", {
+	key: text("ai program key"),
+	name: text("ai program name"),
+	steps: list("ai program steps", AIStepInfo),
+	note: optional(text("ai program note")),
+});
+export type AIProgramInfo = Answer<typeof AIProgramInfo>;
 
-export interface Account {
-	readonly user: AccountUser;
-	readonly ai_setup: AISetupInfo;
-	readonly memberships: readonly MembershipInfo[];
-	readonly passkeys: readonly PasskeyInfo[];
-	readonly has_password: boolean;
-	readonly recovery_codes_left: number;
-	readonly totp: { readonly configured: boolean; readonly confirmed: boolean };
-	readonly sessions: readonly SessionInfo[];
-	readonly tokens: readonly TokenInfo[];
-	readonly reads: readonly string[];
-	readonly manages: readonly string[];
-	readonly signed_in_with: string | null;
-}
+const AISetupInfo = object("ai setup", {
+	available: flag("ai setup available"),
+	text: text("ai setup text"),
+	address: text("ai setup address"),
+	workspace: text("ai setup workspace"),
+	hub: flag("ai setup hub"),
+	check_operation: text("ai setup check operation"),
+	programs: list("ai setup programs", AIProgramInfo),
+});
+export type AISetupInfo = Answer<typeof AISetupInfo>;
 
-export interface TokenIssued {
-	readonly token: string;
-	readonly access_token: TokenInfo;
-}
+const Account = object("account", {
+	user: AccountUser,
+	ai_setup: AISetupInfo,
+	memberships: list("memberships", MembershipInfo),
+	passkeys: list("passkeys", PasskeyInfo),
+	has_password: flag("has_password"),
+	recovery_codes_left: number("recovery_codes_left"),
+	totp: object("totp", {
+		configured: flag("totp configured"),
+		confirmed: flag("totp confirmed"),
+	}),
+	sessions: list("sessions", SessionInfo),
+	tokens: list("tokens", TokenInfo),
+	reads: texts("reads"),
+	manages: texts("manages"),
+	signed_in_with: optional(text("signed_in_with")),
+});
+export type Account = Answer<typeof Account>;
 
-export interface PasswordInviteStart {
-	readonly secret: string;
-	readonly expires_at: string;
-}
+const TokenIssued = object("token", {
+	token: text("token"),
+	access_token: TokenInfo,
+});
+export type TokenIssued = Answer<typeof TokenIssued>;
 
-export interface PasswordInviteAccepted {
-	readonly user: string;
-	readonly workspace: string;
-	readonly role: string;
-	readonly recovery_codes: readonly string[];
-}
+const PasswordInviteStart = object("password setup", {
+	secret: text("secret"),
+	expires_at: text("expires_at"),
+});
+export type PasswordInviteStart = Answer<typeof PasswordInviteStart>;
 
-export interface PasskeyInviteStart {
-	readonly user: string;
-	readonly options: unknown;
-}
+const PasswordInviteAccepted = object("invitation", {
+	user: text("user"),
+	workspace: text("workspace"),
+	role: text("role"),
+	recovery_codes: texts("recovery codes"),
+});
+export type PasswordInviteAccepted = Answer<typeof PasswordInviteAccepted>;
 
-export interface OAuthGrantInfo {
-	readonly id: string;
-	readonly client_name: string;
-	readonly workspace: string;
-	readonly scopes: readonly string[];
-	readonly created_at: string;
-	readonly last_used_at: string | null;
-}
+const PasskeyInviteStart = object("passkey setup", {
+	user: text("user"),
+	options: z._default(z.unknown(), null),
+});
+export type PasskeyInviteStart = Answer<typeof PasskeyInviteStart>;
 
-export interface OAuthRequestInfo {
-	readonly client_name: string;
-	readonly redirect_host: string;
-	readonly local: boolean;
-	readonly workspaces: readonly string[];
-	readonly scopes: readonly string[];
-	readonly approved: boolean;
-	readonly workspace: string | null;
-	readonly refusal: string | null;
-}
+const OAuthGrantInfo = object("connected program", {
+	id: text("program id"),
+	client_name: text("program name"),
+	workspace: text("workspace"),
+	scopes: texts("scopes"),
+	created_at: text("created_at"),
+	last_used_at: optional(text("last_used_at")),
+});
+export type OAuthGrantInfo = Answer<typeof OAuthGrantInfo>;
 
-export interface DevicePageInfo {
-	readonly client_name: string;
-	readonly name: string;
-	readonly scopes: readonly string[];
-	readonly workspaces: readonly string[];
-}
+const OAuthRequestInfo = object("authorization request", {
+	client_name: text("program name"),
+	redirect_host: text("program host"),
+	local: flag("local"),
+	workspaces: texts("workspaces"),
+	scopes: texts("scopes"),
+	approved: flag("approved"),
+	workspace: optional(text("workspace")),
+	refusal: optional(text("refusal")),
+});
+export type OAuthRequestInfo = Answer<typeof OAuthRequestInfo>;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const DevicePageInfo = object("device sign-in", {
+	client_name: text("program name"),
+	name: text("device name"),
+	scopes: texts("scopes"),
+	workspaces: texts("workspaces"),
+});
+export type DevicePageInfo = Answer<typeof DevicePageInfo>;
 
-function text(value: unknown, what: string): string {
-	if (typeof value !== "string") {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
+/** `body` as `schema` reads it, or an error that says which part was not as it should be. */
+function read<Schema extends z.core.$ZodType>(schema: Schema, body: unknown): z.output<Schema> {
+	const found = z.safeParse(schema, body);
+	if (!found.success) {
+		throw new PeopleError(`udl gave an unexpected answer (${found.error.issues[0]?.message})`);
 	}
-	return value;
+	return found.data;
 }
 
-function optionalText(value: unknown, what: string): string | null {
-	if (value === null || value === undefined) {
-		return null;
-	}
-	return text(value, what);
-}
-
-function flag(value: unknown, what: string): boolean {
-	if (typeof value !== "boolean") {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
-	}
-	return value;
-}
-
-function number(value: unknown, what: string): number {
-	if (typeof value !== "number") {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
-	}
-	return value;
-}
-
-function object(value: unknown, what: string): Record<string, unknown> {
-	if (!isObject(value)) {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
-	}
-	return value;
-}
-
-function list(value: unknown, what: string): unknown[] {
-	if (!Array.isArray(value)) {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
-	}
-	return value;
-}
-
-function strings(value: unknown, what: string): string[] {
-	return list(value, what).map((item) => text(item, what));
-}
+/** The ways udl says no: a route's own, and FastAPI's. */
+const Refusal = shape({
+	message: textOrNull,
+	detail: textOrNull,
+	hint: textOrNull,
+	retry_after: countOrNull,
+	code: textOrNull,
+});
 
 function refusal(
 	body: unknown,
 	status: number,
 ): { message: string; retryAfter: number | null; code: string | null; hint: string | null } {
-	if (isObject(body)) {
-		const message =
-			typeof body.message === "string"
-				? body.message
-				: typeof body.detail === "string"
-					? body.detail
-					: null;
-		const hint = typeof body.hint === "string" ? body.hint : null;
-		const retryAfter = typeof body.retry_after === "number" ? body.retry_after : null;
-		const code = typeof body.code === "string" ? body.code : null;
-		if (message !== null) {
-			return { message, retryAfter, code, hint };
-		}
+	const said = Refusal.parse(body);
+	const message = said.message ?? said.detail;
+	if (message !== null) {
+		return { message, retryAfter: said.retry_after, code: said.code, hint: said.hint };
 	}
 	return {
 		message:
@@ -311,12 +306,10 @@ export function said(error: unknown): string | null {
 	return String(error);
 }
 
+const Methods = object("methods", { people: flag("people"), oauth: flag("oauth") });
+
 export async function getMethods(): Promise<{ people: boolean; oauth: boolean }> {
-	const body = object(await request("/auth/methods"), "methods");
-	return {
-		people: flag(body.people, "people"),
-		oauth: flag(body.oauth, "oauth"),
-	};
+	return read(Methods, await request("/auth/methods"));
 }
 
 export async function signInPerson(user: string, password: string, code: string): Promise<void> {
@@ -325,9 +318,9 @@ export async function signInPerson(user: string, password: string, code: string)
 
 export async function passkeySignInOptions(user: string): Promise<unknown> {
 	const body = user === "" ? {} : { user };
-	return object(
+	return read(
+		z.looseObject({}, "options"),
 		await request("/auth/passkeys/sign-in/options", { method: "POST", body }),
-		"options",
 	);
 }
 
@@ -336,27 +329,17 @@ export async function passkeySignInVerify(credential: unknown): Promise<void> {
 }
 
 export async function lookupInvite(token: string): Promise<InviteInfo> {
-	const body = object(
+	return read(
+		InviteInfo,
 		await request("/auth/invite/lookup", { method: "POST", body: { token } }),
-		"invite",
 	);
-	return {
-		workspace: text(body.workspace, "workspace"),
-		role: text(body.role, "role"),
-		email: text(body.email, "email"),
-		expires_at: text(body.expires_at, "expires_at"),
-	};
 }
 
 export async function startPasswordInvite(token: string): Promise<PasswordInviteStart> {
-	const body = object(
+	return read(
+		PasswordInviteStart,
 		await request("/auth/invite/password/options", { method: "POST", body: { token } }),
-		"password setup",
 	);
-	return {
-		secret: text(body.secret, "secret"),
-		expires_at: text(body.expires_at, "expires_at"),
-	};
 }
 
 export async function acceptPasswordInvite(input: {
@@ -366,16 +349,10 @@ export async function acceptPasswordInvite(input: {
 	password: string;
 	code: string;
 }): Promise<PasswordInviteAccepted> {
-	const body = object(
+	return read(
+		PasswordInviteAccepted,
 		await request("/auth/invite/accept", { method: "POST", body: input }),
-		"invitation",
 	);
-	return {
-		user: text(body.user, "user"),
-		workspace: text(body.workspace, "workspace"),
-		role: text(body.role, "role"),
-		recovery_codes: strings(body.recovery_codes, "recovery codes"),
-	};
 }
 
 export async function startPasskeyInvite(
@@ -383,14 +360,13 @@ export async function startPasskeyInvite(
 	handle: string,
 	displayName: string,
 ): Promise<PasskeyInviteStart> {
-	const body = object(
+	return read(
+		PasskeyInviteStart,
 		await request("/auth/invite/passkey/options", {
 			method: "POST",
 			body: { token, handle, display_name: displayName },
 		}),
-		"passkey setup",
 	);
-	return { user: text(body.user, "user"), options: body.options };
 }
 
 export async function finishPasskeyInvite(
@@ -404,56 +380,45 @@ export async function finishPasskeyInvite(
 	});
 }
 
-export interface ResetInfo {
-	user: string;
-	display_name: string;
-	expires_at: string;
-}
+const ResetInfo = object("reset", {
+	user: text("user"),
+	display_name: text("display_name"),
+	expires_at: text("expires_at"),
+});
+export type ResetInfo = Answer<typeof ResetInfo>;
 
 export async function lookupReset(token: string): Promise<ResetInfo> {
-	const body = object(
-		await request("/auth/reset/lookup", { method: "POST", body: { token } }),
-		"reset",
-	);
-	return {
-		user: text(body.user, "user"),
-		display_name: text(body.display_name, "display_name"),
-		expires_at: text(body.expires_at, "expires_at"),
-	};
+	return read(ResetInfo, await request("/auth/reset/lookup", { method: "POST", body: { token } }));
 }
 
 export async function startPasswordReset(token: string): Promise<PasswordInviteStart> {
-	const body = object(
+	return read(
+		PasswordInviteStart,
 		await request("/auth/reset/password/options", { method: "POST", body: { token } }),
-		"password setup",
 	);
-	return {
-		secret: text(body.secret, "secret"),
-		expires_at: text(body.expires_at, "expires_at"),
-	};
 }
+
+const PasswordReset = object("reset", {
+	user: text("user"),
+	recovery_codes: texts("recovery codes"),
+});
 
 export async function acceptPasswordReset(input: {
 	token: string;
 	password: string;
 	code: string;
 }): Promise<{ user: string; recovery_codes: readonly string[] }> {
-	const body = object(
+	return read(
+		PasswordReset,
 		await request("/auth/reset/password/accept", { method: "POST", body: input }),
-		"reset",
 	);
-	return {
-		user: text(body.user, "user"),
-		recovery_codes: strings(body.recovery_codes, "recovery codes"),
-	};
 }
 
 export async function startPasskeyReset(token: string): Promise<PasskeyInviteStart> {
-	const body = object(
+	return read(
+		PasskeyInviteStart,
 		await request("/auth/reset/passkey/options", { method: "POST", body: { token } }),
-		"passkey setup",
 	);
-	return { user: text(body.user, "user"), options: body.options };
 }
 
 export async function finishPasskeyReset(
@@ -467,81 +432,19 @@ export async function finishPasskeyReset(
 	});
 }
 
-function parseUser(value: unknown): AccountUser {
-	const user = object(value, "user");
-	return {
-		handle: text(user.handle, "handle"),
-		display_name: text(user.display_name, "display_name"),
-		email: optionalText(user.email, "email"),
-		status: text(user.status, "status"),
-		hub_admin: flag(user.hub_admin, "hub_admin"),
-		default_workspace: optionalText(user.default_workspace, "default_workspace"),
-	};
-}
-
-function parsePasskey(value: unknown): PasskeyInfo {
-	const passkey = object(value, "passkey");
-	return {
-		id: text(passkey.id, "passkey id"),
-		credential_id: text(passkey.credential_id, "credential id"),
-		name: text(passkey.name, "passkey name"),
-		transports: strings(passkey.transports, "transports"),
-		rp_id: text(passkey.rp_id, "rp_id"),
-		sign_count: number(passkey.sign_count, "sign_count"),
-		created_at: text(passkey.created_at, "created_at"),
-		last_used_at: optionalText(passkey.last_used_at, "last_used_at"),
-	};
-}
-
-function parseSession(value: unknown): SessionInfo {
-	const session = object(value, "session");
-	return {
-		id: text(session.id, "session id"),
-		ip: text(session.ip, "ip"),
-		user_agent: text(session.user_agent, "user_agent"),
-		created_at: text(session.created_at, "created_at"),
-		last_seen_at: text(session.last_seen_at, "last_seen_at"),
-		expires_at: text(session.expires_at, "expires_at"),
-		current: flag(session.current, "current"),
-		signed_in_with: optionalText(session.signed_in_with, "signed_in_with"),
-	};
-}
-
-function parseToken(value: unknown): TokenInfo {
-	const token = object(value, "token");
-	const workspaces = token.workspaces;
-	return {
-		id: text(token.id, "token id"),
-		name: text(token.name, "token name"),
-		prefix: text(token.prefix, "token prefix"),
-		scopes: strings(token.scopes, "scopes"),
-		workspaces:
-			workspaces === null || workspaces === undefined ? null : strings(workspaces, "workspaces"),
-		created_at: text(token.created_at, "created_at"),
-		expires_at: text(token.expires_at, "expires_at"),
-		last_used_at: optionalText(token.last_used_at, "last_used_at"),
-	};
-}
-
-export interface ConfirmOptions {
-	readonly password: boolean;
-	readonly totp: boolean;
-	readonly passkeys: readonly PasskeyInfo[];
-	readonly passkey: unknown;
-}
+const ConfirmOptions = object("confirmation options", {
+	password: flag("password"),
+	totp: flag("totp"),
+	passkeys: list("passkeys", PasskeyInfo),
+	passkey: z._default(z.unknown(), null),
+});
+export type ConfirmOptions = Answer<typeof ConfirmOptions>;
 
 export async function getConfirmOptions(): Promise<ConfirmOptions> {
-	const body = object(
+	return read(
+		ConfirmOptions,
 		await request("/auth/account/confirm/options", { method: "POST", body: {} }),
-		"confirmation options",
 	);
-	const passkey = body.passkey;
-	return {
-		password: flag(body.password, "password"),
-		totp: flag(body.totp, "totp"),
-		passkeys: list(body.passkeys, "passkeys").map(parsePasskey),
-		passkey: passkey === null || passkey === undefined ? null : passkey,
-	};
 }
 
 export async function confirmWithPassword(password: string, code: string): Promise<void> {
@@ -560,67 +463,14 @@ export async function confirmWithPasskey(credential: unknown): Promise<void> {
 	});
 }
 
-function parseAIProgram(value: unknown): AIProgramInfo {
-	const body = object(value, "ai program");
-	return {
-		key: text(body.key, "ai program key"),
-		name: text(body.name, "ai program name"),
-		steps: list(body.steps, "ai program steps").map((item) => {
-			const step = object(item, "ai program step");
-			return {
-				command: optionalText(step.command, "ai program step command"),
-				text: optionalText(step.text, "ai program step text"),
-			};
-		}),
-		note: optionalText(body.note, "ai program note"),
-	};
-}
-
-function parseAISetup(value: unknown): AISetupInfo {
-	const body = object(value, "ai setup");
-	return {
-		available: flag(body.available, "ai setup available"),
-		text: text(body.text, "ai setup text"),
-		address: text(body.address, "ai setup address"),
-		workspace: text(body.workspace, "ai setup workspace"),
-		hub: flag(body.hub, "ai setup hub"),
-		check_operation: text(body.check_operation, "ai setup check operation"),
-		programs: list(body.programs, "ai setup programs").map(parseAIProgram),
-	};
-}
-
 export async function getAccount(): Promise<Account> {
-	const body = object(await request("/auth/account"), "account");
-	const totp = object(body.totp, "totp");
-	return {
-		user: parseUser(body.user),
-		ai_setup: parseAISetup(body.ai_setup),
-		memberships: list(body.memberships, "memberships").map((item) => {
-			const membership = object(item, "membership");
-			return {
-				workspace: text(membership.workspace, "workspace"),
-				role: text(membership.role, "role"),
-			};
-		}),
-		passkeys: list(body.passkeys, "passkeys").map(parsePasskey),
-		has_password: flag(body.has_password, "has_password"),
-		recovery_codes_left: number(body.recovery_codes_left, "recovery_codes_left"),
-		totp: {
-			configured: flag(totp.configured, "totp configured"),
-			confirmed: flag(totp.confirmed, "totp confirmed"),
-		},
-		sessions: list(body.sessions, "sessions").map(parseSession),
-		tokens: list(body.tokens, "tokens").map(parseToken),
-		reads: strings(body.reads, "reads"),
-		manages: strings(body.manages, "manages"),
-		signed_in_with: optionalText(body.signed_in_with, "signed_in_with"),
-	};
+	return read(Account, await request("/auth/account"));
 }
 
 export async function registerPasskeyOptions(user: string): Promise<unknown> {
-	return object(
+	return read(
+		z.looseObject({}, "passkey options"),
 		await request("/auth/passkeys/register/options", { method: "POST", body: { user } }),
-		"passkey options",
 	);
 }
 
@@ -636,31 +486,32 @@ export async function verifyPasskeyRegistration(
 }
 
 export async function changePassword(newPassword: string): Promise<number> {
-	const body = object(
+	const body = read(
+		object("password change", { ended_sessions: number("ended_sessions") }),
 		await request("/auth/account/password", {
 			method: "POST",
 			body: { new_password: newPassword },
 		}),
-		"password change",
 	);
-	return number(body.ended_sessions, "ended_sessions");
+	return body.ended_sessions;
 }
+
+const TotpSetup = object("second factor setup", {
+	secret: text("secret"),
+	recovery_codes: texts("recovery codes"),
+});
 
 export async function startTotpSetup(): Promise<{
 	secret: string;
 	recovery_codes: readonly string[];
 }> {
-	const body = object(
+	return read(
+		TotpSetup,
 		await request("/auth/account/totp/setup", {
 			method: "POST",
 			body: {},
 		}),
-		"second factor setup",
 	);
-	return {
-		secret: text(body.secret, "secret"),
-		recovery_codes: strings(body.recovery_codes, "recovery codes"),
-	};
 }
 
 export async function confirmTotp(code: string): Promise<void> {
@@ -668,36 +519,35 @@ export async function confirmTotp(code: string): Promise<void> {
 }
 
 export async function startAddPassword(): Promise<{ secret: string }> {
-	const body = object(
+	return read(
+		object("password setup", { secret: text("secret") }),
 		await request("/auth/account/password/setup", {
 			method: "POST",
 			body: {},
 		}),
-		"password setup",
 	);
-	return { secret: text(body.secret, "secret") };
 }
 
 export async function confirmAddPassword(
 	password: string,
 	code: string,
 ): Promise<readonly string[]> {
-	const body = object(
+	const body = read(
+		object("password confirmation", { recovery_codes: texts("recovery codes") }),
 		await request("/auth/account/password/confirm", {
 			method: "POST",
 			body: { password, code },
 		}),
-		"password confirmation",
 	);
-	return strings(body.recovery_codes, "recovery codes");
+	return body.recovery_codes;
 }
 
 export async function endOtherSessions(): Promise<number> {
-	const body = object(
+	const body = read(
+		object("sign out others", { ended_sessions: number("ended_sessions") }),
 		await request("/auth/account/sessions/sign-out-others", { method: "POST", body: {} }),
-		"sign out others",
 	);
-	return number(body.ended_sessions, "ended_sessions");
+	return body.ended_sessions;
 }
 
 export async function revokeSession(id: string): Promise<void> {
@@ -710,14 +560,7 @@ export async function createToken(input: {
 	workspaces: readonly string[] | null;
 	expires_at: string | null;
 }): Promise<TokenIssued> {
-	const body = object(
-		await request("/auth/account/tokens", { method: "POST", body: input }),
-		"token",
-	);
-	return {
-		token: text(body.token, "token"),
-		access_token: parseToken(body.access_token),
-	};
+	return read(TokenIssued, await request("/auth/account/tokens", { method: "POST", body: input }));
 }
 
 export async function revokeToken(id: string): Promise<void> {
@@ -725,13 +568,13 @@ export async function revokeToken(id: string): Promise<void> {
 }
 
 export async function removePasskey(credentialId: string): Promise<boolean> {
-	const body = object(
+	const body = read(
+		object("passkey removal", { signed_out: flag("signed_out") }),
 		await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
 			method: "DELETE",
 		}),
-		"passkey removal",
 	);
-	return flag(body.signed_out, "signed_out");
+	return body.signed_out;
 }
 
 export async function renamePasskey(credentialId: string, name: string): Promise<void> {
@@ -742,18 +585,11 @@ export async function renamePasskey(credentialId: string, name: string): Promise
 }
 
 export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {
-	const body = object(await request("/auth/account/oauth/grants"), "connected programs");
-	return list(body.grants, "grants").map((item) => {
-		const grant = object(item, "connected program");
-		return {
-			id: text(grant.id, "program id"),
-			client_name: text(grant.client_name, "program name"),
-			workspace: text(grant.workspace, "workspace"),
-			scopes: strings(grant.scopes, "scopes"),
-			created_at: text(grant.created_at, "created_at"),
-			last_used_at: optionalText(grant.last_used_at, "last_used_at"),
-		};
-	});
+	const body = read(
+		object("connected programs", { grants: list("grants", OAuthGrantInfo) }),
+		await request("/auth/account/oauth/grants"),
+	);
+	return body.grants;
 }
 
 export async function revokeOAuthGrant(id: string): Promise<void> {
@@ -761,20 +597,7 @@ export async function revokeOAuthGrant(id: string): Promise<void> {
 }
 
 export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
-	const body = object(
-		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`),
-		"authorization request",
-	);
-	return {
-		client_name: text(body.client_name, "program name"),
-		redirect_host: text(body.redirect_host, "program host"),
-		local: flag(body.local, "local"),
-		workspaces: strings(body.workspaces, "workspaces"),
-		scopes: strings(body.scopes, "scopes"),
-		approved: flag(body.approved, "approved"),
-		workspace: optionalText(body.workspace, "workspace"),
-		refusal: optionalText(body.refusal, "refusal"),
-	};
+	return read(OAuthRequestInfo, await request(`/auth/oauth/requests/${encodeURIComponent(id)}`));
 }
 
 export interface OAuthAnswer {
@@ -784,130 +607,97 @@ export interface OAuthAnswer {
 	readonly expiresIn: number;
 }
 
+const OAuthAnswered = object("authorization answer", {
+	redirect_to: text("redirect address"),
+	expires_in: z._default(
+		z.number("how long the address works").check(z.nonnegative("how long the address works")),
+		0,
+	),
+});
+
 export async function answerOAuthRequest(
 	id: string,
 	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
 ): Promise<OAuthAnswer> {
-	const body = object(
+	const body = read(
+		OAuthAnswered,
 		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`, {
 			method: "POST",
 			body: input,
 		}),
-		"authorization answer",
 	);
-	return {
-		redirectTo: text(body.redirect_to, "redirect address"),
-		expiresIn:
-			body.expires_in === undefined ? 0 : count(body.expires_in, "how long the address works"),
-	};
-}
-
-function count(value: unknown, what: string): number {
-	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-		throw new PeopleError(`udl gave an unexpected answer (${what})`);
-	}
-	return value;
+	return { redirectTo: body.redirect_to, expiresIn: body.expires_in };
 }
 
 export async function getDevicePage(code: string): Promise<DevicePageInfo> {
-	const body = object(
+	return read(
+		DevicePageInfo,
 		await request(`/auth/oauth/device?user_code=${encodeURIComponent(code)}`),
-		"device sign-in",
 	);
-	return {
-		client_name: text(body.client_name, "program name"),
-		name: text(body.name, "device name"),
-		scopes: strings(body.scopes, "scopes"),
-		workspaces: strings(body.workspaces, "workspaces"),
-	};
 }
 
 export async function answerDevice(
 	code: string,
 	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
 ): Promise<string> {
-	const body = object(
+	const body = read(
+		object("device answer", { status: text("status") }),
 		await request("/auth/oauth/device", {
 			method: "POST",
 			body: { user_code: code, ...input },
 		}),
-		"device answer",
 	);
-	return text(body.status, "status");
+	return body.status;
 }
 
-export interface DeviceSignInStart {
-	readonly link: string;
-	readonly code: string;
-	readonly number: string;
-	readonly expires_at: string;
-	readonly url: string;
-}
+const DeviceSignInStart = object("device sign-in", {
+	link: text("link"),
+	code: text("code"),
+	number: text("number"),
+	expires_at: text("expiry"),
+	url: text("link"),
+});
+export type DeviceSignInStart = Answer<typeof DeviceSignInStart>;
 
-export interface DeviceSignInInspect {
-	readonly browser: string;
-	readonly address: string;
-	readonly asked_at: string;
-	readonly expires_at: string;
-	readonly numbers: readonly string[] | null;
-}
+const DeviceSignInInspect = object("device sign-in", {
+	browser: text("browser"),
+	address: text("address"),
+	asked_at: text("asked at"),
+	expires_at: text("expiry"),
+	numbers: optional(list("numbers", text("number"))),
+});
+export type DeviceSignInInspect = Answer<typeof DeviceSignInInspect>;
 
-export type DeviceSignInState =
-	| { readonly state: "pending" }
-	| { readonly state: "signed_in"; readonly user: string }
-	| { readonly state: "refused"; readonly message: string };
+const DeviceSignInState = z.discriminatedUnion(
+	"state",
+	[
+		z.object({ state: z.literal("pending") }),
+		z.object({ state: z.literal("signed_in"), user: text("user") }),
+		z.object({ state: z.literal("refused"), message: text("message") }),
+	],
+	"device sign-in state",
+);
+export type DeviceSignInState = Answer<typeof DeviceSignInState>;
 
 export async function startDeviceSignIn(): Promise<DeviceSignInStart> {
-	const body = object(
-		await request("/auth/device/start", { method: "POST", body: {} }),
-		"device sign-in",
-	);
-	return {
-		link: text(body.link, "link"),
-		code: text(body.code, "code"),
-		number: text(body.number, "number"),
-		expires_at: text(body.expires_at, "expiry"),
-		url: text(body.url, "link"),
-	};
+	return read(DeviceSignInStart, await request("/auth/device/start", { method: "POST", body: {} }));
 }
 
 export async function deviceSignInStatus(): Promise<DeviceSignInState> {
-	const body = object(
+	return read(
+		DeviceSignInState,
 		await request("/auth/device/status", { method: "POST", body: {} }),
-		"device sign-in state",
 	);
-	const state = text(body.state, "device sign-in state");
-	if (state === "pending") {
-		return { state: "pending" };
-	}
-	if (state === "signed_in") {
-		return { state: "signed_in", user: text(body.user, "user") };
-	}
-	if (state === "refused") {
-		return { state: "refused", message: text(body.message, "message") };
-	}
-	throw new PeopleError("udl gave an unexpected answer (device sign-in state)");
 }
 
 export async function inspectDeviceSignIn(given: {
 	link?: string;
 	code?: string;
 }): Promise<DeviceSignInInspect> {
-	const body = object(
+	return read(
+		DeviceSignInInspect,
 		await request("/auth/device/inspect", { method: "POST", body: given }),
-		"device sign-in",
 	);
-	const numbers = body.numbers;
-	return {
-		browser: text(body.browser, "browser"),
-		address: text(body.address, "address"),
-		asked_at: text(body.asked_at, "asked at"),
-		expires_at: text(body.expires_at, "expiry"),
-		numbers:
-			numbers === null || numbers === undefined
-				? null
-				: list(numbers, "numbers").map((one) => text(one, "number")),
-	};
 }
 
 export async function answerDeviceSignIn(given: {
@@ -916,51 +706,35 @@ export async function answerDeviceSignIn(given: {
 	number?: string;
 	allow: boolean;
 }): Promise<boolean> {
-	const body = object(
+	const body = read(
+		object("device sign-in answer", { approved: flag("approved") }),
 		await request("/auth/device/approve", { method: "POST", body: given }),
-		"device sign-in answer",
 	);
-	return flag(body.approved, "approved");
+	return body.approved;
 }
 
-export interface AccessNoticeInfo {
-	readonly id: string;
-	readonly what: string;
-	readonly workspace: string | null;
-	readonly by: string;
-	readonly at: string;
-	readonly seen: boolean;
-}
+const AccessNoticeInfo = object("access notice", {
+	id: text("id"),
+	what: text("what"),
+	workspace: optional(text("workspace")),
+	by: text("by"),
+	at: text("at"),
+	seen: flag("seen"),
+});
+export type AccessNoticeInfo = Answer<typeof AccessNoticeInfo>;
 
-export interface AccessNotices {
-	readonly notices: readonly AccessNoticeInfo[];
-	readonly unseen: number;
-}
+const AccessNotices = object("access notices", {
+	notices: list("notices", AccessNoticeInfo),
+	unseen: number("unseen"),
+});
+export type AccessNotices = Answer<typeof AccessNotices>;
 
-function parseAccessNotice(value: unknown): AccessNoticeInfo {
-	const notice = object(value, "access notice");
-	return {
-		id: text(notice.id, "id"),
-		what: text(notice.what, "what"),
-		workspace: optionalText(notice.workspace, "workspace"),
-		by: text(notice.by, "by"),
-		at: text(notice.at, "at"),
-		seen: flag(notice.seen, "seen"),
-	};
-}
+const SeenNotices = object("seen notices", { marked: number("marked"), unseen: number("unseen") });
 
 export async function getAccessNotices(): Promise<AccessNotices> {
-	const body = object(await request("/hub/notices"), "access notices");
-	return {
-		notices: list(body.notices, "notices").map(parseAccessNotice),
-		unseen: number(body.unseen, "unseen"),
-	};
+	return read(AccessNotices, await request("/hub/notices"));
 }
 
 export async function markAccessNoticesSeen(): Promise<{ marked: number; unseen: number }> {
-	const body = object(
-		await request("/hub/notices/seen", { method: "POST", body: {} }),
-		"seen notices",
-	);
-	return { marked: number(body.marked, "marked"), unseen: number(body.unseen, "unseen") };
+	return read(SeenNotices, await request("/hub/notices/seen", { method: "POST", body: {} }));
 }

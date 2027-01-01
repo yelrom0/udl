@@ -1,13 +1,13 @@
 /**
- * The blocks udl's answers are read with (45.48), on Zod. Reading is lenient: a field that is
+ * The blocks udl's answers are read with (45.48, 45.49), on Zod. Reading is lenient: a field that is
  * missing, or is something else than it should be, becomes an empty one, and a field the page
  * doesn't know is left out. So a page never goes blank because udl is newer or older than it is.
  *
  * Nothing here refuses a value: `parse` always answers. A shape's type is `Read<typeof …>`.
  */
 
-import type { JsonObject } from "@udl/ui-sdk";
 import * as z from "zod/mini";
+import type { JsonObject, JsonValue } from "./index";
 
 // (udl's page rules allow no generated code. Zod's full package tries it to read objects faster;
 // `zod/mini` doesn't, and this keeps it so.)
@@ -15,6 +15,17 @@ z.config({ jitless: true });
 
 /** What a schema reads. */
 export type Read<Schema extends z.core.$ZodType> = z.output<Schema>;
+
+/** What a schema reads, read-only all the way down. JSON that is kept as it came stays as it is:
+ * it is another reader's. */
+export type Answer<Schema extends z.core.$ZodType> = Still<z.output<Schema>>;
+type Still<Value> = JsonValue extends Value
+	? Value
+	: Value extends readonly (infer One)[]
+		? readonly Still<One>[]
+		: Value extends object
+			? { readonly [Name in keyof Value]: Still<Value[Name]> }
+			: Value;
 
 /** `Value`, where one that isn't read from udl (a page makes it, or a test) may leave `Names` out. */
 export type MayOmit<Value, Names extends keyof Value> = Omit<Value, Names> &
@@ -78,11 +89,28 @@ export const wordOr = <const Words extends readonly string[]>(
 /** An object, kept as it came, or an empty one. */
 export const jsonObject = z.catch(z.custom<JsonObject>(isObject), () => ({}));
 
+/** JSON, kept as it came (null when nothing was sent): what it holds is another reader's. */
+export const anyJson = z.pipe(
+	z.transform((value: unknown) => value ?? null),
+	z.custom<JsonValue>(() => true),
+);
+
+/** JSON, kept as it came, or nothing: for a field that is only there when it was sent. */
+export const jsonIfSent = z.optional(z.custom<JsonValue>(() => true));
+
 /** A list of what `one` reads, or an empty one. */
 export const list = <One extends z.core.$ZodType>(one: One) => {
 	const all = z.array(one);
 	return z.transform((value: unknown): readonly z.output<One>[] =>
 		Array.isArray(value) ? z.parse(all, value) : [],
+	);
+};
+
+/** A list of what `one` reads, without the items that it reads as null, or an empty one. */
+export const some = <One extends z.core.$ZodType>(one: One) => {
+	const all = list(one);
+	return z.transform((value: unknown): readonly NonNullable<z.output<One>>[] =>
+		z.parse(all, value).filter((read) => read !== null && read !== undefined),
 	);
 };
 
@@ -104,6 +132,19 @@ export const record = <One extends z.core.$ZodType>(one: One) => {
 		(value: unknown): Readonly<z.output<typeof all>> => z.parse(all, objectOf(value)),
 	);
 };
+
+/** An object by its keys, without the ones that `one` reads as null, or an empty one. */
+export const someByKey = <One extends z.core.$ZodType>(one: One) =>
+	z.transform((value: unknown): Readonly<Record<string, NonNullable<z.output<One>>>> => {
+		const found: Record<string, NonNullable<z.output<One>>> = {};
+		for (const [key, item] of Object.entries(objectOf(value))) {
+			const read = z.parse(one, item);
+			if (read !== null && read !== undefined) {
+				found[key] = read;
+			}
+		}
+		return found;
+	});
 
 /** An object with these fields, each of them always there. */
 export const shape = <Fields extends z.core.$ZodLooseShape>(fields: Fields) => {

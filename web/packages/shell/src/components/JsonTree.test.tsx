@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { asText, JsonTree } from "./JsonTree";
+import { JsonTree, printed } from "./JsonTree";
 
 describe("JsonTree", () => {
 	it("shows the value as indented JSON", () => {
@@ -25,13 +25,13 @@ describe("JsonTree", () => {
 		const circular: Record<string, unknown> = {};
 		circular.self = circular;
 
-		expect(asText(circular)).toBe("(not printable as JSON)");
+		expect(printed(circular)).toBe("(not printable as JSON)");
 		render(<JsonTree value={circular} />);
 		expect(screen.getByText("(not printable as JSON)")).toBeTruthy();
 	});
 
 	it("prints undefined as null, as JSON does", () => {
-		expect(asText(undefined)).toBe("null");
+		expect(printed(undefined)).toBe("null");
 	});
 
 	it("has no label when it is not given one", () => {

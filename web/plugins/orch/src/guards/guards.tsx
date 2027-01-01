@@ -1,47 +1,99 @@
 import { TextBox } from "@udl/ui";
-import type { JsonObject, JsonValue, RouteProps, UIContext } from "@udl/ui-sdk";
+import {
+	isJsonObject,
+	type JsonObject,
+	type JsonValue,
+	type RouteProps,
+	type UIContext,
+} from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import {
+	anyJson,
+	count,
+	filled,
+	flag,
+	jsonObject,
+	list,
+	made,
+	onUnlessOff,
+	type Read,
+	record,
+	shape,
+	some,
+	someByKey,
+	text,
+	wordOr,
+} from "@udl/ui-sdk/read";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { ago } from "../inbox/ago";
-import { asArray, asFlag, asObject, asText, messageOf } from "../json";
+import { messageOf } from "../json";
 import { Page, Said } from "../page";
 import { parseCommand, quoteCommand } from "./shell";
 
-/** One guard, as the page reads it from `orch_list_guards`. */
-interface GuardView {
-	readonly command: readonly string[];
-	readonly title: string;
-	readonly on: "push" | "request";
-	readonly required: boolean;
-	readonly enabled: boolean;
-	readonly paths: readonly string[];
-	readonly step: number;
-	readonly within: number | null;
-	readonly memory: number | null;
-	readonly env: Readonly<Record<string, string>>;
-	readonly run_in: "host" | "container";
-	readonly image: string | null;
-	readonly containerfile: string | null;
-	readonly services: JsonObject;
-}
+/** On, unless it was sent as something else than true. */
+const switchedOn = made(anyJson, (value) => value === null || value === true);
 
-interface LastView {
-	readonly state: string;
-	readonly when: string | null;
-	readonly seconds: number | null;
-	readonly task: string | null;
-}
+/** One guard, as `orch_list_guards` sends it. One without a command isn't a guard. */
+const Guard = made(
+	shape({
+		command: list(text),
+		title: text,
+		on: wordOr(["push", "request"], "push"),
+		required: switchedOn,
+		enabled: switchedOn,
+		paths: some(filled),
+		step: count,
+		within: count,
+		memory: count,
+		env: record(text),
+		run_in: wordOr(["host", "container"], "host"),
+		image: filled,
+		containerfile: filled,
+		services: jsonObject,
+	}),
+	(guard) => (guard.command.length === 0 ? null : { ...guard, step: guard.step ?? 1 }),
+);
+type GuardView = NonNullable<Read<typeof Guard>>;
 
-interface AnswerView {
-	readonly project: string;
-	readonly repo: string | null;
-	readonly guards: Readonly<Record<string, GuardView | "off">>;
-	readonly defaults: Readonly<Record<string, GuardView>>;
-	readonly defaultsProblem: string | null;
-	readonly last: Readonly<Record<string, LastView>>;
-	readonly mayChange: boolean;
-}
+/** What a guard's last run said. One without a state never ran. */
+const Last = made(shape({ state: text, when: filled, seconds: count, task: filled }), (last) =>
+	last.state === "" ? null : last,
+);
+
+type LastView = NonNullable<Read<typeof Last>>;
+
+/** What `orch_list_guards` answers. */
+const Answer = made(
+	shape({
+		project: text,
+		repo: filled,
+		guards: someByKey(
+			made(anyJson, (value) => (value === "off" ? ("off" as const) : Guard.parse(value))),
+		),
+		defaults: someByKey(Guard),
+		defaults_problem: filled,
+		last: someByKey(Last),
+		may_change: onUnlessOff,
+	}),
+	({ defaults_problem: defaultsProblem, may_change: mayChange, ...answer }) => ({
+		...answer,
+		defaultsProblem,
+		mayChange,
+	}),
+);
+type AnswerView = Read<typeof Answer>;
+
+/** What `orch_check_guard_image` answers. */
+const ImageCheck = shape({ newer: flag, problem: filled });
+
+/** A list of projects, and a project's repositories, by their names. */
+const Projects = shape({ projects: some(made(shape({ name: filled }), ({ name }) => name)) });
+const Repos = shape({
+	repos: list(
+		made(shape({ name: text, title: text }), ({ name, title }) => ({ name, title: title || name })),
+	),
+});
 
 interface RepoInfo {
 	readonly name: string;
@@ -75,90 +127,6 @@ interface Draft {
 	image: string;
 	containerfile: string;
 	services: string;
-}
-
-function guardOf(value: JsonValue | undefined): GuardView | null {
-	const one = asObject(value);
-	const command = asArray(one.command)
-		.map((part) => asText(part))
-		.filter((part, _index, all) => all.length > 0 || part !== "");
-	if (command.length === 0) {
-		return null;
-	}
-	const env: Record<string, string> = {};
-	for (const [key, item] of Object.entries(asObject(one.env))) {
-		env[key] = asText(item);
-	}
-	return {
-		command,
-		title: asText(one.title),
-		on: asText(one.on) === "request" ? "request" : "push",
-		required: asFlag(one.required ?? true),
-		enabled: asFlag(one.enabled ?? true),
-		paths: asArray(one.paths)
-			.map((part) => asText(part))
-			.filter((part) => part !== ""),
-		step: typeof one.step === "number" ? one.step : 1,
-		within: typeof one.within === "number" ? one.within : null,
-		memory: typeof one.memory === "number" ? one.memory : null,
-		env,
-		run_in: asText(one.run_in) === "container" ? "container" : "host",
-		image: asText(one.image) || null,
-		containerfile: asText(one.containerfile) || null,
-		services: asObject(one.services),
-	};
-}
-
-function lastOf(value: JsonValue | undefined): LastView | null {
-	const one = asObject(value);
-	const state = asText(one.state);
-	if (state === "") {
-		return null;
-	}
-	return {
-		state,
-		when: asText(one.when) || null,
-		seconds: typeof one.seconds === "number" ? one.seconds : null,
-		task: asText(one.task) || null,
-	};
-}
-
-function answerOf(value: JsonValue | undefined): AnswerView {
-	const one = asObject(value);
-	const guards: Record<string, GuardView | "off"> = {};
-	for (const [name, raw] of Object.entries(asObject(one.guards))) {
-		if (raw === "off") {
-			guards[name] = "off";
-			continue;
-		}
-		const guard = guardOf(raw);
-		if (guard !== null) {
-			guards[name] = guard;
-		}
-	}
-	const defaults: Record<string, GuardView> = {};
-	for (const [name, raw] of Object.entries(asObject(one.defaults))) {
-		const guard = guardOf(raw);
-		if (guard !== null) {
-			defaults[name] = guard;
-		}
-	}
-	const last: Record<string, LastView> = {};
-	for (const [name, raw] of Object.entries(asObject(one.last))) {
-		const found = lastOf(raw);
-		if (found !== null) {
-			last[name] = found;
-		}
-	}
-	return {
-		project: asText(one.project),
-		repo: asText(one.repo) || null,
-		guards,
-		defaults,
-		defaultsProblem: asText(one.defaults_problem) || null,
-		last,
-		mayChange: one.may_change !== false,
-	};
 }
 
 function draftOf(
@@ -253,16 +221,16 @@ function guardBody(draft: Draft): JsonObject {
 		}
 	}
 	if (draft.runIn === "container" && draft.services.trim() !== "") {
-		let parsed: unknown;
+		let typed: JsonValue;
 		try {
-			parsed = JSON.parse(draft.services);
+			typed = anyJson.parse(JSON.parse(draft.services));
 		} catch (caught) {
 			throw new Error(`Services: ${messageOf(caught)}`);
 		}
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		if (!isJsonObject(typed)) {
 			throw new Error("Services must be a JSON object");
 		}
-		body.services = parsed as JsonObject;
+		body.services = typed;
 	}
 	if (draft.within.trim() !== "") {
 		const within = Number(draft.within);
@@ -666,18 +634,12 @@ function GuardRow({
 									void (async () => {
 										setBusy(true);
 										try {
-											const answer = asObject(
-												await ctx.call("orch_check_guard_image", {
-													project,
-													...(repo === null ? {} : { repo }),
-													name,
-												}),
-											);
-											const problem = asText(answer.problem);
-											setImageCheck({
-												newer: asFlag(answer.newer),
-												problem: problem === "" ? null : problem,
+											const answer = await ctx.call("orch_check_guard_image", {
+												project,
+												...(repo === null ? {} : { repo }),
+												name,
 											});
+											setImageCheck(ImageCheck.parse(answer));
 										} catch (error) {
 											setImageCheck({ newer: false, problem: messageOf(error) });
 										} finally {
@@ -781,9 +743,7 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 		void (async () => {
 			try {
 				const listed = await ctx.call("orch_list_projects", {});
-				const names = asArray(asObject(listed).projects)
-					.map((one) => asText(asObject(one).name))
-					.filter((name) => name !== "");
+				const names = Projects.parse(listed).projects;
 				setProjects(names);
 				if (search.project !== undefined && search.project !== "") {
 					setProject(search.project);
@@ -806,11 +766,8 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 			if (seq !== loadSeq.current) {
 				return;
 			}
-			const repoList = asArray(asObject(info).repos).map((one) => ({
-				name: asText(asObject(one).name),
-				title: asText(asObject(one).title) || asText(asObject(one).name),
-			}));
-			const own = answerOf(await ctx.call("orch_list_guards", { project }));
+			const repoList = Repos.parse(info).repos;
+			const own = Answer.parse(await ctx.call("orch_list_guards", { project }));
 			if (seq !== loadSeq.current) {
 				return;
 			}
@@ -818,7 +775,7 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 			const views: RepoView[] = [];
 			for (const repo of repoList) {
 				try {
-					const answer = answerOf(
+					const answer = Answer.parse(
 						await ctx.call("orch_list_guards", { project, repo: repo.name, defaults: true }),
 					);
 					if (seq !== loadSeq.current) {

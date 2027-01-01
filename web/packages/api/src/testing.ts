@@ -1,3 +1,4 @@
+import * as z from "zod/mini";
 import {
 	createUdlClient,
 	type PathParams,
@@ -59,7 +60,7 @@ export class FakeUdl {
 		const request = new Request(input, init);
 		const { id, params } = this.route(request);
 		const text = await request.text();
-		const body: unknown = text === "" ? undefined : JSON.parse(text);
+		const body = text === "" ? undefined : z.parse(z.unknown(), JSON.parse(text));
 		this.calls.push({ id, body, params });
 		const handler = this.handlers.get(id);
 		if (!handler) throw new Error(`FakeUdl has no handler for ${id}`);

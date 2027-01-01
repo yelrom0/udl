@@ -10,16 +10,15 @@ export interface ErrorCardProps {
 
 /** What to show for `error`: udl's message and hint, or the error's own message. */
 export function describe(error: unknown): { message: string; hint: string | null } {
+	const info = typeof error === "object" && error !== null && "info" in error ? error.info : null;
 	if (
-		typeof error === "object" &&
-		error !== null &&
-		"info" in error &&
-		typeof (error as { info?: { message?: unknown; hint?: unknown } }).info === "object"
+		typeof info === "object" &&
+		info !== null &&
+		"message" in info &&
+		typeof info.message === "string"
 	) {
-		const info = (error as { info: { message?: unknown; hint?: unknown } }).info;
-		if (typeof info.message === "string") {
-			return { message: info.message, hint: typeof info.hint === "string" ? info.hint : null };
-		}
+		const hint = "hint" in info && typeof info.hint === "string" ? info.hint : null;
+		return { message: info.message, hint };
 	}
 	if (error instanceof Error) {
 		return { message: error.message, hint: null };

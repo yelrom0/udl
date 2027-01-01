@@ -10,7 +10,7 @@ export interface JsonTreeProps {
 }
 
 /** The value as indented JSON, or what could not be printed as one. */
-export function asText(value: unknown): string {
+export function printed(value: unknown): string {
 	try {
 		return JSON.stringify(value, null, 2) ?? "null";
 	} catch {
@@ -25,7 +25,7 @@ export function JsonTree({ value, label }: JsonTreeProps) {
 			{label === undefined ? null : (
 				<figcaption className="mb-1 text-xs opacity-60">{label}</figcaption>
 			)}
-			<pre className="overflow-x-auto rounded-box bg-base-200 p-3 text-xs">{asText(value)}</pre>
+			<pre className="overflow-x-auto rounded-box bg-base-200 p-3 text-xs">{printed(value)}</pre>
 		</figure>
 	);
 }

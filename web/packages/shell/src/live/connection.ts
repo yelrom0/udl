@@ -8,6 +8,8 @@
  * the connection state the navbar shows.
  */
 
+import { anyJson, shape, textOrNull } from "@udl/ui-sdk/read";
+import * as z from "zod/mini";
 import { publishChange, publishChangeReload } from "../plugins/changes";
 import { publishEvent } from "../plugins/events";
 import { clear, pushEvent, setConnection, setJob, setRun } from "../stores/live";
@@ -205,30 +207,17 @@ function parse(data: unknown): unknown {
 		return data;
 	}
 	try {
-		return JSON.parse(data);
+		return z.parse(anyJson, JSON.parse(data));
 	} catch {
 		return data;
 	}
 }
 
-/** The id of the job an event is about (a `JobEvent` names it as `job.id`). */
-function jobIdOf(data: unknown): string | null {
-	if (typeof data === "object" && data !== null && "job" in data) {
-		const job = data.job;
-		if (typeof job === "object" && job !== null && "id" in job && typeof job.id === "string") {
-			return job.id;
-		}
-	}
-	return null;
-}
+/** What a run's event names: the run (udl sends its models' JSON). */
+const RunEvent = shape({ id: textOrNull });
 
-/** The id of a run, when what came is one (udl sends its models' JSON). */
-function idOf(data: unknown): string | null {
-	if (typeof data === "object" && data !== null && "id" in data && typeof data.id === "string") {
-		return data.id;
-	}
-	return null;
-}
+/** What a download's event names: its job (a `JobEvent` names it as `job.id`). */
+const JobEvent = shape({ job: RunEvent });
 
 /** The page's live connection: what to stop, and a download's stream to follow. */
 export interface Live {
@@ -252,7 +241,7 @@ export function startLive(options: LiveOptions = {}): Live {
 			return;
 		}
 		if (name === "run") {
-			const id = idOf(data);
+			const { id } = RunEvent.parse(data);
 			if (id !== null) {
 				setRun(id, data);
 			}
@@ -280,7 +269,7 @@ export function startLive(options: LiveOptions = {}): Live {
 			const path = `/downloads/${id}/events`;
 			connection.watch(path, JOB_TYPES, (name, data) => {
 				setJob(id, { name, at: now(), data });
-				if (JOB_ENDS.includes(name) && jobIdOf(data) === id) {
+				if (JOB_ENDS.includes(name) && JobEvent.parse(data).job.id === id) {
 					// (The job is over and the server closed the stream: reconnecting to it would
 					// be a request a second for a download that is finished.)
 					connection.stop(path);

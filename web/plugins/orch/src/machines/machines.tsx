@@ -11,6 +11,7 @@
  */
 
 import type { JsonObject, JsonValue, OperationViewProps, UIContext } from "@udl/ui-sdk";
+import { list, type Read, shape, text } from "@udl/ui-sdk/read";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type HarnessState,
@@ -27,67 +28,37 @@ import { localTime, stateWords } from "../task/tests";
 type Act = (name: string, request: JsonObject) => Promise<void>;
 
 /** One gate job as a host's card shows it (63.5). */
-interface HostJob {
-	readonly id: string;
-	readonly task: string;
-	readonly agent: string;
-	readonly check: string;
-	readonly state: string;
-	readonly queued_at: string;
-	readonly why: string;
-}
+const HostJob = shape({
+	id: text,
+	task: text,
+	agent: text,
+	check: text,
+	state: text,
+	queued_at: text,
+	why: text,
+});
+type HostJob = Read<typeof HostJob>;
 
 /** One found test as a host's card shows it (63.5, 63.8). */
-interface HostTest {
-	readonly id: string;
-	readonly host: string;
-	readonly task: string;
-	readonly name: string;
-	readonly command: string;
-	readonly agent: string;
-}
+const HostTest = shape({
+	id: text,
+	host: text,
+	task: text,
+	name: text,
+	command: text,
+	agent: text,
+});
+type HostTest = Read<typeof HostTest>;
 
+/** What `orch_gates` and `orch_list_tests` answer. */
+const HostJobs = shape({ items: list(HostJob) });
+const HostTests = shape({ items: list(HostTest) });
+
+/** The jobs that wait or run. */
 function hostJobsOf(value: JsonValue | undefined): HostJob[] {
-	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
-		string,
-		unknown
-	>;
-	const items = Array.isArray(answer.items) ? answer.items : [];
-	return items
-		.map((raw) => {
-			const one = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-			const text = (field: unknown): string => (typeof field === "string" ? field : "");
-			return {
-				id: text(one.id),
-				task: text(one.task),
-				agent: text(one.agent),
-				check: text(one.check),
-				state: text(one.state),
-				queued_at: text(one.queued_at),
-				why: text(one.why),
-			};
-		})
-		.filter((one) => one.state === "waiting" || one.state === "running");
-}
-
-function hostTestsOf(value: unknown): HostTest[] {
-	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
-		string,
-		unknown
-	>;
-	const items = Array.isArray(answer.items) ? answer.items : [];
-	return items.map((raw) => {
-		const one = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-		const text = (field: unknown): string => (typeof field === "string" ? field : "");
-		return {
-			id: text(one.id),
-			host: text(one.host),
-			task: text(one.task),
-			name: text(one.name),
-			command: text(one.command),
-			agent: text(one.agent),
-		};
-	});
+	return HostJobs.parse(value).items.filter(
+		(one) => one.state === "waiting" || one.state === "running",
+	);
 }
 
 /** One harness's line in its host's card. */
@@ -271,7 +242,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	const [busy, setBusy] = useState<string | null>(null);
 	const [signIn, setSignIn] = useState<SignInReport | null>(null);
 	const [jobs, setJobs] = useState<Record<string, HostJob[]>>({});
-	const [tests, setTests] = useState<HostTest[]>([]);
+	const [tests, setTests] = useState<readonly HostTest[]>([]);
 	const reads = useRef<ReturnType<typeof coalesced> | null>(null);
 	const closeRelay = useCallback(() => setSignIn(null), []);
 
@@ -291,24 +262,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 		setJobs(Object.fromEntries(listed));
 		try {
 			const found = await ctx.call("orch_list_tests", { limit: 50 });
-			const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
-				string,
-				unknown
-			>;
-			const items = Array.isArray(raw.items) ? raw.items : [];
-			const hostsOfTests = new Map<string, HostTest[]>();
-			for (const item of items) {
-				const one = (typeof item === "object" && item !== null ? item : {}) as Record<
-					string,
-					unknown
-				>;
-				const host = typeof one.host === "string" ? one.host : "";
-				const parsed = hostTestsOf({ items: [one] })[0];
-				if (parsed !== undefined) {
-					hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
-				}
-			}
-			setTests([...hostsOfTests.values()].flat());
+			setTests(HostTests.parse(found).items);
 		} catch {
 			setTests([]);
 		}

@@ -2,14 +2,17 @@
  * (45.22), read from the project's repositories. */
 
 import type { UIContext } from "@udl/ui-sdk";
+import { made, type Read, shape, some, text } from "@udl/ui-sdk/read";
 import { useEffect, useState } from "react";
-import { asArray, asObject, asText } from "./json";
 
 /** One repository of a project: its name within it and its GitHub slug. */
-export interface RepoOption {
-	readonly name: string;
-	readonly github: string;
-}
+const Repo = made(shape({ name: text, github: text }), (repo) =>
+	repo.name === "" || repo.github === "" ? null : repo,
+);
+export type RepoOption = NonNullable<Read<typeof Repo>>;
+
+/** What `orch_get_project` says of its repositories. */
+const ProjectRepos = shape({ repos: some(Repo) });
 
 const loads = new WeakMap<UIContext, Map<string, Promise<readonly RepoOption[]>>>();
 
@@ -25,18 +28,7 @@ function loadRepos(ctx: UIContext, project: string): Promise<readonly RepoOption
 	}
 	const loading = ctx
 		.call("orch_get_project", { name: project })
-		.then((answer) => {
-			const repos: RepoOption[] = [];
-			for (const raw of asArray(asObject(answer).repos)) {
-				const one = asObject(raw);
-				const name = asText(one.name);
-				const github = asText(one.github);
-				if (name !== "" && github !== "") {
-					repos.push({ name, github });
-				}
-			}
-			return repos;
-		})
+		.then((answer) => ProjectRepos.parse(answer).repos)
 		.catch(() => {
 			byProject.delete(project);
 			return [];

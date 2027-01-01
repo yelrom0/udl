@@ -4,6 +4,7 @@
  * (for `system`, what the browser says the system is).
  */
 
+import { stored, wordOr } from "@udl/ui-sdk/read";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
@@ -23,10 +24,9 @@ export function systemTheme(): "light" | "dark" {
 
 function initial(): Theme {
 	try {
-		const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? "null");
-		return isTheme(saved) ? saved : "system";
+		return stored(localStorage.getItem(KEY), wordOr(THEMES, "system")) ?? "system";
 	} catch {
-		// (Storage that cannot be read, or is not JSON: the system's theme.)
+		// (Storage that cannot be read: the system's theme.)
 		return "system";
 	}
 }

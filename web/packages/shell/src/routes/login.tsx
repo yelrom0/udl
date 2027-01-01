@@ -5,7 +5,9 @@
  */
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { textIfSent } from "@udl/ui-sdk/read";
 import { useState } from "react";
+import * as z from "zod/mini";
 import { Logo } from "../components/Logo";
 import { DeviceSignInPanel } from "../people/anotherDevice";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
@@ -14,11 +16,14 @@ import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { SignInError, session, signIn } from "../stores/session";
 
+/** Where to go on to, and what to say first. */
+const LoginSearch = z.object({
+	next: textIfSent,
+	notice: z.catch(z.optional(z.literal("passkey-removed")), undefined),
+});
+
 export const Route = createFileRoute("/login")({
-	validateSearch: (search: Record<string, unknown>): { next?: string; notice?: string } => ({
-		...(typeof search.next === "string" ? { next: search.next } : {}),
-		...(search.notice === "passkey-removed" ? { notice: "passkey-removed" } : {}),
-	}),
+	validateSearch: LoginSearch,
 	beforeLoad: async ({ search }) => {
 		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
