@@ -1,12 +1,12 @@
 import { TextBox, type TextBoxHandle } from "@udl/ui";
-import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
-import { aboutLabel, subscribeDraft } from "../chatLink";
+import { aboutLabel, readDraft, subscribeDraft } from "../chatLink";
 import { useKeys } from "../hooks";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { messageOf } from "../json";
 import { Markdown } from "../markdown";
-import type { Mentionable, MentionRun, Note } from "../model";
+import { type Mentionable, type MentionRun, mentionablesOf, type Note } from "../model";
 import { Section } from "../sections";
 import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
@@ -47,25 +47,6 @@ export interface CommentsProps {
 	readonly project?: string | undefined;
 	/** The item's own text, for "Ask about this" (the page already has it). */
 	readonly spec?: string | undefined;
-}
-
-/** The answer of `orch_list_mentionable`, read as models for the picker. */
-export function mentionablesOf(value: JsonValue): readonly Mentionable[] {
-	return asArray(asObject(value).models).map((raw) => {
-		const one = asObject(raw);
-		const runner = asText(one.runner);
-		const provider = asText(one.provider);
-		const host = asText(one.host);
-		return {
-			name: asText(one.name),
-			kind: asText(one.kind, "model"),
-			runner: runner === "" ? null : runner,
-			provider: provider === "" ? null : provider,
-			host: host === "" ? null : host,
-			model: asText(one.model),
-			costs_money: typeof one.costs_money === "boolean" ? one.costs_money : null,
-		};
-	});
 }
 
 /** The source `@` reads on a page of the orch plugin: the models this person can use here, and
@@ -200,24 +181,15 @@ function replyLabel(author: string, text: string): string {
 }
 
 function loadDraft(item: string | undefined): LoadedDraft | null {
-	if (typeof localStorage === "undefined") return null;
-	const raw = localStorage.getItem(draftKey(item));
-	if (raw === null) return null;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const record = parsed as Record<string, unknown>;
-		const text = typeof record.text === "string" ? record.text : "";
-		const kind =
-			typeof record.kind === "string" && KINDS.includes(record.kind) ? record.kind : "progress";
-		const replyTo = typeof record.reply_to === "string" ? record.reply_to : null;
-		const mentions = Array.isArray(record.mentions)
-			? record.mentions.filter((one): one is string => typeof one === "string").map(mentionFromName)
-			: [];
-		return { text, kind, replyTo, mentions };
-	} catch {
-		return null;
-	}
+	const kept = readDraft(item);
+	return (
+		kept && {
+			text: kept.text,
+			kind: KINDS.includes(kept.kind) ? kept.kind : "progress",
+			replyTo: kept.reply_to,
+			mentions: kept.mentions.map(mentionFromName),
+		}
+	);
 }
 
 /**

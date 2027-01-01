@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftKey, putInComment } from "../chatLink";
-import type { Mentionable, MentionRun, Note } from "../model";
+import { type Mentionable, type MentionRun, mentionablesOf, type Note } from "../model";
 import { fakeCtx } from "../testing/fake";
-import { Comments, type MentionSource, mentionablesOf } from "./comments";
+import { Comments, type MentionSource } from "./comments";
 
 afterEach(() => {
 	localStorage.clear();

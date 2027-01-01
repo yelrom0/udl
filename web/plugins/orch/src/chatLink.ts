@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { count, objectOrNull, onlyTexts, shape, stored, text, textOr, textOrNull } from "./read";
 import { basePath, scopedKey } from "./workspace";
 
 export const DRAFT_PREFIX = "udl-comments-draft:";
@@ -73,24 +74,12 @@ export function draftKey(item: string | undefined): string {
 	return scopedKey(`${DRAFT_PREFIX}${item ?? "page"}`);
 }
 
+const Draft = objectOrNull(
+	shape({ text, kind: textOr("progress"), reply_to: textOrNull, mentions: onlyTexts }),
+);
+
 export function readDraft(item: string | undefined): StoredDraft | null {
-	const raw = readItem(draftKey(item));
-	if (raw === null) return null;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const record = parsed as Record<string, unknown>;
-		return {
-			text: typeof record.text === "string" ? record.text : "",
-			kind: typeof record.kind === "string" ? record.kind : "progress",
-			reply_to: typeof record.reply_to === "string" ? record.reply_to : null,
-			mentions: Array.isArray(record.mentions)
-				? record.mentions.filter((one): one is string => typeof one === "string")
-				: [],
-		};
-	} catch {
-		return null;
-	}
+	return stored(readItem(draftKey(item)), Draft);
 }
 
 export function writeDraft(item: string | undefined, draft: StoredDraft): void {
@@ -218,18 +207,12 @@ function returnKey(): string {
 	return scopedKey(RETURN_KEY);
 }
 
+const Return = shape({ chat: textOrNull, at: count });
+
 export function readReturn(): ReturnSignal | null {
-	const raw = readItem(returnKey());
-	if (raw === null) return null;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const record = parsed as Record<string, unknown>;
-		if (typeof record.chat !== "string" || typeof record.at !== "number") return null;
-		return { chat: record.chat, at: record.at };
-	} catch {
-		return null;
-	}
+	const signal = stored(readItem(returnKey()), Return);
+	if (signal === null || signal.chat === null || signal.at === null) return null;
+	return { chat: signal.chat, at: signal.at };
 }
 
 export function sendReturn(chat: string): void {
