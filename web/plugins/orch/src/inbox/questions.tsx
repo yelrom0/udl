@@ -1,6 +1,7 @@
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { Question } from "../model";
+import { type Settled, SettledRow } from "../settled";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 
@@ -10,7 +11,14 @@ export interface QuestionProps {
 	/** The keys of the questions being answered, one per answer in flight (so their buttons say
 	 * so and take no click). */
 	readonly answering: ReadonlySet<string>;
-	answer(question: Question, choice: string): void;
+	/** What was answered on this page a moment ago, by key: such a question says so, with Undo
+	 * (45.45). */
+	readonly settled: ReadonlyMap<string, Settled<Question>>;
+	/** The questions whose answer is being taken back. */
+	readonly undoing: ReadonlySet<string>;
+	answer(question: Question, choice: string, byKeyboard: boolean): void;
+	undo(question: Question): void;
+	gone(key: string): void;
 }
 
 /** Where a question's own thread is. */
@@ -45,7 +53,11 @@ function About({ question }: { readonly question: Question }) {
 }
 
 /** The buttons a question offers: one click per option, or the thread when it offers none. */
-function Answers({ question, answering, answer }: QuestionProps) {
+function Answers({
+	question,
+	answering,
+	answer,
+}: Pick<QuestionProps, "answer" | "answering" | "question">) {
 	const busy = answering.has(question.key);
 	if (question.options.length === 0) {
 		return (
@@ -61,8 +73,9 @@ function Answers({ question, answering, answer }: QuestionProps) {
 					className="btn btn-sm btn-outline"
 					disabled={busy}
 					key={option}
-					onClick={() => {
-						answer(question, option);
+					onClick={(event) => {
+						// (A click that no pointer made is the keyboard's.)
+						answer(question, option, event.detail === 0);
 					}}
 					type="button"
 				>
@@ -77,11 +90,52 @@ function Answers({ question, answering, answer }: QuestionProps) {
 	);
 }
 
+/** A question that was answered a moment ago, where it stood (45.45). */
+function JustAnswered({
+	as,
+	question,
+	row,
+	undoing,
+	undo,
+	gone,
+}: Pick<QuestionProps, "gone" | "question" | "undo" | "undoing"> & {
+	readonly as: "li" | "section";
+	readonly row: Settled<Question>;
+}) {
+	return (
+		<SettledRow
+			as={as}
+			busy={undoing.has(question.key)}
+			byKeyboard={row.byKeyboard}
+			id={question.key}
+			onGone={() => {
+				gone(question.key);
+			}}
+			onUndo={() => {
+				undo(question);
+			}}
+			said={row.said}
+		>
+			<KeyLink kind="question" label={question.key} project={question.project} />
+			<a
+				className="min-w-0 flex-1 basis-40 link link-hover"
+				href={threadOf(question.key, question.project)}
+			>
+				{question.title}
+			</a>
+		</SettledRow>
+	);
+}
+
 /**
  * A blocking question, pinned on top of the questions (29.3): what it asks, who asked it, what it is
  * about, and its options as one-click answers.
  */
-export function Pinned({ question, answering, answer }: QuestionProps) {
+export function Pinned({ question, answering, answer, settled, ...rest }: QuestionProps) {
+	const row = settled.get(question.key);
+	if (row !== undefined) {
+		return <JustAnswered as="section" question={question} row={row} {...rest} />;
+	}
 	return (
 		<section
 			aria-label="Blocking"
@@ -108,7 +162,11 @@ export function Pinned({ question, answering, answer }: QuestionProps) {
 }
 
 /** One open question, in the questions card: what it asks, who asked it, and how to answer. */
-export function QuestionRow({ question, answering, answer }: QuestionProps) {
+export function QuestionRow({ question, answering, answer, settled, ...rest }: QuestionProps) {
+	const row = settled.get(question.key);
+	if (row !== undefined) {
+		return <JustAnswered as="li" question={question} row={row} {...rest} />;
+	}
 	return (
 		<li className="flex flex-col gap-1 border-base-content/10 border-b py-2 last:border-b-0">
 			<Head question={question} />

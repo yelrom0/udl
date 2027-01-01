@@ -9,6 +9,7 @@ import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
 import { RepoLink } from "../repoLink";
+import { SettledSaid } from "../settled";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
@@ -30,7 +31,11 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 	const { question, thread, tasks, features, notes } = found;
 	const ownText = question.text !== "" ? question.text : question.title;
 	const said = thread[0]?.text === ownText ? thread.slice(1) : thread;
-	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
+	const { answering, refused, settled, undoing, told, answer, undo } = useAnswer(
+		ctx,
+		project,
+		refresh,
+	);
 	const commentSource = useCommentSource(ctx, project);
 	const [typing, setTyping] = useState<string | null>(null);
 	const [typed, setTyped] = useState<string | null>(null);
@@ -89,14 +94,34 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			{question.answer !== null && question.answer !== "" && (
 				<section
 					aria-label="Answer"
-					className="card border border-base-content/20 border-l-4 border-l-success bg-base-100 shadow-sm"
+					className={`card border border-base-content/20 border-l-4 border-l-success shadow-sm ${
+						settled.has(question.key) ? "udl-lit" : "bg-base-100"
+					}`}
 				>
 					<div className="card-body gap-2 p-4">
-						<h3 className="text-sm font-semibold">
-							{question.answered_by !== null && question.answered_by !== ""
-								? `Answered by ${question.answered_by}`
-								: "Answered"}
-						</h3>
+						<div className="flex flex-wrap items-center gap-2">
+							<h3 className="flex-1 text-sm font-semibold">
+								{question.answered_by !== null && question.answered_by !== ""
+									? `Answered by ${question.answered_by}`
+									: "Answered"}
+							</h3>
+							{question.state === "answered" && (
+								<button
+									className="btn btn-sm btn-outline"
+									disabled={undoing.has(question.key)}
+									onClick={() => {
+										// (An answer in one's own words comes back into its box.)
+										if (question.options.length === 0) {
+											setTyped(question.answer);
+										}
+										undo(question);
+									}}
+									type="button"
+								>
+									{undoing.has(question.key) ? "Undoing…" : "Undo"}
+								</button>
+							)}
+						</div>
 						<Markdown ctx={ctx} project={project} text={question.answer} />
 					</div>
 				</section>
@@ -163,6 +188,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					{refused}
 				</p>
 			)}
+			<SettledSaid text={told} />
 
 			<Card count={said.length} title="Thread">
 				{said.length === 0 ? (

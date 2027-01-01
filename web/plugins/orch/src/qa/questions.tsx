@@ -71,12 +71,23 @@ export function BetweenAgents({ questions }: { readonly questions: readonly Ques
 	);
 }
 
-/** Every answered or closed question, in one card: what was decided, in a line each. */
-export function Answered({ questions }: { readonly questions: readonly Question[] }) {
+/**
+ * Every answered or closed question, in one card: what was decided, in a line each. What was
+ * answered a moment ago (`justNow` of them) still stands where it was asked (45.45).
+ */
+export function Answered({
+	questions,
+	justNow,
+}: {
+	readonly questions: readonly Question[];
+	readonly justNow: number;
+}) {
 	return (
 		<Card count={questions.length} title="Answered">
 			{questions.length === 0 ? (
-				<p className="text-sm opacity-70">Nothing has been answered yet.</p>
+				<p className="text-sm opacity-70">
+					{justNow === 0 ? "Nothing has been answered yet." : "Nothing else has been answered yet."}
+				</p>
 			) : (
 				<ul className="flex flex-col">
 					{questions.map((question) => (
@@ -95,21 +106,19 @@ export function Answered({ questions }: { readonly questions: readonly Question[
  */
 export function OpenQuestions({
 	questions,
-	answering,
-	answer,
-}: {
+	...answers
+}: Omit<QuestionProps, "question"> & {
 	readonly questions: readonly Question[];
-	readonly answering: ReadonlySet<string>;
-	answer: QuestionProps["answer"];
 }) {
+	const waiting = (one: Question): boolean => !answers.settled.has(one.key);
 	const blocking = questions.filter((one) => one.blocking);
 	const rest = questions.filter((one) => !one.blocking);
 	return (
 		<>
 			{blocking.map((question) => (
-				<Pinned answer={answer} answering={answering} key={question.key} question={question} />
+				<Pinned key={question.key} question={question} {...answers} />
 			))}
-			<Card count={rest.length} title="Being asked">
+			<Card count={rest.filter(waiting).length} title="Being asked">
 				{rest.length === 0 ? (
 					<p className="text-sm opacity-70">
 						{blocking.length === 0 ? "Nothing is being asked." : "Nothing else is waiting."}
@@ -117,12 +126,7 @@ export function OpenQuestions({
 				) : (
 					<ul className="flex flex-col">
 						{rest.map((question) => (
-							<QuestionRow
-								answer={answer}
-								answering={answering}
-								key={question.key}
-								question={question}
-							/>
+							<QuestionRow key={question.key} question={question} {...answers} />
 						))}
 					</ul>
 				)}

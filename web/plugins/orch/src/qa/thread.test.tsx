@@ -35,6 +35,31 @@ function found(over: JsonObject = {}): JsonObject {
 	};
 }
 
+/** An answer, as its question carries it. */
+const ANSWERED = { state: "answered", answer: "The first one", answered_by: "user:claude" };
+
+/** A question about a colour, without options unless `over` has them. */
+function answeredWith(over: JsonObject): JsonObject {
+	return found({
+		question: {
+			key: "Q-8",
+			project: "udl",
+			title: "Which colour?",
+			text: "",
+			asked_by: "deepseek-b",
+			to: "humans",
+			task: null,
+			options: [],
+			blocking: false,
+			answer: null,
+			answered_by: null,
+			outcome: null,
+			escalated: false,
+			...over,
+		},
+	});
+}
+
 /** The props the page is drawn with. */
 const props = { ctx: null as never, questionKey: "Q-8", search: {} };
 
@@ -137,6 +162,72 @@ describe("a question's thread (29.7)", () => {
 		expect(within(answer).getByText("The first one")).toBeTruthy();
 		// (Answered: it offers no buttons.)
 		expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+	});
+
+	it("takes the answer back, however long ago it was given (45.45)", async () => {
+		let open = false;
+		const fake = await draw((name) => {
+			if (name === "orch_undo_answer") {
+				open = true;
+			}
+			return answeredWith(open ? { state: "open" } : ANSWERED);
+		});
+		const answer = screen.getByRole("region", { name: "Answer" });
+		expect(answer.className).not.toContain("udl-lit");
+
+		await act(async () => {
+			fireEvent.click(within(answer).getByRole("button", { name: "Undo" }), { detail: 1 });
+			await settle();
+		});
+
+		expect(fake.calls.find((one) => one.name === "orch_undo_answer")?.request).toEqual({
+			project: "udl",
+			key: "Q-8",
+		});
+		expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
+		// (A question without options: what was answered is in its box again.)
+		expect(screen.getByLabelText<HTMLTextAreaElement>("Answer").value).toBe("The first one");
+	});
+
+	it("says what taking it back was refused with, and keeps the answer (45.45)", async () => {
+		await draw((name) => {
+			if (name === "orch_undo_answer") {
+				throw new Error("'Q-8' isn't answered: it is closed");
+			}
+			return answeredWith(ANSWERED);
+		});
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Undo" }), { detail: 1 });
+			await settle();
+		});
+
+		expect(screen.getByRole("alert").textContent).toContain("it is closed");
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Undo" }).disabled).toBe(false);
+	});
+
+	it("offers no Undo for a closed question's answer (45.45)", async () => {
+		await draw(() => answeredWith({ ...ANSWERED, state: "closed", outcome: "Blue" }));
+
+		expect(screen.getByRole("region", { name: "Answer" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+	});
+
+	it("lights the answer up when it was given here (45.45)", async () => {
+		let answered = false;
+		await draw((name) => {
+			if (name === "orch_answer") {
+				answered = true;
+			}
+			return answeredWith(answered ? ANSWERED : { state: "open", options: ["The first one"] });
+		});
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "The first one" }), { detail: 1 });
+			await settle();
+		});
+
+		expect(screen.getByRole("region", { name: "Answer" }).className).toContain("udl-lit");
 	});
 
 	it("adds a follow-up to the thread, and reads it again", async () => {
