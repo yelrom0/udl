@@ -10,12 +10,13 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 test.use({ storageState: SIGNED_IN });
 
 /** One of the plugin's operations, through the API, the way a page calls it. */
-async function call(page: Page, name: string, body: unknown): Promise<void> {
+async function call(page: Page, name: string, body: unknown): Promise<{ key?: string }> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		data: body,
 		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
 	});
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
+	return (await answer.json()) as { key?: string };
 }
 
 test("the orchestrator's pages draw what they read, and the console stays quiet", async ({
@@ -23,7 +24,10 @@ test("the orchestrator's pages draw what they read, and the console stays quiet"
 }, testInfo) => {
 	// (Nine pages, each of them loaded whole.)
 	test.slow();
-	const project = `read-${testInfo.project.name}`;
+	// (The project every spec shares: a feature's page opens only while udl has one, until 45.51.)
+	const project = "udl";
+	const feature = `read-${testInfo.project.name}`;
+	const task = `${feature}.1`;
 	const said: string[] = [];
 	page.on("console", (message) => {
 		if (message.type() === "error" || message.type() === "warning") {
@@ -42,30 +46,28 @@ test("the orchestrator's pages draw what they read, and the console stays quiet"
 	expect(rules).toContain("default-src 'self'");
 	expect(rules).not.toContain("unsafe-eval");
 
-	await call(page, "set_project", { name: project, title: "Reading" });
+	await call(page, "set_project", { name: project, title: "udl" });
+	await call(page, "set_feature", { project, key: feature, title: "What is read", spec: "All." });
+	await call(page, "set_task", { project, key: task, feature, title: "Read one task", size: "M" });
+	await call(page, "add_note", {
+		project,
+		owner_kind: "task",
+		owner: task,
+		note_kind: "progress",
+		text: "A note that was read.",
+	});
+	const question = await call(page, "ask", {
+		project,
+		task,
+		title: "Is it read?",
+		text: "Yes or no?",
+	});
+	const action = await call(page, "set_action", { project, title: "Read it aloud" });
 	try {
-		await call(page, "set_feature", { project, key: "rd", title: "What is read", spec: "All." });
-		await call(page, "set_task", {
-			project,
-			key: "rd.1",
-			feature: "rd",
-			title: "Read one task",
-			size: "M",
-		});
-		await call(page, "add_note", {
-			project,
-			owner_kind: "task",
-			owner: "rd.1",
-			note_kind: "progress",
-			text: "A note that was read.",
-		});
-		await call(page, "ask", { project, task: "rd.1", title: "Is it read?", text: "Yes or no?" });
-		await call(page, "set_action", { project, title: "Read it aloud" });
-
 		for (const [where, words] of [
 			["board", "Read one task"],
-			["features/rd", "What is read"],
-			["tasks/rd.1", "A note that was read."],
+			[`features/${feature}`, "What is read"],
+			[`tasks/${task}`, "A note that was read."],
 			["questions", "Is it read?"],
 			["actions", "Read it aloud"],
 			["inbox", "Inbox"],
@@ -85,6 +87,8 @@ test("the orchestrator's pages draw what they read, and the console stays quiet"
 		});
 		await expect.poll(() => said.join("\n")).toContain("refused: script-src eval");
 	} finally {
-		await call(page, "delete_project", { name: project });
+		// (What waits for a person is counted by other specs.)
+		await call(page, "close_question", { project, key: question.key, outcome: "Read." });
+		await call(page, "drop_action", { project, key: action.key });
 	}
 });

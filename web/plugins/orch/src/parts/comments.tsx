@@ -2,13 +2,12 @@ import { TextBox, type TextBoxHandle } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
-import { aboutLabel, readDraft, subscribeDraft } from "../chatLink";
+import { aboutLabel, draftKey, readDraft, subscribeDraft } from "../chatLink";
 import { useKeys } from "../hooks";
 import { messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Mentionable, type MentionRun, mentionablesOf, type Note } from "../model";
 import { Section } from "../sections";
-import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
@@ -63,10 +62,6 @@ export function useCommentSource(ctx: UIContext, project: string): () => Promise
 function atOf(at: string): string {
 	const when = new Date(at);
 	return Number.isNaN(when.getTime()) ? at : when.toLocaleString();
-}
-
-function draftKey(item: string | undefined): string {
-	return scopedKey(`udl-comments-draft:${item ?? "page"}`);
 }
 
 function joinDraft(first: string, second: string): { text: string; added: number } {
