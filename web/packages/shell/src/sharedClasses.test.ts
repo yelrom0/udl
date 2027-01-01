@@ -90,10 +90,15 @@ function builtStyles(out: string): string {
 		.join("\n");
 }
 
+/** The class as a style sheet writes it: `max-sm:fixed` is `.max-sm\:fixed` there. */
+function selectorOf(name: string): string {
+	return `.${name.replace(/[^\w-]/g, "\\$&")}`;
+}
+
 function missingClasses(css: string, classes: readonly string[]): string[] {
 	return classes.filter((name) => {
-		const selector = new RegExp(`\\.${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
-		return !selector.test(css);
+		const literal = selectorOf(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		return !new RegExp(`${literal}(?![\\w-])`).test(css);
 	});
 }
 
@@ -109,6 +114,17 @@ async function build(cwd: string, out: string): Promise<string> {
 
 /** 45.31: the shell and the orchestrator both style every class a shared component uses. */
 describe("the shared components' styles", () => {
+	it("are found as a style sheet writes them, and missed when they aren't there", () => {
+		const css = ".flex{}.max-sm\\:fixed{}.max-w-\\[calc\\(100vw-1rem\\)\\]{}.mt-20{}";
+		const there = ["flex", "max-sm:fixed", "max-w-[calc(100vw-1rem)]"];
+		expect(missingClasses(css, there)).toEqual([]);
+		expect(missingClasses(css, ["max-sm:flex", "mt-2", "fixed"])).toEqual([
+			"max-sm:flex",
+			"mt-2",
+			"fixed",
+		]);
+	});
+
 	it("are in both built style sheets", async () => {
 		const shell = process.cwd();
 		const uiSrc = path.resolve(shell, "../ui/src");

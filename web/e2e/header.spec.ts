@@ -6,6 +6,26 @@ import { gotoWorkspace, SIGNED_IN, unique } from "./helpers";
 // phone; everything with a name and a tooltip.
 test.use({ storageState: SIGNED_IN });
 
+/** Two unread entries, so the header's shield (45.46) is there in every test. */
+const ACCESS_NEWS = [
+	{
+		id: "00000000-0000-4000-8000-000000000002",
+		what: "signed_in_elsewhere",
+		workspace: null,
+		by: "Firefox on Linux",
+		at: "2027-01-01T10:00:00Z",
+		seen: false,
+	},
+	{
+		id: "00000000-0000-4000-8000-000000000001",
+		what: "role_changed",
+		workspace: "default",
+		by: "alice",
+		at: "2027-01-01T09:00:00Z",
+		seen: false,
+	},
+];
+
 const WIDTHS = [320, 360, 390, 768, 1024, 1280, 1600] as const;
 
 async function call(page: Page, name: string, body: unknown): Promise<unknown> {
@@ -83,7 +103,7 @@ async function prepare(page: Page, project: string): Promise<void> {
 		}),
 	);
 	await page.route("**/hub/notices", (route) =>
-		route.fulfill({ json: { notices: [], unseen: 2 } }),
+		route.fulfill({ json: { notices: ACCESS_NEWS, unseen: ACCESS_NEWS.length } }),
 	);
 	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -107,7 +127,9 @@ async function prepare(page: Page, project: string): Promise<void> {
 async function board(page: Page, width: number, height: number): Promise<void> {
 	await page.setViewportSize({ width, height });
 	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
-	await expect(page.getByRole("link", { name: "Changes, 2 unseen" })).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "News about your access, 2 unread" }),
+	).toBeVisible();
 	await expect(
 		page.getByRole("button", { name: /^\d+ questions? waits? for an answer$/ }),
 	).toBeVisible();
@@ -212,7 +234,7 @@ test("the header is one line over the whole page at every width, with nothing cu
 				expect(labels).toContain("Menu");
 			}
 			expect(labels).toContain("udl");
-			expect(labels.some((label) => label.startsWith("Changes"))).toBe(true);
+			expect(labels.some((label) => label.startsWith("News about your access"))).toBe(true);
 			expect(labels.some((label) => /^(No|\d+) notifications?$/.test(label))).toBe(true);
 			const asked = labels.find((label) => /questions? waits? for an answer$/.test(label));
 			const waits = Number(asked?.split(" ")[0] ?? "0");
@@ -435,7 +457,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 		"Skip to the page",
 		"Menu",
 		"udl",
-		expect.stringContaining("Changes"),
+		"News about your access, 2 unread",
 		expect.stringMatching(/notification/),
 		expect.stringMatching(/questions? wait(s)? for an answer|No questions wait/),
 		expect.stringMatching(/for you to do$/),
@@ -457,9 +479,9 @@ test("every header part has its name and a tooltip, and the live dot keeps its w
 	page,
 }) => {
 	await board(page, 1280, 900);
-	const changes = page.getByRole("link", { name: /Changes/ });
-	await expect(changes).toHaveAttribute("title", expect.stringContaining("Changes"));
-	await expect(changes).toHaveAttribute("aria-label", expect.stringContaining("Changes"));
+	const news = page.getByRole("button", { name: /^News about your access/ });
+	await expect(news).toHaveAttribute("title", "News about your access, 2 unread");
+	await expect(news).toHaveAttribute("aria-label", "News about your access, 2 unread");
 	const chat = page.getByRole("button", { name: "Chat" });
 	await expect(chat).toHaveAttribute("title", expect.stringContaining("Chat"));
 	await expect(chat).toHaveAttribute("aria-label", "Chat");

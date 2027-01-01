@@ -2189,8 +2189,14 @@ async def test_marking_seen_counts_a_notice_that_arrived_meanwhile(
     )
     original = notices.mark_access_notices_seen
 
-    async def mark_and_add(hub_db: DBManager, user_id: UUID, *, now: datetime | None = None) -> int:
-        marked = await original(hub_db, user_id, now=now)
+    async def mark_and_add(
+        hub_db: DBManager,
+        user_id: UUID,
+        *,
+        now: datetime | None = None,
+        until: datetime | None = None,
+    ) -> int:
+        marked = await original(hub_db, user_id, now=now, until=until)
         await notices.record_access_notice(
             hub_db,
             user="bob",
