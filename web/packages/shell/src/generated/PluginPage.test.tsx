@@ -442,6 +442,53 @@ describe("a plugin's generated page", () => {
 		expect(fake.calls[0]?.body).toEqual({ name: "udl", stack: true });
 	});
 
+	it("does not run while a box holds what it can't read, and says so (45.44)", async () => {
+		const fake = draw(
+			plugin({
+				operations: [
+					operation("orch_set_project", {
+						title: "Set project",
+						hints: { ...HINTS, read_only: false },
+						ui: { ...UI, view: "form" },
+						request_schema: {
+							type: "object",
+							properties: {
+								guards: { type: "object", title: "Guards" },
+								promotion: {
+									anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
+									title: "Promotion",
+								},
+							},
+						},
+					}),
+				],
+			}),
+		);
+		fake.handle("orch_set_project", () => ({
+			name: "udl",
+			title: "udl",
+			description: "",
+			merge: "human" as const,
+			rules: "",
+			auto_merge: false,
+			stack: true,
+		}));
+
+		const guards = screen.getByLabelText(/^Guards/);
+		fireEvent.change(screen.getByLabelText(/^promotion/i), { target: { value: "rc\nmain" } });
+		fireEvent.change(guards, { target: { value: "tests" } });
+		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+		expect(screen.getByRole("alert").textContent).toContain("isn't sent");
+		expect(document.activeElement).toBe(guards);
+		expect(fake.calls).toHaveLength(0);
+
+		fireEvent.change(guards, { target: { value: '{"tests": true}' } });
+		fireEvent.click(screen.getByRole("button", { name: "Run" }));
+		await waitFor(() => expect(fake.calls).toHaveLength(1));
+		expect(fake.calls[0]?.body).toEqual({ guards: { tests: true }, promotion: ["rc", "main"] });
+	});
+
 	it("asks before a destructive operation, and runs it only when told to", async () => {
 		const fake = draw(
 			plugin({

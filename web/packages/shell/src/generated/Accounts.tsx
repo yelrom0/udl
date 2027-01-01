@@ -21,7 +21,7 @@ import { PluginSlot } from "../plugins/slot";
 import { ask } from "../stores/confirms";
 import { currentWorkspace, workspacePath } from "../workspace";
 import { jsonObject, saidBy } from "./run";
-import { SchemaForm } from "./SchemaForm";
+import { isSendable, SchemaForm } from "./SchemaForm";
 import { SigningKey } from "./SigningKey";
 import type { GeneratedAccounts, GeneratedPlugin } from "./spec";
 
@@ -356,7 +356,9 @@ function ConnectForm({
 			className="card bg-base-200"
 			onSubmit={(event) => {
 				event.preventDefault();
-				void connect();
+				if (isSendable(event.currentTarget)) {
+					void connect();
+				}
 			}}
 		>
 			<div className="card-body gap-3">

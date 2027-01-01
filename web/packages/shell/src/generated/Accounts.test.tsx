@@ -454,6 +454,30 @@ describe("an integration's accounts", () => {
 		);
 	});
 
+	it("does not connect while a box holds what it can't read (45.44)", async () => {
+		const fake = draw(
+			plugin({
+				accounts: {
+					connect: ["tokens"],
+					access_levels: ["read"],
+					options_schema: {
+						type: "object",
+						properties: { extra: { type: "object", title: "extra" } },
+					},
+				},
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [] }));
+
+		await screen.findByText("No accounts yet.");
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "work" } });
+		fireEvent.change(screen.getByLabelText("extra"), { target: { value: "rc" } });
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+		expect(screen.getByRole("alert").textContent).toContain("isn't sent");
+		expect(fake.calls.map((one) => one.id)).not.toContain("connect_account");
+	});
+
 	it("takes an answer without an authorization url as connected", async () => {
 		// (`authorization_url` is optional in the schema: left out is no OAuth, not an OAuth
 		// without a page.)

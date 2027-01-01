@@ -50,12 +50,27 @@ test("a plugin with no UI plugin gets a page that does something", async ({ page
 	const listCard = page.locator("article", { hasText: "List the things" });
 	// (It ran on open; with two accounts on the server it asks which, so name this project's —
 	// the field takes one or many, so its box holds JSON.)
-	await listCard.getByRole("textbox", { name: /^Account/ }).fill(JSON.stringify(`fake:${name}`));
+	const which = listCard.getByRole("textbox", { name: /^Account/ });
+	// (Without its quotes it can't be read: the card says so and asks udl nothing, 45.44.)
+	const asked: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("/integrations/fake/list_things")) {
+			asked.push(request.url());
+		}
+	});
+	await which.fill(`fake:${name}`);
+	await listCard.getByRole("button", { name: "Refresh" }).click();
+	await expect(listCard.getByRole("alert")).toContainText("isn't sent");
+	await expect(which).toBeFocused();
+	expect(asked).toEqual([]);
+	await which.fill(JSON.stringify(`fake:${name}`));
 	await listCard.getByRole("button", { name: "Refresh" }).click();
 	// (A shared CI runner answering a list that also ran on open: it is given longer than the
 	// default 5s, as `orch.spec.ts` gives the server's own waits.)
 	await expect(listCard.getByText("The first thing")).toBeVisible({ timeout: 15_000 });
 	await expect(listCard.getByText("The second thing")).toBeVisible({ timeout: 15_000 });
+	// (That one was asked, so the empty list above meant something.)
+	expect(asked.length).toBeGreaterThan(0);
 
 	// -- a destructive one: only after confirming -----------------------------------------
 	const deleteCard = page.locator("article", { hasText: "Delete a thing" });

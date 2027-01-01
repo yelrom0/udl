@@ -65,10 +65,10 @@ describe("every request in openapi.json", () => {
 			.map(([name]) => name)
 			.sort();
 
-		// (These two are what a box of JSON is for: a list of strings, and the settings' own
-		// values. Every other request has a field a control says something about — a nullable
-		// string is still a text box, which is the case a schema-only reader gets wrong.)
-		expect(boxes).toEqual(["post /fetches/challenges/solve", "put /plugins/{name}/settings"]);
+		// (Every request has a field a control says something about — a nullable string is still a
+		// text box, which is the case a schema-only reader gets wrong, and a list of words is
+		// lines, 45.44.)
+		expect(boxes).toEqual([]);
 	});
 
 	it("names every field it has", () => {

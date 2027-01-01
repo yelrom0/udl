@@ -8,4 +8,4 @@
  */
 
 export type { FieldWidgetProps, FormValue, SchemaFormProps } from "@udl/ui-sdk/react";
-export { SchemaForm } from "@udl/ui-sdk/react";
+export { isSendable, SchemaForm } from "@udl/ui-sdk/react";

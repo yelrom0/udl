@@ -25,7 +25,7 @@ import { ask } from "../stores/confirms";
 import { confirmation } from "./confirm";
 import { ResultView } from "./ResultView";
 import { jsonValue, runOperation, saidBy } from "./run";
-import { SchemaForm } from "./SchemaForm";
+import { isSendable, SchemaForm } from "./SchemaForm";
 import {
 	type GeneratedHints,
 	type GeneratedOperation,
@@ -187,7 +187,11 @@ export function OperationCard({
 			? null
 			: confirmation(operation.ui.confirm_field, values, fields);
 
+	const card = useRef<HTMLElement>(null);
 	const go = async () => {
+		if (!isSendable(card.current)) {
+			return;
+		}
 		if (operation.hints.destructive) {
 			const about =
 				confirm?.target === null || confirm === null
@@ -225,7 +229,7 @@ export function OperationCard({
 	}
 
 	return (
-		<article className="card bg-base-200">
+		<article ref={card} className="card bg-base-200">
 			<div className="card-body">
 				<h4 className="card-title">
 					{operation.title}

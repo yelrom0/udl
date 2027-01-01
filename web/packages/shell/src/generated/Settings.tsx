@@ -19,7 +19,7 @@ import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { jsonObject, saidBy } from "./run";
-import { SchemaForm } from "./SchemaForm";
+import { isSendable, SchemaForm } from "./SchemaForm";
 import type { GeneratedPlugin } from "./spec";
 import { useFieldWidgets } from "./widgets";
 
@@ -76,6 +76,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	const [elsewhere, setElsewhere] = useState(false);
 	const [reloadTick, setReloadTick] = useState(0);
 	const live = useRef(true);
+	const panel = useRef<HTMLDivElement>(null);
 	// (Every render, before any return: a hook after one would change the count.)
 	const widgets = useFieldWidgets(registry);
 
@@ -197,7 +198,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	}
 
 	return (
-		<div className="flex flex-col gap-4">
+		<div ref={panel} className="flex flex-col gap-4">
 			{info === null ? (
 				<output className="loading loading-spinner" aria-label="Loading the settings" />
 			) : (
@@ -232,7 +233,11 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 					type="button"
 					className="btn btn-primary btn-sm"
 					disabled={busy || info === null}
-					onClick={() => void save()}
+					onClick={() => {
+						if (isSendable(panel.current)) {
+							void save();
+						}
+					}}
 				>
 					Save
 				</button>
