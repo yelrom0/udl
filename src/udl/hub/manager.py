@@ -70,7 +70,7 @@ def connections_for(settings: Settings, workspace: Workspace) -> list[DBConnecti
         return list(settings.db.connections)
     if workspace.db is not None:
         return list(workspace.db)
-    return workspace_connections(settings.hub, workspace.name)
+    return workspace_connections(settings.hub, workspace.stored_as)
 
 
 def workspace_manager(

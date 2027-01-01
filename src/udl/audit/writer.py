@@ -290,6 +290,7 @@ async def append_shielded(
 
 _KIND_BY_OP: dict[str, str] = {
     "create_workspace": "workspace",
+    "rename_workspace": "workspace",
     "suspend_workspace": "workspace",
     "resume_workspace": "workspace",
     "delete_workspace": "workspace",

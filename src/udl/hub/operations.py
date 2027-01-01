@@ -3,8 +3,8 @@
 - operations.py -
 -------------------
 
-The hub's own operations (31.7): list, show, create, suspend, resume, delete, export and
-import workspaces. They are not a workspace's operations: they have their own registry, and
+The hub's own operations (31.7): list, show, create, rename, suspend, resume, delete, export
+and import workspaces. They are not a workspace's operations: they have their own registry, and
 each interface publishes them beside the workspace operations (the same names and requests
 through the CLI, the API and MCP).
 
@@ -18,6 +18,7 @@ secrets with it.
 import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -49,6 +50,7 @@ from udl.core.operations import (
     UISpec,
     checks_paths,
     refuse_scopes,
+    ui_field,
     valid_name,
 )
 from udl.core.service import UDLService
@@ -65,11 +67,12 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.hub.manager import connections_for
-from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
+from udl.hub.names import current_name, workspace_called
+from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
 from udl.people.groups import Groups
-from udl.people.leaving import forget_workspace
+from udl.people.leaving import follow_workspace, forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
 from udl.people.notices import make_access_notice, record_access_notice
@@ -230,6 +233,19 @@ class CreateWorkspaceRequest(_Frozen):
     title: str = Field(default="", description="A title for people to read.")
 
 
+class RenameWorkspaceRequest(_Frozen):
+    """Rename a workspace. Nothing it keeps is moved, and its old name still leads to it."""
+
+    name: WorkspaceName = Field(
+        description="The workspace's name.",
+        json_schema_extra=ui_field(label="Workspace", placeholder="default"),
+    )
+    new_name: WorkspaceName = Field(
+        description="What to call it: lowercase letters, digits and hyphens, at most 40.",
+        json_schema_extra=ui_field(label="New name", placeholder="personal"),
+    )
+
+
 class DeleteWorkspaceRequest(_Frozen):
     """Delete a workspace, after confirming its name."""
 
@@ -387,6 +403,10 @@ class HubOperations:
         who = current_principal.get()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
+        # (A renamed workspace is found by its old name; a refusal says the name that was asked
+        # for, so nobody learns the new one.)
+        asked = getattr(request, "workspace", None)
+        request = await self._under_current_names(request)
         try:
             if op.hints.browser_only and not browser_caller(who):
                 raise NotAllowed(
@@ -417,7 +437,7 @@ class HubOperations:
                     named = getattr(request, "workspace", None)
                     if isinstance(named, str) and named and named not in who.workspaces:
                         raise NotAllowed(
-                            f"{name} is not allowed for workspace {named!r}",
+                            f"{name} is not allowed for workspace {asked!r}",
                             hint="This token is limited to other workspaces.",
                         )
                     if "workspaces" in type(request).model_fields:
@@ -448,7 +468,7 @@ class HubOperations:
                                 )
                             )
                             if not member:
-                                raise workspace_not_found(workspace)
+                                raise workspace_not_found(str(asked))
                         await self._require_on_workspace(who, workspace, required_permission(op))
                     else:
                         await self._require_hub(who, name)
@@ -509,6 +529,22 @@ class HubOperations:
                     choices=choices,
                     seconds=AUDIT_WRITE_SECONDS * 4,
                 )
+
+    async def _under_current_names(self, request: BaseModel) -> BaseModel:
+        """`request` with the workspaces it names (`workspace`, `workspaces`) as they are called
+        now."""
+        hub = self.services.hub
+        changed: dict[str, object] = {}
+        workspace = getattr(request, "workspace", None)
+        if isinstance(workspace, str) and workspace:
+            changed["workspace"] = await current_name(hub, workspace)
+        workspaces: list[str] | None = getattr(request, "workspaces", None)
+        if workspaces is not None:
+            names = [await current_name(hub, name) for name in workspaces]
+            changed["workspaces"] = list(dict.fromkeys(names))
+        if all(getattr(request, field) == value for field, value in changed.items()):
+            return request
+        return request.model_copy(update=changed)
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
@@ -1571,6 +1607,7 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name, or show it with `udl workspaces show`.",
             )
+        await self._check_free(request.name)
         try:
             workspace = await self.hub.upsert_record(
                 Workspace(
@@ -1596,6 +1633,87 @@ class HubOperations:
             return await self._workspace(request.name)
         except Exception:
             await self._abandon_new_workspace(workspace, drop_storage=False)
+            raise
+
+    async def _check_free(self, name: str, workspace: Workspace | None = None) -> None:
+        """Refuse `name` when another workspace than `workspace` has it, or had it before it was
+        renamed: saved addresses, logins and tokens with that name would reach the wrong one."""
+        found = await workspace_called(self.services.hub, name)
+        if found is None or (workspace is not None and found.id == workspace.id):
+            return
+        if found.name == name:
+            raise AlreadyExists(
+                f"There already is a workspace called {name!r}",
+                hint="Choose another name, or show it with `udl workspaces show`.",
+            )
+        raise AlreadyExists(
+            f"{name!r} was the name of {found.name!r}, and still leads to it",
+            hint="Choose another name, or delete that workspace first.",
+        )
+
+    async def rename_workspace(self, request: RenameWorkspaceRequest) -> Workspace:
+        if re.fullmatch(WORKSPACE_NAME_PATTERN, request.new_name) is None:
+            raise ConfigError(
+                f"{request.new_name!r} is not a valid workspace name",
+                hint="Use at most 40 lowercase letters, digits and hyphens, starting and ending "
+                "with a letter or digit.",
+            )
+        async with self.services.renaming:
+            return await self._rename(request.name, request.new_name)
+
+    async def _rename(self, name: str, new_name: str) -> Workspace:
+        hub = self.services.hub
+        workspace = await workspace_called(hub, name)
+        if workspace is None or workspace.name not in (name, new_name):
+            # (An old name is only good for finishing the rename that gave it the new one.)
+            raise workspace_not_found(name)
+        if workspace.status is WorkspaceStatus.DELETING:
+            raise NotAllowed(
+                f"The workspace {workspace.name!r} is being deleted",
+                hint="It cannot be renamed while it is being deleted.",
+            )
+        await self._check_free(new_name, workspace)
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(workspace.name) as context:
+            await ensure_may_change(context, None, [], [])
+        for former in workspace.former_names:
+            # (What a rename that stopped halfway left under an old name.)
+            await follow_workspace(hub, former, workspace.name)
+        if new_name == workspace.name:
+            return workspace
+        # (What a workspace deleted long ago may have left under the new name.)
+        await forget_workspace(hub, new_name, self._forget_oauth)
+        await self._write_new_name(workspace, new_name)
+        self._forget_oauth(workspace.name)
+        await follow_workspace(hub, workspace.name, new_name)
+        return await self._workspace(new_name)
+
+    async def _write_new_name(self, workspace: Workspace, new_name: str) -> None:
+        """Store `workspace` under `new_name`, with nothing of it running meanwhile: suspended
+        first, as `suspend_workspace` does it, and active again with its new name (or with its
+        old one, when that could not be written)."""
+        hub = self.services.hub
+        paused = workspace
+        if workspace.status is WorkspaceStatus.ACTIVE:
+            paused = await hub.upsert_record(
+                workspace.model_copy(update={"status": WorkspaceStatus.SUSPENDED})
+            )
+        try:
+            if self.runtimes is not None:
+                await self.runtimes.stop(workspace.name)
+            await self.services.close(workspace.name)
+            renamed = paused.called(new_name).model_copy(update={"status": workspace.status})
+            if not await hub.swap_record(paused, renamed):
+                raise AlreadyExists(
+                    f"The workspace {workspace.name!r} was changed at the same time",
+                    hint="Look at it with `udl workspaces show`, then try again.",
+                )
+        except BaseException:
+            if workspace.status is WorkspaceStatus.ACTIVE:
+                await hub.swap_record(
+                    paused, paused.model_copy(update={"status": WorkspaceStatus.ACTIVE})
+                )
             raise
 
     async def suspend_workspace(self, request: WorkspaceRequest) -> Workspace:
@@ -1673,7 +1791,7 @@ class HubOperations:
         async with self._access_context(workspace.name) as context:
             await ensure_may_change(context, None, [], [])
         await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
-        await self._drop_secrets(workspace.name)
+        await self._drop_secrets(workspace.stored_as)
         await self._drop_databases(workspace)
         await self.hub.delete_record(Workspace, workspace.id)
         return workspace.model_copy(update={"status": WorkspaceStatus.DELETING})
@@ -1790,6 +1908,7 @@ class HubOperations:
                 f"There already is a workspace called {request.name!r}",
                 hint="Choose another name for the imported workspace.",
             )
+        await self._check_free(request.name)
         path = expand_path(request.file)
         self._check_path(path, "import")
         if not path.is_file():
@@ -1893,7 +2012,7 @@ class HubOperations:
             )
         if drop_storage:
             try:
-                await self._drop_secrets(workspace.name)
+                await self._drop_secrets(workspace.stored_as)
             except Exception:
                 failed = True
                 log.warning(
@@ -1998,7 +2117,7 @@ class HubOperations:
         return False
 
     async def _drop_secrets(self, name: str) -> None:
-        """Empty the workspace's own secrets (the store removes its `ws/<name>/` prefix)."""
+        """Empty the secrets kept under `name` (the store removes the `ws/<name>/` prefix)."""
         await self.services.delete_workspace_secrets(name)
 
     async def _drop_databases(self, workspace: Workspace) -> None:
@@ -2372,6 +2491,21 @@ def _make_hub_operations() -> dict[str, Operation]:
             description="Create a new workspace on the hub, with its own database.",
             method=HubOperations.create_workspace,
             api=APISpec("POST", "/hub/workspaces", status=201),
+            hub_rule="hub",
+            hints=OperationHints(admin=True),
+        ),
+        Operation(
+            name="rename_workspace",
+            title="Rename a workspace",
+            request=RenameWorkspaceRequest,
+            response=Workspace,
+            summary="Rename a workspace",
+            description=(
+                "Rename a workspace. Its data, secrets and people stay with it, its old name "
+                "still leads to it, and no other workspace can take that name."
+            ),
+            method=HubOperations.rename_workspace,
+            api=APISpec("POST", "/hub/workspaces/{name}/rename", status=200),
             hub_rule="hub",
             hints=OperationHints(admin=True),
         ),

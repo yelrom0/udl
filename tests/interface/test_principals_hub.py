@@ -277,6 +277,7 @@ def filled_path(path: str) -> str:
 
 
 ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
+    ("POST", "/hub/workspaces/{name}/rename"): {"json": {"new_name": "renamed"}},
     ("DELETE", "/hub/workspaces/{name}"): {"params": {"confirm": "x"}},
     ("POST", "/accounts"): {"json": {"integration": "gmail", "name": "work"}},
     ("POST", "/chains/import"): {"json": {"yaml": ""}},

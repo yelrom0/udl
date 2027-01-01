@@ -258,3 +258,40 @@ test("a tap beside the phone menu closes it (45.13)", async ({ page }) => {
 	await expect(page.locator("#nav")).not.toBeChecked();
 	await expect(page.locator(".drawer-overlay")).toBeHidden();
 });
+
+test("a hub admin renames a workspace on the Hub page, and its old address goes on (57.10)", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const old = unique("ws-old");
+	const now = unique("ws-new");
+	await acceptPasswordInvite(page, unique("ws-rename"), "correct horse battery", {
+		name: "Workspace Renamer",
+		hubAdmin: true,
+	});
+	await makeWorkspace(url, old);
+	try {
+		await page.goto(`${url}/ui/w/${old}/p/hub-admin/`);
+		await expect(page.getByLabel(`Workspace: ${old}`)).toBeVisible();
+		const card = page.locator("article").filter({
+			has: page.getByRole("heading", { name: "Rename a workspace" }),
+		});
+		await card.getByRole("textbox", { name: "Workspace" }).fill(old);
+		await card.getByRole("textbox", { name: "New name" }).fill(now);
+		const [answer] = await Promise.all([
+			page.waitForResponse((response) => response.url().includes(`/hub/workspaces/${old}/rename`)),
+			card.getByRole("button", { name: "Run" }).click(),
+		]);
+		expect(answer.status(), await answer.text()).toBe(200);
+
+		await page.goto(`${url}/ui/w/${old}/accounts?a=1`);
+		await expect(page).toHaveURL(`${url}/ui/w/${now}/accounts?a=1`);
+		await expect(page.getByLabel(`Workspace: ${now}`)).toBeVisible();
+		await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+	} finally {
+		await fetch(`${url}/hub/workspaces/${now}?confirm=${now}`, {
+			method: "DELETE",
+			headers: owner,
+		});
+	}
+});

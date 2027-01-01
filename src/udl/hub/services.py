@@ -47,6 +47,7 @@ from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import ConfigError, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
+from udl.hub.names import current_name
 from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.secrets import NamespacedStore
 from udl.people.notices import prune_access_notices
@@ -148,6 +149,8 @@ class WorkspaceServices:
         """The Workspace record id each cached service was built for (a delete and create of
         the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
+        self.renaming = asyncio.Lock()
+        """Held while a workspace is renamed: one at a time."""
         self._connected = False
         self.audit_state = AuditState()
         self.audit_state.switch_db = self._hub
@@ -240,6 +243,11 @@ class WorkspaceServices:
             raise workspace_not_found(name)
         return found[0]
 
+    async def current_name(self, name: str) -> str:
+        """What the workspace once called `name` is called now: a renamed workspace's old names
+        still lead to it."""
+        return await current_name(self._hub, name)
+
     def cached(self, name: str) -> UDLService | None:
         """The workspace's already-running service, without starting one."""
         return self._services.get(name)
@@ -267,6 +275,10 @@ class WorkspaceServices:
                 self._services.pop(name, None)
                 self._workspace_ids.pop(name, None)
                 await cached.close()
+            for other, workspace_id in list(self._workspace_ids.items()):
+                if workspace_id == workspace.id and other != name:
+                    # (Another udl renamed it: the service under its old name holds its lock.)
+                    await self.close(other)
             service = self._build(workspace)
             try:
                 await service.start()
@@ -280,14 +292,17 @@ class WorkspaceServices:
 
     def _workspace_config(self, workspace: Workspace) -> Settings:
         """The hub's settings as `workspace` sees them: its own databases, its own secret
-        settings (1Password resolver) and only its own `[hub.workspaces.<name>]` table."""
+        settings (1Password resolver) and only its own `[hub.workspaces.<name>]` table (the one
+        under its latest name, when it was renamed)."""
         updates: dict[str, object] = {}
         if workspace.node_db:
             updates["db"] = self.settings.db
         else:
             connections = connections_for(self.settings, workspace)
             updates["db"] = DBSettings(connections=connections)
-        own = self.settings.hub.workspaces.get(workspace.name)
+        tables = self.settings.hub.workspaces
+        names = (workspace.name, *reversed(workspace.former_names))
+        own = next((tables[name] for name in names if name in tables), None)
         if own is not None and "onepassword" in own.model_fields_set:
             onepassword = own.onepassword
             enabled = onepassword.enabled or (
@@ -313,7 +328,7 @@ class WorkspaceServices:
             updates["browser"] = self.settings.browser.model_copy(
                 update={
                     "profile_dir": workspace_profile_dir(
-                        self.settings.browser.profile_dir, workspace.name
+                        self.settings.browser.profile_dir, workspace.stored_as
                     )
                 }
             )
@@ -357,7 +372,7 @@ class WorkspaceServices:
                 config,
                 registry=self.registry,
                 clock=self.clock,
-                secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
+                secrets=self._store_for(workspace.stored_as, config, node_db=workspace.node_db),
                 workspace=workspace.name,
                 workspace_id=str(workspace.id),
                 workspace_lock=not workspace.node_db,
@@ -373,8 +388,8 @@ class WorkspaceServices:
             service.audit_state.switch_db = self._hub
             service.audit_key_store = self._base_store()
             service.audit_keys_db = self._hub
-            if not workspace.node_db:
-                service.use_workspace_lock(workspace.name)
+        if not workspace.node_db:
+            service.use_workspace_lock(workspace.stored_as)
         service.db.share_changes(self.changes, workspace.name)
         if self.callback_url is not None:
             service.accounts.callback_url = self.callback_url
@@ -567,7 +582,9 @@ class WorkspaceServices:
                 clock=self.clock,
                 role=DBRole.WORKSPACE,
             )
-        return workspace_manager(self.settings.hub, workspace.name, self.registry, clock=self.clock)
+        return workspace_manager(
+            self.settings.hub, workspace.stored_as, self.registry, clock=self.clock
+        )
 
     async def _workspace_list(self) -> tuple[list[Workspace], str | None]:
         """The hub's workspaces, or what is wrong with reading the hub's own database, under
@@ -828,8 +845,7 @@ class WorkspaceRuntimes:
         active_names = {workspace.name for workspace in active}
         idle: list[Workspace] = []
 
-        async def retire(workspace: Workspace) -> None:
-            name = workspace.name
+        async def retire(name: str) -> None:
             try:
                 async with asyncio.timeout(_seconds(self.workspace_timeout)):
                     if name in self._runtimes or name in self._tasks:
@@ -868,9 +884,10 @@ class WorkspaceRuntimes:
                 idle.append(workspace)
 
         async with asyncio.TaskGroup() as group:
-            for workspace in workspaces:
-                if workspace.name not in active_names:
-                    group.create_task(retire(workspace))
+            # (What runs under a name no workspace has was renamed or deleted by another udl.)
+            for name in {one.name for one in workspaces} | set(self._tasks):
+                if name not in active_names:
+                    group.create_task(retire(name))
             for workspace in active:
                 group.create_task(consider(workspace))
         available = max(0, self.max_active - len(self._runtimes))

@@ -1,37 +1,53 @@
 /**
  * Which workspace this page is showing, and the menu to choose another one. It appears only
  * when the signed-in person may open more than one workspace; choosing one goes to the same
- * page in that workspace and remembers it for next time.
+ * page in that workspace and remembers it for next time. A page opened by the old name of a
+ * renamed workspace goes on to its new address.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { preferences } from "../stores/preferences";
-import { basePath, currentWorkspace, readWorkspaces, workspacePath } from "../workspace";
+import {
+	basePath,
+	currentWorkspace,
+	readWorkspaces,
+	samePageIn,
+	workspacePath,
+} from "../workspace";
 import { destinationInWorkspace } from "../workspacePage";
 
 export function WorkspaceMenu({
 	navigate = (url: string) => window.location.assign(url),
+	replace = (url: string) => window.location.replace(url),
 	className = "",
 }: {
 	readonly navigate?: (url: string) => void;
+	readonly replace?: (url: string) => void;
 	readonly className?: string;
 }): React.ReactElement | null {
-	const [names, setNames] = useState<string[] | null>(null);
+	const [names, setNames] = useState<readonly string[] | null>(null);
 	const [open, setOpen] = useState(false);
 	const container = useRef<HTMLDivElement>(null);
 	const current = currentWorkspace();
+	const follow = useRef(replace);
 
 	useEffect(() => {
 		let active = true;
 		void readWorkspaces().then((list) => {
-			if (active && list !== null) {
-				setNames(list);
+			if (!active || list === null) {
+				return;
 			}
+			const now = list.renamed.get(current);
+			if (now !== undefined) {
+				follow.current(samePageIn(now));
+				return;
+			}
+			setNames(list.names);
 		});
 		return () => {
 			active = false;
 		};
-	}, []);
+	}, [current]);
 
 	useEffect(() => {
 		if (!open) {

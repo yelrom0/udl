@@ -322,7 +322,15 @@ def run[T](
                         make_service=runtime.make_service,
                     )
                     async with services:
-                        service = await services.get(workspace)
+                        # (A renamed workspace is found by its old name.)
+                        name = await services.current_name(workspace)
+                        current_workspace.set(name)
+                        current_principal.set(
+                            Principal(
+                                kind=OWNER.kind, name=OWNER.name, workspace=name, via=Caller.CLI
+                            )
+                        )
+                        service = await services.get(name)
                         return await work(service)
                 finally:
                     current_workspace.reset(called)

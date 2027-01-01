@@ -41,7 +41,7 @@ from starlette.routing import Route
 # Local Imports
 from udl.clock import Clock, SystemClock
 from udl.config import Settings, normalise_public_url
-from udl.core.operations import Caller
+from udl.core.operations import Caller, asked_workspace
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import (
@@ -985,8 +985,9 @@ async def _header_principal(
             # A token that is good but limited to other workspaces says so; a revoked or
             # expired one still gets the generic answer (32.23, 32.32).
             if await access.verify(token, workspace=None) is not None:
+                asked = asked_workspace.get() or workspace
                 raise Unauthorized(
-                    f"That personal token is not for workspace {workspace!r}",
+                    f"That personal token is not for workspace {asked!r}",
                     hint=WORKSPACE_NOT_ALLOWED_HINT,
                 )
             raise Unauthorized(

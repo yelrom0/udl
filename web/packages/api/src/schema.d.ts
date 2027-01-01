@@ -1607,6 +1607,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/workspaces/{name}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename a workspace
+         * @description Rename a workspace. Its data, secrets and people stay with it, its old name still leads to it, and no other workspace can take that name.
+         */
+        post: operations["rename_workspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/workspaces/{name}/resume": {
         parameters: {
             query?: never;
@@ -14293,6 +14313,14 @@ export interface components {
              */
             url: string;
         };
+        /** RenameWorkspaceRequestBody */
+        RenameWorkspaceRequestBody: {
+            /**
+             * New Name
+             * @description What to call it: lowercase letters, digits and hyphens, at most 40.
+             */
+            new_name: string;
+        };
         /**
          * ReorderQueueRequest
          * @description Setting an agent's queue to exactly these keys, in this order.
@@ -18742,6 +18770,8 @@ export interface components {
             created_by?: string | null;
             /** Db */
             db?: components["schemas"]["DBConnectionConfig"][] | null;
+            /** Former Names */
+            former_names?: components["schemas"]["WorkspaceName"][];
             /**
              * Id
              * Format: uuid
@@ -18755,6 +18785,7 @@ export interface components {
             node_db: boolean;
             /** @default active */
             status: components["schemas"]["WorkspaceStatus"];
+            storage?: components["schemas"]["WorkspaceName"] | null;
             /**
              * Title
              * @default
@@ -25606,6 +25637,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportWorkspaceResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    rename_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The workspace's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameWorkspaceRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workspace"];
                 };
             };
             /** @description Bad Request */

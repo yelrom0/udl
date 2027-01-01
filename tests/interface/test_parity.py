@@ -104,6 +104,7 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "list_workspaces": ("workspaces", "GET /hub/workspaces"),
     "get_workspace": ("workspaces show", "GET /hub/workspaces/{name}"),
     "create_workspace": ("workspaces create", "POST /hub/workspaces"),
+    "rename_workspace": ("workspaces rename", "POST /hub/workspaces/{name}/rename"),
     "suspend_workspace": ("workspaces suspend", "POST /hub/workspaces/{name}/suspend"),
     "resume_workspace": ("workspaces resume", "POST /hub/workspaces/{name}/resume"),
     "delete_workspace": ("workspaces rm", "DELETE /hub/workspaces/{name}"),

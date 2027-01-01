@@ -61,6 +61,12 @@ export function workspacePath(name: string, path = "/"): string {
 	return `/ui/w/${encodeURIComponent(name)}${rest === "/" ? "/" : rest}`;
 }
 
+/** The address of this same page in the workspace called `name`. */
+export function samePageIn(name: string): string {
+	const { pathname, search, hash } = window.location;
+	return `${workspacePath(name, pathname.slice(basePath().length))}${search}${hash}`;
+}
+
 /** A same-origin URL (relative or absolute), as udl's own server. */
 function sameOrigin(input: RequestInfo | URL): boolean {
 	try {
@@ -113,8 +119,24 @@ export function scopedKey(base: string): string {
 	return workspace === null || workspace === "default" ? base : `${base}:${workspace}`;
 }
 
+/** The workspaces this person may open, and what the old names of renamed ones lead to. */
+export interface Workspaces {
+	readonly names: readonly string[];
+	readonly renamed: ReadonlyMap<string, string>;
+}
+
+function renamedIn(body: object): ReadonlyMap<string, string> {
+	const given = "renamed" in body ? body.renamed : null;
+	if (typeof given !== "object" || given === null) {
+		return new Map();
+	}
+	return new Map(
+		Object.entries(given).filter((one): one is [string, string] => typeof one[1] === "string"),
+	);
+}
+
 /** The workspaces this person may open, or `null` when the list cannot be read. */
-export async function readWorkspaces(): Promise<string[] | null> {
+export async function readWorkspaces(): Promise<Workspaces | null> {
 	try {
 		const answer = await globalThis.fetch("/session/workspaces", {
 			credentials: "same-origin",
@@ -129,7 +151,10 @@ export async function readWorkspaces(): Promise<string[] | null> {
 			"workspaces" in body &&
 			Array.isArray(body.workspaces)
 		) {
-			return body.workspaces.filter((one): one is string => typeof one === "string");
+			return {
+				names: body.workspaces.filter((one): one is string => typeof one === "string"),
+				renamed: renamedIn(body),
+			};
 		}
 		return null;
 	} catch {
@@ -171,7 +196,8 @@ export interface RouteOptions {
 
 /**
  * Send a plain `/ui/...` page to `/ui/w/<workspace>/...` (the workspace this person used last,
- * else `default`, else their first). The page is drawn after two seconds at the latest.
+ * else `default`, else their first; a renamed one by the name it has now). The page is drawn after
+ * two seconds at the latest.
  */
 export async function routeToWorkspace(options: RouteOptions = {}): Promise<boolean> {
 	const here = options.location ?? window.location;
@@ -182,20 +208,23 @@ export async function routeToWorkspace(options: RouteOptions = {}): Promise<bool
 	}
 	const rest = pathname.slice("/ui".length) || "/";
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timedOut = new Promise<readonly [string[] | null, string | null]>((resolve) => {
+	const timedOut = new Promise<readonly [Workspaces | null, string | null]>((resolve) => {
 		timer = setTimeout(() => resolve([null, null]), options.timeoutMs ?? 2_000);
 	});
 	const loaded = Promise.all([readWorkspaces(), readLastWorkspace()]);
-	const [names, last] = await Promise.race([loaded, timedOut]);
+	const [list, last] = await Promise.race([loaded, timedOut]);
 	if (timer !== undefined) {
 		clearTimeout(timer);
 	}
-	if (names === null || names.length === 0) {
+	if (list === null) {
 		return true;
 	}
-	const chosen =
-		(last !== null && names.includes(last) ? last : null) ??
-		(names.includes("default") ? "default" : (names[0] ?? "default"));
+	const { names, renamed } = list;
+	const open = [last, "default"].map((one) => (one === null ? null : (renamed.get(one) ?? one)));
+	const chosen = open.find((one) => one !== null && names.includes(one)) ?? names[0];
+	if (chosen === undefined) {
+		return true;
+	}
 	replace(`/ui/w/${encodeURIComponent(chosen)}${rest}${here.search}${here.hash}`);
 	return false;
 }

@@ -13,7 +13,7 @@ from enum import StrEnum
 from typing import Annotated, Self
 
 # Package Imports
-from pydantic import StringConstraints, model_validator
+from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -54,6 +54,24 @@ class Workspace(Record):
     """Whether this workspace uses the node's own [db] connections, read from the config at each
     start, in place of a copy."""
     created_by: str | None = None
+    former_names: list[WorkspaceName] = Field(default_factory=list[WorkspaceName])
+    """The names it had before it was renamed, oldest first. Each still leads to it, and no other
+    workspace can take one."""
+    storage: WorkspaceName | None = None
+    """The name its database, secrets, browser profile and lock are kept under, once it was
+    renamed (None: its name). Renaming a workspace moves none of them."""
+
+    @property
+    def stored_as(self) -> str:
+        """The name its database, secrets, browser profile and lock are kept under."""
+        return self.storage or self.name
+
+    def called(self, name: str) -> Self:
+        """This workspace under another name, remembering the one it has."""
+        former = [one for one in self.former_names if one != name]
+        return self.model_copy(
+            update={"name": name, "former_names": [*former, self.name], "storage": self.stored_as}
+        )
 
     @model_validator(mode="after")
     def _check_db(self) -> Self:

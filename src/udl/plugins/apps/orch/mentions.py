@@ -746,7 +746,7 @@ class Mentions:
             return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
                 name=run.asked_by,
-                workspace=run.workspace,
+                workspace=self._service.workspace,
                 read_only_project=run.project,
                 on_behalf_of=asker,
             )

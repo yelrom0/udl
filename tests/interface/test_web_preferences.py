@@ -517,11 +517,11 @@ async def test_workspaces_menu_lists_what_a_signed_in_person_may_open(tmp_path: 
         await person_cookie(client, app, "bob")
         answer = await client.get("/session/workspaces")
         assert answer.status_code == 200, answer.text
-        assert answer.json() == {"workspaces": ["default", "other"]}
+        assert answer.json() == {"workspaces": ["default", "other"], "renamed": {}}
         await owner_cookie(client)
         answer = await client.get("/session/workspaces")
         assert answer.status_code == 200, answer.text
-        assert answer.json() == {"workspaces": ["default", "other", "third"]}
+        assert answer.json() == {"workspaces": ["default", "other", "third"], "renamed": {}}
 
 
 async def test_a_stream_workspace_in_the_address_and_a_different_header_are_refused(
@@ -660,7 +660,7 @@ async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspa
             except TimeoutError:
                 task.cancel()
         answer = await client.get("/session/workspaces")
-        assert answer.json() == {"workspaces": ["default"]}
+        assert answer.json() == {"workspaces": ["default"], "renamed": {}}
 
 
 async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() -> None:

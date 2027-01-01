@@ -127,6 +127,18 @@ describe("the workspace menu", () => {
 		await waitFor(() => expect(assign).toHaveBeenCalled());
 	});
 
+	it("goes on to a renamed workspace's new address, on the same page", async () => {
+		vi.stubGlobal("fetch", listing({ workspaces: ["personal"], renamed: { old: "personal" } }));
+		window.history.replaceState({}, "", "/ui/w/old/p/orch/board?project=x#26.1");
+		const replace = vi.fn();
+		render(<WorkspaceMenu replace={replace} />);
+		await waitFor(() =>
+			expect(replace).toHaveBeenCalledWith("/ui/w/personal/p/orch/board?project=x#26.1"),
+		);
+		expect(replace).toHaveBeenCalledTimes(1);
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("closes on a choice, on Escape and on a click elsewhere", async () => {
 		vi.stubGlobal("fetch", listing({ workspaces: ["acme", "other"] }));
 		setCurrentWorkspace("acme");

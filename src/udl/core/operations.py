@@ -933,6 +933,10 @@ def over_mcp_or_automation(caller: Caller | None) -> bool:
 current_workspace: ContextVar[str | None] = ContextVar("udl_current_workspace", default=None)
 """The workspace an operation runs for: set by each interface (`default` on a standalone udl)."""
 
+asked_workspace: ContextVar[str | None] = ContextVar("udl_asked_workspace", default=None)
+"""The name a request gave for its workspace, before a renamed workspace's old name was looked up:
+what a refusal says to somebody who may not know the new one."""
+
 
 def checks_paths() -> bool:
     """Whether the operation that runs checks the paths it is given against their roots (such

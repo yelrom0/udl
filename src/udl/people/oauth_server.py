@@ -29,6 +29,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, Unauthorized
 from udl.hub.config import OAuthRegistration
+from udl.hub.names import current_name
 from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
 from udl.people.access_changes import notify_access_changed
 from udl.people.permissions import connect_refusal_message, connect_refused, may_connect
@@ -1031,7 +1032,8 @@ class OAuthServer:
         client = await self._client(request.client_id, address=address, persist=True)
         memberships = await self._memberships(user)
         workspaces = await self._connect_workspaces(user, memberships)
-        named = self.workspace_of_resource(request.resource)
+        asked = self.workspace_of_resource(request.resource)
+        named = await current_name(self._hub, asked) if asked is not None else None
         refusal: str | None = None
         if named is not None:
             if named in workspaces:
@@ -1041,7 +1043,8 @@ class OAuthServer:
                 if any(str(one.workspace) == named for one in memberships):
                     refusal = connect_refusal_message(named)
                 else:
-                    refusal = f"You are not a member of workspace {named!r}."
+                    refusal = f"You are not a member of workspace {asked!r}."
+                    named = asked  # (the new name of a renamed one is its members' to know)
         elif not workspaces:
             if not memberships:
                 refusal = (
@@ -1101,18 +1104,20 @@ class OAuthServer:
                 "An admin must allow this program first",
                 hint="Ask a hub admin to approve this OAuth client, then try again.",
             )
-        named = self.workspace_of_resource(request.resource)
+        asked = self.workspace_of_resource(request.resource)
         if workspace is None:
             raise NotAllowed("Choose a workspace", hint="Pick one of your workspaces.")
-        if named is not None and workspace != named:
+        given = workspace
+        workspace = await current_name(self._hub, given)
+        if asked is not None and workspace != await current_name(self._hub, asked):
             raise NotAllowed(
                 "This program asked for another workspace",
-                hint=f"It can only be allowed for {named!r}.",
+                hint=f"It can only be allowed for {asked!r}.",
             )
         membership = await self._membership(user, workspace)
         if membership is None:
             raise NotAllowed(
-                f"You are not a member of workspace {workspace!r}",
+                f"You are not a member of workspace {given!r}",
                 hint="Ask a hub admin to add you to it.",
             )
         if not may_connect(membership.role.value, hub_admin=user.hub_admin):
@@ -1468,7 +1473,9 @@ class OAuthServer:
                 "This token is for another resource",
                 hint="Use the token only with the MCP address it was issued for.",
             )
-        if workspace_header is not None and workspace_header != str(grant.workspace):
+        if workspace_header is not None and await current_name(self._hub, workspace_header) != str(
+            grant.workspace
+        ):
             raise NotAllowed(
                 f"This token is for workspace {grant.workspace!r}",
                 hint="Choose that workspace, or sign in to another one.",

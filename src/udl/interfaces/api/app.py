@@ -48,7 +48,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from udl.audit.context import RequestOrigin, current_origin
 from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
-from udl.core.operations import Caller, current_caller, current_workspace
+from udl.core.operations import Caller, asked_workspace, current_caller, current_workspace
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager
 from udl.errors import DoesNotExist, ErrorCode, ErrorInfo, NotAllowed, UDLError, Unauthorized
@@ -498,6 +498,26 @@ async def _ready(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------------------------
 
 
+_OF_NO_WORKSPACE: Final = ("/healthz", "/readyz", "/ui/assets/")
+"""The paths whose answer is the same for every workspace: no name is looked up for them."""
+
+
+async def _current_name(scope: Scope, name: str) -> str:
+    """What the workspace the request calls `name` is called now: on a hub, a renamed
+    workspace's old names still lead to it. `name` as it is when the hub's database cannot be
+    read (the request itself says so)."""
+    if str(scope.get("path", "")).startswith(_OF_NO_WORKSPACE):
+        return name
+    state = getattr(scope.get("app"), "state", None)
+    workspaces: WorkspaceServices | None = getattr(state, "workspace_services", None)
+    if workspaces is None:
+        return name
+    try:
+        return await workspaces.current_name(name)
+    except UDLError:
+        return name
+
+
 class McpWorkspace:
     """Sets the workspace an MCP request is for (current_workspace): `/mcp` is the default
     workspace, and `/w/{workspace}/mcp` the workspace its path names."""
@@ -510,12 +530,14 @@ class McpWorkspace:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        name = workspace_in_path(path) if isinstance(path, str) else None
-        chosen = current_workspace.set(name or "default")
+        name = (workspace_in_path(path) if isinstance(path, str) else None) or "default"
+        asked = asked_workspace.set(name)
+        chosen = current_workspace.set(await _current_name(scope, name))
         try:
             await self.app(scope, receive, send)
         finally:
             current_workspace.reset(chosen)
+            asked_workspace.reset(asked)
 
 
 def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
@@ -788,7 +810,8 @@ class CalledThroughTheAPI:
             request_id=request_id,
         )
         called = current_caller.set(Caller.API)
-        chosen = current_workspace.set(workspace)
+        named = asked_workspace.set(workspace)
+        chosen = current_workspace.set(await _current_name(scope, workspace))
         principal = current_principal.set(None)
         origin = current_origin.set(origin_data)
 
@@ -805,6 +828,7 @@ class CalledThroughTheAPI:
             current_origin.reset(origin)
             current_principal.reset(principal)
             current_workspace.reset(chosen)
+            asked_workspace.reset(named)
             current_caller.reset(called)
 
 

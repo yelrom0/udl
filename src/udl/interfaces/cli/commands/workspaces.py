@@ -3,8 +3,8 @@
 - workspaces.py -
 ---------------
 
-The hub's workspace commands (31.7): list, show, create, suspend, resume, delete, export and
-import. They run on the hub's own service (`run_hub`), not a workspace's.
+The hub's workspace commands (31.7): list, show, create, rename, suspend, resume, delete, export
+and import. They run on the hub's own service (`run_hub`), not a workspace's.
 """
 
 # System Imports
@@ -17,10 +17,11 @@ import typer
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
-from udl.interfaces.cli.common import JsonOption, mark, run_hub, show
+from udl.interfaces.cli.common import JsonOption, mark, parse, run_hub, show
 
 app = typer.Typer(
-    help="The hub's workspaces: list, show, create, suspend, resume, delete, export and import.",
+    help="The hub's workspaces: list, show, create, rename, suspend, resume, delete, export and "
+    "import.",
     no_args_is_help=False,
     invoke_without_command=True,
     rich_markup_mode="markdown",
@@ -29,7 +30,7 @@ app = typer.Typer(
 
 def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: bool) -> None:
     async def work(ops: HubOperations) -> None:
-        request = hub_operations()[name].request.model_validate(fields)
+        request = parse(hub_operations()[name].request, **fields)
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
@@ -67,6 +68,17 @@ def create_workspace(
 
 
 mark(create_workspace, "create_workspace")
+
+
+@app.command("rename")
+def rename_workspace(
+    ctx: typer.Context, name: str, new_name: str, as_json: JsonOption = False
+) -> None:
+    """Rename a workspace. Its data and people stay with it, and its old name still leads to it."""
+    _call(ctx, "rename_workspace", {"name": name, "new_name": new_name}, as_json)
+
+
+mark(rename_workspace, "rename_workspace")
 
 
 @app.command("suspend")

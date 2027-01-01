@@ -248,7 +248,7 @@ _HUB_PAGES: Final[
     (
         "hub-admin",
         "Hub",
-        "Administer the hub's people and OAuth programs.",
+        "Administer the hub's people, workspaces and OAuth programs.",
         "hub",
         "admin",
         (
@@ -256,6 +256,7 @@ _HUB_PAGES: Final[
                 "People",
                 ("get_user", "disable_user", "enable_user", "set_hub_admin"),
             ),
+            ("Workspaces", ("list_workspaces", "rename_workspace")),
             ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
             (
                 "OAuth programs",

@@ -250,7 +250,7 @@ async def init_hub(
     """Create the hub database and the Workspace record named `workspace`, whose database is the
     node's current [db] connections. Returns the stored workspace, whether it was created and
     every workspace's name (on one connection); running it again for a workspace that already
-    exists changes nothing."""
+    exists (also under another name, when it was renamed) changes nothing."""
     try:
         candidate = Workspace(name=workspace, node_db=True)
     except ValidationError as e:
@@ -261,7 +261,7 @@ async def init_hub(
     try:
         await db.connect()
         existing = await db.list_records(Workspace, RecordQuery())
-        found = next((one for one in existing if one.name == workspace), None)
+        found = next((one for one in existing if workspace in (one.name, *one.former_names)), None)
         names = {one.name for one in existing}
         if found:
             return found, False, sorted(names)

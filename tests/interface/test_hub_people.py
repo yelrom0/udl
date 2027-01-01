@@ -902,6 +902,8 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "GET", "/hub/workspaces/no-such-ws", {}
     if name == "create_workspace":
         return "POST", "/hub/workspaces", {"json": {"name": f"tmp-{caller.replace('_', '-')}"}}
+    if name == "rename_workspace":
+        return "POST", "/hub/workspaces/no-such-ws/rename", {"json": {"new_name": "renamed"}}
     if name == "suspend_workspace":
         return "POST", "/hub/workspaces/no-such-ws/suspend", {}
     if name == "resume_workspace":
@@ -1026,6 +1028,7 @@ HUB_ONLY = {
     "get_hub_status",
     "get_workspace",
     "create_workspace",
+    "rename_workspace",
     "suspend_workspace",
     "resume_workspace",
     "delete_workspace",
@@ -1543,6 +1546,8 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "disable_user",
             "enable_user",
             "set_hub_admin",
+            "list_workspaces",
+            "rename_workspace",
             "list_sign_in_locks",
             "reset_sign_in_lock",
             "list_oauth_clients",
@@ -1551,6 +1556,7 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
         ]
         by_name = {op["name"]: op for op in admin["operations"]}
         assert by_name["set_hub_admin"]["ui"]["group"] == "People"
+        assert by_name["rename_workspace"]["ui"]["group"] == "Workspaces"
         assert by_name["list_sign_in_locks"]["ui"]["group"] == "Sign-in locks"
         assert by_name["reset_sign_in_lock"]["ui"]["group"] == "Sign-in locks"
         listed = {op["name"] for page in plugins.values() for op in page["operations"]}
