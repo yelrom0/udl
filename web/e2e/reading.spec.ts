@@ -3,8 +3,8 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 45.48's proof, in a real browser: the orchestrator's pages read udl's answers with Zod, under
- * the page rules udl serves them with. Those allow no generated code, which Zod would try for
- * speed unless it is told not to, and the browser would then say so in the console.
+ * the page rules udl serves them with. Those allow no generated code, which Zod's full package
+ * tries for speed unless it is told not to, and the browser then says so.
  */
 
 test.use({ storageState: SIGNED_IN });
@@ -77,6 +77,13 @@ test("the orchestrator's pages draw what they read, and the console stays quiet"
 			await expect(page.getByText(words).filter({ visible: true }).first()).toBeVisible();
 		}
 		expect(said).toEqual([]);
+
+		// (And it would have been heard: code made from text, as Zod's full package tries it. From a
+		// timer, because Chrome lets what a test runs directly past the page's rules.)
+		await page.evaluate(() => {
+			setTimeout(() => new Function(""));
+		});
+		await expect.poll(() => said.join("\n")).toContain("refused: script-src eval");
 	} finally {
 		await call(page, "delete_project", { name: project });
 	}
