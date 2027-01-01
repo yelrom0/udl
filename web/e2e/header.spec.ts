@@ -6,7 +6,7 @@ import { gotoWorkspace, SIGNED_IN, unique } from "./helpers";
 // phone; everything with a name and a tooltip.
 test.use({ storageState: SIGNED_IN });
 
-const WIDTHS = [320, 390, 768, 1024, 1280, 1600] as const;
+const WIDTHS = [320, 360, 390, 768, 1024, 1280, 1600] as const;
 
 async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
