@@ -63,9 +63,9 @@ function longLines(workspace: string): { lines: Record<string, unknown>[] } | "f
 	return {
 		lines: [
 			line("question", "Q-long-title", LONG_TITLE, LONG_PROJECT, { blocking: true }),
-			line("question", "Q-long-path", LONG_PATH, LONG_PROJECT),
 			line("action", "A-no-task", "A to-do without a task", LONG_PROJECT),
-			line("merge", "1.1", "A pull ready to merge", LONG_PROJECT),
+			line("merge", "1.1", LONG_TITLE, LONG_PROJECT),
+			line("merge", "1.2", LONG_PATH, LONG_PROJECT),
 		],
 	};
 }
@@ -124,13 +124,13 @@ test("the three icons' pop-outs keep long text inside the window at computer and
 		const theme = await page.evaluate(
 			() => document.documentElement.getAttribute("data-theme") ?? "light",
 		);
-		await expect(page.getByRole("button", { name: "5 things wait on you" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "2 notifications" })).toBeVisible();
 		await expect(
-			page.getByRole("button", { name: "3 questions wait for an answer" }),
+			page.getByRole("button", { name: "2 questions wait for an answer" }),
 		).toBeVisible();
 
-		await openPopout(page, /5 things wait on you/, "What waits on you");
-		await expectInside(page, "What waits on you");
+		await openPopout(page, /2 notifications/, "Notifications");
+		await expectInside(page, "Notifications");
 		const longTitle = page.getByText(LONG_TITLE);
 		await expect(longTitle).toHaveAttribute("title", LONG_TITLE);
 		const titleBox = await longTitle.evaluate((element) => {
@@ -167,7 +167,7 @@ test("the three icons' pop-outs keep long text inside the window at computer and
 			await page.screenshot({ path: `${shots}/45.17-final-bell-${width}-${theme}.png` });
 		}
 
-		await openPopout(page, /3 questions wait for an answer/, "Questions");
+		await openPopout(page, /2 questions wait for an answer/, "Questions");
 		await expectInside(page, "Questions");
 		await expect(page.getByRole("link", { name: "All questions" })).toBeVisible();
 		if (shots) {
@@ -191,14 +191,14 @@ test("following a line closes the pop-out and does not put the focus back on its
 }) => {
 	await mockWaiting(page, longLines);
 	await gotoWorkspace(page, "/ui/");
-	const button = page.getByRole("button", { name: "5 things wait on you" });
+	const button = page.getByRole("button", { name: "2 notifications" });
 	await button.click();
-	const panel = page.getByRole("dialog", { name: "What waits on you" });
+	const panel = page.getByRole("dialog", { name: "Notifications" });
 	await expect(panel).toBeVisible();
 	await panel.getByRole("link", { name: "The inbox" }).click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 	const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-	expect(focused).not.toBe("5 things wait on you");
+	expect(focused).not.toBe("2 notifications");
 });
 
 test("the header's height does not move when the numbers change from zero to 120", async ({
@@ -216,6 +216,10 @@ test("the header's height does not move when the numbers change from zero to 120
 						line("question", `Q-${index + 1}`, `Question ${index + 1}`, "p", {
 							since: `2026-12-26T00:${String(index % 60).padStart(2, "0")}:00Z`,
 						}),
+					).concat(
+						Array.from({ length: 120 }, (_, index) =>
+							line("merge", `1.${index + 1}`, `Pull ${index + 1}`, "p"),
+						),
 					);
 		await route.fulfill({ json: { lines, updated_at: "2026-12-26T00:00:00Z" } });
 	});
@@ -223,7 +227,7 @@ test("the header's height does not move when the numbers change from zero to 120
 		mode = "none";
 		await page.setViewportSize({ width, height: 800 });
 		await gotoWorkspace(page, "/ui/");
-		await expect(page.getByRole("button", { name: "Nothing waits on you" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "No notifications" })).toBeVisible();
 		await expect(
 			page.getByRole("button", { name: "No questions wait for an answer" }),
 		).toBeVisible();
@@ -232,7 +236,7 @@ test("the header's height does not move when the numbers change from zero to 120
 
 		mode = "many";
 		await page.reload();
-		await expect(page.getByRole("button", { name: "120 things wait on you" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "120 notifications" })).toBeVisible();
 		await expect(
 			page.getByRole("button", { name: "120 questions wait for an answer" }),
 		).toBeVisible();

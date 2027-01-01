@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { Card } from "./inbox/cards";
-import { openWorkspace, useWaitingEverywhere, type WaitingState } from "./waiting";
+import { isNotification, openWorkspace, useWaitingEverywhere, type WaitingState } from "./waiting";
 import { Unread, WaitingLines } from "./waitingLines";
 
 /** How many lines the card shows before "Show N more". */
@@ -14,7 +14,7 @@ const FIRST = 5;
 /** The card's name, which a page's contents list uses too. */
 export const ELSEWHERE = "In your other projects";
 
-/** What waits outside `project` of the open workspace, of `kinds` (every kind when none is given). */
+/** What waits outside `project` of the open workspace, of `kinds` (the bell's own when none is given). */
 export function useElsewhere(project: string, kinds?: readonly string[]): WaitingState {
 	const waiting = useWaitingEverywhere();
 	const here = openWorkspace();
@@ -23,7 +23,7 @@ export function useElsewhere(project: string, kinds?: readonly string[]): Waitin
 		lines: waiting.lines.filter(
 			(one) =>
 				(one.workspace !== here || one.project !== project) &&
-				(kinds === undefined || kinds.includes(one.kind)),
+				(kinds === undefined ? isNotification(one.kind) : kinds.includes(one.kind)),
 		),
 	};
 }

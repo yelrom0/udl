@@ -116,19 +116,14 @@ function inbox(over: JsonObject = {}): JsonObject {
 	};
 }
 
-/** A page given a context whose `orch_inbox` answers `answers` in turn, and its calls kept. */
+/** A page given a context whose `orch_inbox` answers `answers` in turn. */
 function given(
 	answers: (JsonValue | Promise<JsonValue>)[],
-	calls?: JsonObject[],
 ): RouteProps & { ctx: ReturnType<typeof fakeCtx>["ctx"] } {
 	let index = 0;
-	const fake = fakeCtx((name, request) => {
+	const fake = fakeCtx((name) => {
 		if (name === "orch_list_projects") {
 			return { projects: [{ name: "udl", title: "UDL" }] };
-		}
-		if (name === "orch_answer") {
-			calls?.push(request);
-			return {};
 		}
 		const answer = answers[Math.min(index, answers.length - 1)];
 		index += 1;
@@ -149,20 +144,31 @@ function card(name: string): HTMLElement {
 }
 
 describe("the inbox (29.3)", () => {
-	it("says what it is, and the three counts with what is behind each", async () => {
+	it("says what it is, and where questions and to-dos are (45.42)", async () => {
 		await drawn();
 
 		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Inbox");
-		// (Each count: its own number, and the line that says what the number is made of.)
-		const ready = screen.getByRole("group", { name: "Ready to merge" });
-		expect(within(ready).getByText("1")).toBeTruthy();
-		expect(ready.textContent).toContain("1 coming soon · 1 held");
-		const asked = screen.getByRole("group", { name: "Open questions" });
-		expect(within(asked).getByText("2")).toBeTruthy();
-		expect(asked.textContent).toContain("1 blocking");
-		const doing = screen.getByRole("group", { name: "To action" });
-		expect(within(doing).getByText("3")).toBeTruthy();
-		expect(doing.textContent).toContain("1 now · 1 after · 1 later");
+		const what = screen.getByText(/^Pull requests ready to merge/);
+		expect(what.textContent).toBe(
+			"Pull requests ready to merge, and answers to what you asked. Questions and to-dos have pages of their own.",
+		);
+		const links = within(what).getAllByRole("link");
+		expect(links.map((one) => [one.textContent, one.getAttribute("href")])).toEqual([
+			["Questions", "/ui/p/orch/questions"],
+			["to-dos", "/ui/p/orch/actions"],
+		]);
+	});
+
+	it("leaves questions and to-dos out, blocking ones included (45.42)", async () => {
+		await drawn();
+
+		expect(screen.queryByText("Should a task moved between agents keep its worktree?")).toBeNull();
+		expect(screen.queryByText("Which OpenRouter key should the opencode runner use?")).toBeNull();
+		expect(screen.queryByText("Create the 1Password service account")).toBeNull();
+		for (const name of ["Blocking", "Questions", "To action"]) {
+			expect(screen.queryByRole("region", { name })).toBeNull();
+		}
+		expect(screen.queryAllByRole("group")).toEqual([]);
 	});
 
 	it.each([
@@ -216,232 +222,6 @@ describe("the inbox (29.3)", () => {
 		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
 	});
 
-	it("draws a blocking question's text as a three-line markdown preview", async () => {
-		const text = [
-			"- first item",
-			"- second item",
-			"",
-			"| name | value |",
-			"| --- | --- |",
-			"| one | two |",
-			"",
-			"```sh",
-			"$ udl serve",
-			"```",
-		].join("\n");
-		await drawn([inbox({ questions: [question({ text })] })]);
-
-		const pinned = card("Blocking");
-		expect(pinned.querySelector("ul li")?.textContent).toContain("first item");
-		expect(pinned.querySelector(".udl-md-lines-3")).not.toBeNull();
-		expect(pinned.querySelector(".udl-table-wrap table")).toBeNull();
-		expect(pinned.querySelector(".udl-code-command")).toBeNull();
-	});
-
-	it("pins a blocking question on top, with its options as one-click answers", async () => {
-		await drawn();
-
-		const pinned = within(card("Blocking"));
-		expect(pinned.getByText("Should a task moved between agents keep its worktree?")).toBeTruthy();
-		expect(pinned.getByText("asked by deepseek-b")).toBeTruthy();
-		expect(pinned.getByText("Q-8")).toBeTruthy();
-		// (Its task, as the key that is always a link.)
-		expect(pinned.getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
-			"/ui/p/orch/tasks/27.3",
-		);
-		expect((pinned.getByRole("button", { name: "Keep it" }) as HTMLButtonElement).disabled).toBe(
-			false,
-		);
-		expect(
-			(pinned.getByRole("button", { name: "Make a new one" }) as HTMLButtonElement).disabled,
-		).toBe(false);
-	});
-
-	it("answers a blocking question in one click, and it leaves", async () => {
-		const calls: JsonObject[] = [];
-		// (The second read is the inbox after the answer: the question is no longer open.)
-		const after = inbox({
-			questions: [
-				question({
-					key: "Q-9",
-					title: "Which OpenRouter key should the opencode runner use?",
-					text: "",
-					asked_by: "lead",
-					blocking: false,
-					task: null,
-					options: [],
-				}),
-			],
-		});
-		render(<InboxPage {...given([inbox(), after], calls)} />);
-		await waitFor(() => {
-			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-
-		await waitFor(() => {
-			expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
-		});
-		expect(calls).toEqual([{ project: "udl", key: "Q-8", answer: "Keep it" }]);
-		expect(screen.queryByText("Should a task moved between agents keep its worktree?")).toBeNull();
-	});
-
-	it("says an answer is on its way, and takes no second click", async () => {
-		let settleAnswer: (value: JsonValue) => void = () => {};
-		const held = new Promise<JsonValue>((resolve) => {
-			settleAnswer = resolve;
-		});
-		let reads = 0;
-		const fake = fakeCtx((name) => {
-			if (name === "orch_list_projects") {
-				return { projects: [{ name: "udl", title: "UDL" }] };
-			}
-			if (name === "orch_answer") {
-				return held;
-			}
-			reads += 1;
-			return reads === 1 ? inbox() : inbox({ questions: [] });
-		});
-		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-
-		await waitFor(() => {
-			expect(screen.getByText("Answering…")).toBeTruthy();
-		});
-		expect((screen.getByRole("button", { name: "Keep it" }) as HTMLButtonElement).disabled).toBe(
-			true,
-		);
-		expect(fake.calls.filter((one) => one.name === "orch_answer")).toHaveLength(1);
-		settleAnswer({});
-		await waitFor(() => {
-			expect(screen.queryByText("Answering…")).toBeNull();
-		});
-	});
-
-	it("takes no second click while the inbox is being read again", async () => {
-		// (The answer landed, and the read that says so is still out: the question is still drawn,
-		// and its button is still "Answering…", so a second click cannot get through.)
-		let settleRead: (value: JsonValue) => void = () => {};
-		const held = new Promise<JsonValue>((resolve) => {
-			settleRead = resolve;
-		});
-		let reads = 0;
-		const fake = fakeCtx((name) => {
-			if (name === "orch_list_projects") {
-				return { projects: [{ name: "udl", title: "UDL" }] };
-			}
-			if (name === "orch_answer") {
-				return {};
-			}
-			reads += 1;
-			return reads === 1 ? inbox() : held;
-		});
-		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-		await waitFor(() => {
-			expect(screen.getByText("Answering…")).toBeTruthy();
-		});
-
-		// (The option's own button is still there, still the one that was clicked, and disabled.)
-		const keep = screen.getByRole("button", { name: "Keep it" }) as HTMLButtonElement;
-		expect(keep.disabled).toBe(true);
-		fireEvent.click(keep);
-		expect(fake.calls.filter((one) => one.name === "orch_answer")).toHaveLength(1);
-
-		settleRead(inbox({ questions: [] }));
-		await waitFor(() => {
-			expect(screen.queryByText("Answering…")).toBeNull();
-		});
-	});
-
-	it("keeps each question's own answer in flight: one finishing leaves the other waiting", async () => {
-		const settle = new Map<string, (value: JsonValue) => void>();
-		const held = new Map<string, Promise<JsonValue>>();
-		for (const key of ["Q-8", "Q-11"]) {
-			held.set(
-				key,
-				new Promise<JsonValue>((resolve) => {
-					settle.set(key, resolve);
-				}),
-			);
-		}
-		const two = inbox({
-			questions: [question(), question({ key: "Q-11", title: "And this one?", options: ["Yes"] })],
-		});
-		const fake = fakeCtx((name, request) => {
-			if (name === "orch_answer") {
-				return held.get(String(request.key)) ?? {};
-			}
-			return two;
-		});
-		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-		fireEvent.click(screen.getByRole("button", { name: "Yes" }));
-		await waitFor(() => {
-			expect(screen.getAllByText("Answering…")).toHaveLength(2);
-		});
-
-		// (The first one's answer lands and its read finishes: the second is still on its way.)
-		settle.get("Q-8")?.({});
-		await waitFor(() => {
-			expect(screen.getAllByText("Answering…")).toHaveLength(1);
-		});
-		expect((screen.getByRole("button", { name: "Yes" }) as HTMLButtonElement).disabled).toBe(true);
-
-		settle.get("Q-11")?.({});
-		await waitFor(() => {
-			expect(screen.queryByText("Answering…")).toBeNull();
-		});
-	});
-
-	it("keeps the question when udl refuses the answer, and says why", async () => {
-		const fake = fakeCtx((name) => {
-			if (name === "orch_answer") {
-				return Promise.reject(new Error("Q-8 is closed: it was answered at 12:00"));
-			}
-			return inbox();
-		});
-		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-
-		await waitFor(() => {
-			expect(screen.getByRole("alert").textContent).toContain(
-				"Q-8 is closed: it was answered at 12:00",
-			);
-		});
-		await waitFor(() => {
-			expect((screen.getByRole("button", { name: "Keep it" }) as HTMLButtonElement).disabled).toBe(
-				false,
-			);
-		});
-	});
-
-	it("opens the thread of a question that offers no options", async () => {
-		await drawn();
-
-		const thread = screen.getByRole("link", {
-			name: "Which OpenRouter key should the opencode runner use?",
-		});
-		expect(thread.getAttribute("href")).toBe("/ui/p/orch/questions/Q-9");
-	});
-
 	it("shows what each agent is doing: its dot, its name and the task it is on", async () => {
 		await drawn();
 
@@ -493,68 +273,7 @@ describe("the inbox (29.3)", () => {
 		expect(merge.getByText("Nothing is ready to merge.")).toBeTruthy();
 	});
 
-	it("groups what only a person can do: now, after, later", async () => {
-		await drawn();
-
-		const actions = within(card("To action"));
-		expect(actions.getByText("Create the 1Password service account")).toBeTruthy();
-		expect(actions.getByText("Now")).toBeTruthy();
-		expect(actions.getByText("After")).toBeTruthy();
-		expect(actions.getByText("Later")).toBeTruthy();
-		// (An action that waits on a task says which one, as a link.)
-		expect(actions.getByRole("link", { name: "25.3" }).getAttribute("href")).toBe(
-			"/ui/p/orch/tasks/25.3",
-		);
-	});
-
-	it("links an action's key to its to-do, and its task to the task, never to a task called A-1", async () => {
-		await drawn([
-			inbox({
-				actions: [
-					{
-						key: "A-1",
-						title: "Read the spec",
-						text: "",
-						when: "now",
-						after: null,
-						task: "27.3",
-						agent: null,
-						assignee: "user:daniel",
-					},
-				],
-			}),
-		]);
-
-		const actions = within(card("To action"));
-		expect(actions.getByRole("link", { name: "A-1 Read the spec" }).getAttribute("href")).toBe(
-			"/ui/p/orch/actions#A-1",
-		);
-		expect(actions.getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
-			"/ui/p/orch/tasks/27.3",
-		);
-		const hrefs = [...document.querySelectorAll("a")].map((one) => one.getAttribute("href") ?? "");
-		expect(hrefs.some((one) => one.includes("/tasks/A-"))).toBe(false);
-	});
-
-	it("does not repeat a question's text under its title when they are the same", async () => {
-		await drawn([
-			inbox({
-				questions: [
-					question({
-						key: "Q-10",
-						title: "The build is broken",
-						text: "The build is broken",
-						blocking: true,
-					}),
-				],
-			}),
-		]);
-
-		const pinned = screen.getByRole("region", { name: "Blocking" });
-		expect(within(pinned).getAllByText("The build is broken")).toHaveLength(1);
-	});
-
-	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {
+	it("says when every model is out in the agents strip", async () => {
 		const until = "2026-12-24T08:00:00Z";
 		await drawn([
 			inbox({
@@ -574,18 +293,6 @@ describe("the inbox (29.3)", () => {
 						models_out_until: until,
 					},
 				],
-				actions: [
-					{
-						key: "model-deepseek-a-one",
-						title: "Choose another model for deepseek-a",
-						text: "Every model deepseek-a may use is out.",
-						when: "now",
-						after: null,
-						task: null,
-						agent: "deepseek-a",
-						assignee: "user:daniel",
-					},
-				],
 			}),
 		]);
 
@@ -593,9 +300,6 @@ describe("the inbox (29.3)", () => {
 		expect(
 			strip.getByText(`All models out until ${new Date(until).toLocaleString()}`),
 		).toBeTruthy();
-		const actions = within(card("To action"));
-		const link = actions.getByRole("link", { name: "Choose another model for deepseek-a" });
-		expect(link.getAttribute("href")).toBe("/ui/p/orch/agents/deepseek-a");
 	});
 
 	it("says what reading it failed with", async () => {
@@ -607,7 +311,7 @@ describe("the inbox (29.3)", () => {
 		});
 	});
 
-	it("draws an empty inbox as an empty one: nothing to merge, ask or do, and no strip", async () => {
+	it("draws an empty inbox as an empty one: nothing to merge, and no strip", async () => {
 		await drawn([
 			inbox({
 				questions: [],
@@ -626,34 +330,7 @@ describe("the inbox (29.3)", () => {
 		]);
 
 		expect(within(card("Ready to merge")).getByText("Nothing is ready to merge.")).toBeTruthy();
-		expect(within(card("Questions")).getByText("Nothing is being asked.")).toBeTruthy();
-		expect(within(card("To action")).getByText("Nothing needs a person.")).toBeTruthy();
 		expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
-		expect(screen.queryByRole("region", { name: "Blocking" })).toBeNull();
-		expect(screen.getByRole("group", { name: "Open questions" }).textContent).toContain(
-			"none blocking",
-		);
-	});
-
-	it("says nothing about who asked a question that says nothing and is about nothing", async () => {
-		await drawn([
-			inbox({
-				questions: [
-					question({
-						key: "Q-10",
-						title: "Anything?",
-						text: "",
-						asked_by: "",
-						task: null,
-						blocking: false,
-						options: [],
-					}),
-				],
-			}),
-		]);
-
-		expect(screen.queryByText(/asked by/)).toBeNull();
-		expect(within(card("Questions")).getByText("Anything?")).toBeTruthy();
 	});
 
 	it("falls back to an agent's title and an idle dot when it says nothing else", async () => {
@@ -694,7 +371,7 @@ describe("the inbox's contents (29.14)", () => {
 		await drawn();
 		const nav = screen.getByRole("navigation", { name: "Contents" });
 		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
-		expect(hrefs).toEqual(["#questions", "#agents", "#merge", "#asked", "#actions"]);
+		expect(hrefs).toEqual(["#agents", "#merge"]);
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
@@ -710,7 +387,7 @@ describe("the inbox's contents (29.14)", () => {
 		expect(within(folded).queryByRole("link", { name: "View all" })).toBeNull();
 	});
 
-	it("lists only the sections it draws: no blocking question, no agents, no link to either", async () => {
+	it("lists only the sections it draws: no agents, no link to them", async () => {
 		await drawn([
 			inbox({
 				questions: [],
@@ -728,7 +405,7 @@ describe("the inbox's contents (29.14)", () => {
 		]);
 		const nav = screen.getByRole("navigation", { name: "Contents" });
 		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
-		expect(hrefs).toEqual(["#merge", "#asked", "#actions"]);
+		expect(hrefs).toEqual(["#merge"]);
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
@@ -758,6 +435,16 @@ describe("the inbox's contents (29.14)", () => {
 						name: "Sonnet",
 						at: "2026-11-24T01:00:00Z",
 					},
+					{
+						run: "r3",
+						note: "n5",
+						answer_note: "n6",
+						project: "udl",
+						owner_kind: "question",
+						owner_key: "Q-3",
+						name: "Haiku",
+						at: "2026-11-24T01:00:00Z",
+					},
 				],
 			}),
 		]);
@@ -766,5 +453,8 @@ describe("the inbox's contents (29.14)", () => {
 		expect(section.textContent).toContain("66.2");
 		expect(section.textContent).toContain("Sonnet answered on");
 		expect(section.textContent).toContain("A-1");
+		expect(within(section).getByRole("link", { name: "Q-3" }).getAttribute("href")).toBe(
+			"/ui/p/orch/questions/Q-3",
+		);
 	});
 });

@@ -103,7 +103,7 @@ test("coming in at the twentieth pull's address scrolls it into view in the shad
 	await expect(last).toBeInViewport();
 });
 
-test("the bell's to-do link leads to its row on To action, not to /tasks/A-…, and scrolls it into view", async ({
+test("the header's to-do link leads to its row on To action, not to /tasks/A-…, and scrolls it into view", async ({
 	page,
 }) => {
 	await gotoWorkspace(page, "/ui/");
@@ -130,8 +130,8 @@ test("the bell's to-do link leads to its row on To action, not to /tasks/A-…, 
 		}),
 	);
 	await gotoWorkspace(page, "/ui/p/orch/inbox");
-	await page.getByRole("button", { name: "1 thing waits on you" }).click();
-	const dialog = page.getByRole("dialog", { name: "What waits on you" });
+	await page.getByRole("button", { name: "1 thing for you to do" }).click();
+	const dialog = page.getByRole("dialog", { name: "To action" });
 	const link = dialog.getByRole("link", { name: /^A-20 / });
 	await expect(link).toBeVisible();
 	await expect(link).toHaveAttribute("href", "/ui/w/default/p/orch/actions?project=udl#A-20");

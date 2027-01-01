@@ -67,10 +67,18 @@ afterEach(() => {
 });
 
 describe("the bell across workspaces", () => {
-	it("counts and lists lines from two workspaces with two projects each, blocking first then newest", async () => {
+	it("counts and lists lines from two workspaces, newest first", async () => {
 		const fake = withWorkspaces(["alpha", "beta"], (workspace) =>
 			workspace === "alpha"
 				? [
+						{
+							kind: "merge",
+							key: "2.1",
+							title: "Alpha pull",
+							project: "p1",
+							task: "2.1",
+							since: "2026-12-26T12:00:00Z",
+						},
 						{
 							kind: "question",
 							key: "Q-1",
@@ -106,23 +114,18 @@ describe("the bell across workspaces", () => {
 					],
 		);
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("4 things wait on you"));
+		fireEvent.click(await screen.findByLabelText("2 notifications"));
 
 		const links = screen.getAllByRole("link");
-		expect(links[0]?.textContent).toContain("Beta blocker");
-		expect(links[0]?.textContent).toContain("beta › p3");
-		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2?project=p3");
-		expect(links[1]?.textContent).toContain("Alpha due");
-		expect(links[1]?.textContent).toContain("alpha › p2");
-		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions?project=p2#A-1");
-		const merge = links.find((one) => one.textContent?.includes("Beta pull"));
-		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge?project=p4#merge-1.1");
+		expect(links[0]?.textContent).toContain("Alpha pull");
+		expect(links[0]?.textContent).toContain("alpha › p1");
+		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/merge?project=p1#merge-2.1");
+		expect(links[1]?.textContent).toContain("Beta pull");
+		expect(links[1]?.textContent).toContain("beta › p4");
+		expect(links[1]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge?project=p4#merge-1.1");
 
-		fireEvent.click(links[0] as HTMLAnchorElement);
-		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p3");
+		fireEvent.click(links[1] as HTMLAnchorElement);
+		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p4");
 	});
 
 	it("shows a guest only the lines of the project they are in", async () => {
@@ -130,9 +133,7 @@ describe("the bell across workspaces", () => {
 			{ kind: "action", key: "A-1", title: "In my project", project: "mine" },
 		]);
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
-		});
+		expect(await screen.findByLabelText("1 thing for you to do")).toBeTruthy();
 	});
 
 	it("drops a workspace's lines when the person is taken out of it at the next read", async () => {
@@ -167,7 +168,7 @@ describe("the bell across workspaces", () => {
 		};
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
+			expect(screen.getByLabelText("2 questions wait for an answer")).toBeTruthy();
 		});
 		allowed = false;
 		await act(async () => {
@@ -175,7 +176,7 @@ describe("the bell across workspaces", () => {
 			await settle();
 		});
 		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+			expect(screen.getByLabelText("1 question waits for an answer")).toBeTruthy();
 		});
 	});
 
@@ -206,23 +207,18 @@ describe("the bell across workspaces", () => {
 			};
 		};
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		await screen.findByLabelText("1 question waits for an answer");
+		fireEvent.click(screen.getByLabelText("No notifications"));
 		expect(screen.getByText("broken couldn't be read")).toBeTruthy();
 		expect(screen.queryByText(/plain/)).toBeNull();
 	});
 
-	it("says nothing waits at zero", async () => {
+	it("says there are no notifications at zero", async () => {
 		const fake = withWorkspaces(["alpha"], () => []);
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("Nothing waits on you"));
-		expect(screen.getByText("Nothing waits on you", { selector: "p" })).toBeTruthy();
-		expect(screen.queryByText("Nothing waits on you", { selector: "li" })).toBeNull();
+		fireEvent.click(await screen.findByLabelText("No notifications"));
+		expect(await screen.findByText("No notifications", { selector: "p" })).toBeTruthy();
+		expect(screen.queryByText("No notifications", { selector: "li" })).toBeNull();
 		fireEvent.click(screen.getByLabelText("No questions wait for an answer"));
 		expect(screen.getByText("No questions wait for an answer", { selector: "p" })).toBeTruthy();
 		expect(screen.queryByText("No questions wait for an answer", { selector: "li" })).toBeNull();
@@ -231,13 +227,10 @@ describe("the bell across workspaces", () => {
 	it("draws a title with markup as text", async () => {
 		const title = "<b>bold</b> & <script>alert(1)</script>";
 		const fake = withWorkspaces(["alpha"], () => [
-			{ kind: "question", key: "Q-1", title, project: "p" },
+			{ kind: "merge", key: "1.1", title, project: "p", task: "1.1" },
 		]);
 		const { container } = render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		fireEvent.click(await screen.findByLabelText("1 notification"));
 		expect(screen.getByText(title)).toBeTruthy();
 		expect(container.querySelector("script")).toBeNull();
 	});
@@ -264,34 +257,34 @@ describe("the bell across workspaces", () => {
 		};
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+			expect(screen.getByLabelText("No questions wait for an answer")).toBeTruthy();
 		});
 		await act(async () => {
 			fake.emitChange("orch_question", "project:p", "default");
 			await settle();
 		});
 		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
+			expect(screen.getByLabelText("1 question waits for an answer")).toBeTruthy();
 		});
 	});
 
 	it("shows at most 30 lines and says how many more", async () => {
 		const lines = Array.from({ length: 42 }, (_, index) => ({
-			kind: "action",
-			key: `A-${index + 1}`,
-			title: `Action ${index + 1}`,
+			kind: "merge",
+			key: `1.${index + 1}`,
+			task: `1.${index + 1}`,
+			title: `Pull ${index + 1}`,
 			project: "p",
 			since: `2026-12-26T00:${String(index).padStart(2, "0")}:00Z`,
 		}));
 		const fake = withWorkspaces(["alpha"], () => lines);
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("42 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("42 things wait on you"));
-		expect(screen.getByRole("link", { name: "and 12 more" })).toBeTruthy();
+		fireEvent.click(await screen.findByLabelText("42 notifications"));
+		expect(screen.getByRole("link", { name: "and 12 more" }).getAttribute("href")).toBe(
+			"/ui/w/alpha/p/orch/inbox?project=p",
+		);
 		expect(
-			screen.getAllByRole("link").filter((one) => one.textContent?.includes("Action ")),
+			screen.getAllByRole("link").filter((one) => one.textContent?.includes("Pull ")),
 		).toHaveLength(30);
 	});
 
@@ -315,14 +308,50 @@ describe("the bell across workspaces", () => {
 			},
 		]);
 		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("2 things wait on you"));
+		fireEvent.click(await screen.findByLabelText("2 notifications"));
 		const taskLink = screen.getByRole("link", { name: /29\.1/ });
 		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1?project=udl");
 		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
 		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1?project=udl");
+	});
+});
+
+describe("45.42 the bell leaves out what has an icon of its own", () => {
+	it("neither counts nor lists questions and to-dos", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "question", key: "Q-1", title: "A question", project: "p", blocking: true },
+			{ kind: "action", key: "A-1", title: "A to-do", project: "p" },
+			{ kind: "merge", key: "1.1", title: "A pull", project: "p", task: "1.1" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByLabelText("1 notification"));
+		const panel = within(screen.getByRole("dialog", { name: "Notifications" }));
+		expect(panel.getByText("A pull")).toBeTruthy();
+		expect(panel.queryByText("A question")).toBeNull();
+		expect(panel.queryByText("A to-do")).toBeNull();
+	});
+
+	it("wears no number when only questions and to-dos wait", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "question", key: "Q-1", title: "A question", project: "p" },
+			{ kind: "action", key: "A-1", title: "A to-do", project: "p" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await screen.findByLabelText("1 question waits for an answer");
+		expect(screen.getByLabelText("1 thing for you to do")).toBeTruthy();
+		const bell = screen.getByLabelText("No notifications");
+		expect(bell.textContent).toBe("");
+		fireEvent.click(bell);
+		expect(screen.getByText("No notifications", { selector: "p" })).toBeTruthy();
+	});
+
+	it("shows a kind it doesn't know, rather than losing it", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "release", key: "R-1", title: "Something new", project: "p" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByLabelText("1 notification"));
+		expect(screen.getByText("Something new")).toBeTruthy();
 	});
 });
 
@@ -418,17 +447,14 @@ describe("the bell follows changes in every workspace", () => {
 });
 
 describe("45.28 the bell and questions icons, and the pop-out that lets long text out", () => {
-	it("draws both as outline icons with counts, and keeps the bell counting everything", async () => {
+	it("draws both as outline icons, each counting its own", async () => {
 		const fake = withWorkspaces(["alpha"], () => [
 			{ kind: "question", key: "Q-1", title: "A question", project: "p" },
 			{ kind: "action", key: "A-1", title: "A task", project: "p" },
 			{ kind: "merge", key: "1.1", title: "A pull", project: "p", task: "1.1" },
 		]);
 		const { container } = render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("3 things wait on you")).toBeTruthy();
-		});
-		const bellButton = screen.getByLabelText("3 things wait on you");
+		const bellButton = await screen.findByLabelText("1 notification");
 		const questionsButton = screen.getByLabelText("1 question waits for an answer");
 		expect(bellButton.textContent).not.toContain("🔔");
 		expect(bellButton.querySelector("svg path")).not.toBeNull();
@@ -436,7 +462,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(questionsButton.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
 		expect(questionsButton.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 24 24");
 		expect(container.textContent).not.toContain("🔔");
-		expect(bellButton.textContent).toBe("3");
+		expect(bellButton.textContent).toBe("1");
 		expect(questionsButton.textContent).toBe("1");
 	});
 
@@ -446,7 +472,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		await waitFor(() => {
 			expect(screen.getByLabelText("No questions wait for an answer")).toBeTruthy();
 		});
-		expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+		expect(screen.getByLabelText("No notifications")).toBeTruthy();
 		const questionsButton = screen.getByLabelText("No questions wait for an answer");
 		expect(questionsButton.querySelector("svg")).not.toBeNull();
 		expect(questionsButton.querySelector("span[aria-hidden='true']")).toBeNull();
@@ -465,8 +491,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		await waitFor(() => {
 			expect(screen.getByLabelText("120 questions wait for an answer")).toBeTruthy();
 		});
-		expect(screen.getByLabelText("120 things wait on you")).toBeTruthy();
-		expect(screen.getAllByText("99+")).toHaveLength(2);
+		expect(screen.getAllByText("99+")).toHaveLength(1);
 	});
 
 	it("opens the questions pop-out with only questions, blocking first, and All questions for the chosen project", async () => {
@@ -519,7 +544,7 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		await waitFor(() => {
 			expect(screen.getByLabelText("1 question waits for an answer")).toBeTruthy();
 		});
-		const bellButton = screen.getByLabelText("1 thing waits on you");
+		const bellButton = screen.getByLabelText("No notifications");
 		const questionsButton = screen.getByLabelText("1 question waits for an answer");
 		fireEvent.click(bellButton);
 		expect(screen.getByRole("link", { name: /The inbox/ })).toBeTruthy();
@@ -561,9 +586,8 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 			}
 			return {
 				lines: [
-					{ kind: "question", key: "Q-1", title: longTitle, project: longProject },
-					{ kind: "question", key: "Q-2", title: longPath, project: longProject },
-					{ kind: "action", key: "A-1", title: "A to-do without a task", project: longProject },
+					{ kind: "merge", key: "1.2", title: longTitle, project: longProject, task: "1.2" },
+					{ kind: "merge", key: "1.3", title: longPath, project: longProject, task: "1.3" },
 					{
 						kind: "merge",
 						key: "1.1",
@@ -575,11 +599,8 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 			};
 		};
 		const { container } = render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("4 things wait on you"));
-		const panel = screen.getByRole("dialog", { name: "What waits on you" });
+		fireEvent.click(await screen.findByLabelText("3 notifications"));
+		const panel = screen.getByRole("dialog", { name: "Notifications" });
 		expect(panel.querySelector(".menu")).toBeNull();
 		const title = screen.getByText(longTitle);
 		expect(title.className).toContain("line-clamp-2");
@@ -629,7 +650,7 @@ describe("45.36 actions have an icon of their own", () => {
 		expect(icon.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
 		expect(icon.textContent).toBe("3");
 		expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label"))).toEqual([
-			"4 things wait on you",
+			"No notifications",
 			"1 question waits for an answer",
 			"3 things for you to do",
 		]);

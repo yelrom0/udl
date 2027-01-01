@@ -145,10 +145,7 @@ describe("a bell line inside one workspace", () => {
 		await waitFor(() => {
 			expect(screen.getByTestId("open-project").textContent).toBe("platform");
 		});
-		await waitFor(() => {
-			expect(screen.getByLabelText("1 thing waits on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		fireEvent.click(await screen.findByLabelText("1 thing for you to do"));
 		const link = await screen.findByRole("link", { name: /Look at the pull/ });
 		await act(async () => {
 			fireEvent.click(link);

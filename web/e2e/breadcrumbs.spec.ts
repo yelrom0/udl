@@ -196,7 +196,7 @@ test("from a page that is not on the trail, the page before is the way back", as
 		opened(page).questions.push(asked.key);
 	}
 	await gotoWorkspace(page, "/ui/");
-	const bell = page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
+	const bell = page.getByRole("button", { name: /questions? waits? for an answer$/ });
 	await expect
 		.poll(async () => Number((await bell.getAttribute("aria-label"))?.match(/^\d+/)?.[0] ?? "0"), {
 			timeout: 15_000,

@@ -83,6 +83,8 @@ Keys, branch names, SHAs, commands and model ids are monospace (`font-mono`).
   pages (Dashboard, Downloads, Sites, Chains, Events, Subscriptions, Actions, Runs, Schedules, AI,
   Accounts, Plugins, Databases, Settings), then a **Work** group from the orch plugin: Inbox, Board,
   Progress, Agents, Q&A (with a count badge), Merge, To action. The active item is `menu-active` (primary).
+- Every icon in the navbar is 16px in a 32px square, all at one distance (`--udl-header-gap`), its
+  number at the corner (45.43).
 - A top `navbar` in base-200: the word **udl** as a ghost button at the left; at the right a small
   `badge badge-success` reading "live", a theme `select` (System / Light / Dark), a **Chat** button (a chat
   icon and "Chat", `btn btn-sm btn-outline`, `btn-primary` while the sidebar is open; Ctrl+J) and a

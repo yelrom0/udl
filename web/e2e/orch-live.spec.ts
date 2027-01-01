@@ -27,12 +27,12 @@ test.afterEach(async ({ page }) => {
 	}
 });
 
-function bell(page: Page) {
-	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
+function toDos(page: Page) {
+	return page.getByRole("button", { name: /^(\d+ things?|Nothing) for you to do$/ });
 }
 
-async function bellCount(page: Page): Promise<number> {
-	const label = (await bell(page).getAttribute("aria-label")) ?? "";
+async function toDoCount(page: Page): Promise<number> {
+	const label = (await toDos(page).getAttribute("aria-label")) ?? "";
 	const found = label.match(/^(\d+)/);
 	return found === null ? 0 : Number(found[1]);
 }
@@ -65,7 +65,7 @@ async function seeded(
 	return { project, key };
 }
 
-test("a to-do finished in one browser leaves the other's page and bell without a reload", async ({
+test("a to-do finished in one browser leaves the other's page and header without a reload", async ({
 	page,
 	browser,
 }, testInfo) => {
@@ -77,7 +77,7 @@ test("a to-do finished in one browser leaves the other's page and bell without a
 		await expect(page.locator(`#${key}`)).toBeVisible();
 		await expect(second.page.locator(`#${key}`)).toBeVisible();
 
-		const before = await bellCount(second.page);
+		const before = await toDoCount(second.page);
 		expect(before).toBeGreaterThanOrEqual(1);
 
 		const row = page.locator(`#${key}`);
@@ -85,9 +85,9 @@ test("a to-do finished in one browser leaves the other's page and bell without a
 		await row.getByRole("button", { name: "Done" }).click();
 		await expect(page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
 
-		// (The other browser's page is not reloaded: its own row leaves and the bell goes down.)
+		// (The other browser's page is not reloaded: its own row leaves and the header's number goes down.)
 		await expect(second.page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
-		await expect.poll(() => bellCount(second.page), { timeout: 15_000 }).toBe(before - 1);
+		await expect.poll(() => toDoCount(second.page), { timeout: 15_000 }).toBe(before - 1);
 	} finally {
 		await second.close();
 	}
@@ -168,10 +168,15 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 	})) as { key?: string };
 	expect(asked.key).toBeTruthy();
 
-	await expect.poll(async () => countOf(await labelWith(other, "wait"))).toBeGreaterThanOrEqual(2);
-	const bellBefore = countOf(await labelWith(other, "wait"));
-	const qaBefore = countOf(await labelWith(other, "question"));
-	expect(qaBefore).toBeGreaterThanOrEqual(1);
+	// (Each has its own icon and number, and the bell counts neither (45.42).)
+	const toDosThere = async () => countOf((await toDos(other).getAttribute("aria-label")) ?? "");
+	const questionsThere = async () => countOf(await labelWith(other, "question"));
+	const bellThere = async () => countOf(await labelWith(other, "notification"));
+	await expect.poll(toDosThere).toBeGreaterThanOrEqual(1);
+	await expect.poll(questionsThere).toBeGreaterThanOrEqual(1);
+	const toDosBefore = await toDosThere();
+	const qaBefore = await questionsThere();
+	const bellBefore = await bellThere();
 
 	await gotoWorkspace(page, `/ui/p/orch/actions#${actionKey}`);
 	const row = page.locator(`#${actionKey}`);
@@ -180,8 +185,8 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 	await row.getByRole("button", { name: "Done" }).click();
 	await expect(page.locator(`#${actionKey}`)).toHaveCount(0);
 
-	await expect.poll(async () => countOf(await labelWith(other, "wait"))).toBe(bellBefore - 1);
-	expect(countOf(await labelWith(other, "question"))).toBe(qaBefore);
+	await expect.poll(toDosThere).toBe(toDosBefore - 1);
+	expect(await questionsThere()).toBe(qaBefore);
 
 	await gotoWorkspace(page, "/ui/p/orch/questions");
 	const beingAsked = page.getByRole("region", { name: "Being asked" });
@@ -195,7 +200,8 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 		page.getByRole("region", { name: "Answered" }).getByRole("link", { name: title }),
 	).toBeVisible();
 
-	await expect.poll(async () => countOf(await labelWith(other, "question"))).toBe(qaBefore - 1);
-	await expect.poll(async () => countOf(await labelWith(other, "wait"))).toBe(bellBefore - 2);
+	await expect.poll(questionsThere).toBe(qaBefore - 1);
+	expect(await toDosThere()).toBe(toDosBefore - 1);
+	expect(await bellThere()).toBe(bellBefore);
 	await other.close();
 });

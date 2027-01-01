@@ -18,7 +18,7 @@ const PROJECTS = {
 	],
 };
 
-function emptyInbox(project: string, over: JsonObject = {}): JsonObject {
+function emptyInbox(project: string): JsonObject {
 	return {
 		project,
 		who: "me",
@@ -37,7 +37,6 @@ function emptyInbox(project: string, over: JsonObject = {}): JsonObject {
 		actions: [],
 		agents: [],
 		updated_at: "2026-11-23T13:30:00Z",
-		...over,
 	};
 }
 
@@ -47,10 +46,11 @@ beforeEach(() => {
 });
 
 describe("the pages that work in a project (45.12)", () => {
-	it("inbox reads and answers the project chosen in the menu", async () => {
+	it("the questions page reads and answers the project chosen in the menu", async () => {
 		chooseProject("two");
 		const question = {
 			key: "Q-8",
+			project: "two",
 			title: "Keep it?",
 			text: "",
 			asked_by: "a",
@@ -68,19 +68,18 @@ describe("the pages that work in a project (45.12)", () => {
 			if (name === "orch_list_projects") {
 				return PROJECTS;
 			}
-			if (name === "orch_inbox") {
-				return emptyInbox(String(request.project), { questions: [question] });
+			if (name === "orch_list_questions") {
+				return { project: String(request.project), questions: [question] };
 			}
 			return {};
 		});
-		render(<InboxPage ctx={fake.ctx} path="inbox" params={{}} search={{}} />);
+		render(<QaPage ctx={fake.ctx} path="questions" params={{}} search={{}} />);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
 		});
 
-		expect(
-			fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request.project),
-		).toEqual(["two"]);
+		const reads = fake.calls.filter((one) => one.name === "orch_list_questions");
+		expect(reads.map((one) => one.request.project)).toEqual(["two"]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
 		await waitFor(() => {
@@ -208,7 +207,7 @@ describe("the bell, the question page and their links (45.12)", () => {
 			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
 		});
 		expect(fake.calls.find((one) => one.name === "orch_waiting")?.workspace).toBe("default");
-		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		fireEvent.click(screen.getByLabelText("1 question waits for an answer"));
 		expect(screen.getByRole("link", { name: /Q-1.*In two/ })).toBeTruthy();
 	});
 
@@ -270,11 +269,7 @@ describe("the bell, the question page and their links (45.12)", () => {
 				<InboxPage ctx={fake.ctx} path="inbox" params={{}} search={{}} />
 			</>,
 		);
-		expect(
-			await screen.findByText(
-				"What needs you: questions, PRs ready to merge, and things only a person can do.",
-			),
-		).toBeTruthy();
+		expect(await screen.findByText(/^Pull requests ready to merge/)).toBeTruthy();
 		expect(lists).toBe(2);
 	});
 
@@ -370,11 +365,7 @@ describe("the bell, the question page and their links (45.12)", () => {
 		});
 		expect(screen.queryAllByRole("alert")).toHaveLength(0);
 		expect(screen.queryByText("There is no project to work in yet.")).toBeNull();
-		expect(
-			screen.getAllByText(
-				"What needs you: questions, PRs ready to merge, and things only a person can do.",
-			).length,
-		).toBeGreaterThan(0);
+		expect(screen.getAllByText(/^Pull requests ready to merge/).length).toBeGreaterThan(0);
 		expect(
 			screen.getByText("What agents are asking, and what was decided: the blocking ones first."),
 		).toBeTruthy();
@@ -397,7 +388,7 @@ describe("the bell, the question page and their links (45.12)", () => {
 			</>,
 		);
 		await waitFor(() => {
-			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+			expect(screen.getByLabelText("No notifications")).toBeTruthy();
 		});
 		expect(screen.getByText("Nothing waits on a person.")).toBeTruthy();
 		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();

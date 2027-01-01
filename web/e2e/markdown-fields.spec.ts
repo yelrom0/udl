@@ -7,7 +7,7 @@ import { gotoWorkspace } from "./helpers";
  * on every orchestrator page that shows a markdown field and on a generated page; unsafe text
  * stays text on the shell's page and the generated page; a list preview is cut by the browser
  * at three lines, so its dots appear only when something is cut; and the same long to-do is
- * pictured on the To action page, in the inbox, on its task and in a generated page, in both
+ * pictured on the To action page, on its task and in a generated page, in both
  * themes at a computer and a phone width.
  */
 
@@ -199,24 +199,24 @@ test.describe("markdown fields (45.31)", () => {
 			await gotoWorkspace(page, "/ui/");
 			await call(page, "delete_project", { name: project });
 			await call(page, "set_project", { name: project, title: "Line clamp" });
-			await call(page, "set_action", {
-				project,
-				title: "Short to-do",
-				text: "A short to-do that fits on one line.",
-				when: "now",
-			});
-			await call(page, "set_action", {
-				project,
-				title: "Long to-do",
-				text: TEXT,
-				when: "now",
-			});
-			await gotoWorkspace(page, `/ui/p/orch/inbox?project=${project}`);
-			const short = page
-				.locator("#actions li")
-				.filter({ hasText: "A short to-do that fits" })
-				.locator(".udl-md");
-			const long = page.locator("#actions li").filter({ hasText: "Heading" }).locator(".udl-md");
+			await call(page, "set_feature", { project, key: "md", title: "Line clamp" });
+			// (A task waits on one question at a time, so each has its own.)
+			for (const [index, text] of ["A short text that fits on one line.", TEXT].entries()) {
+				const task = `md.${index + 1}`;
+				await call(page, "set_task", { project, key: task, feature: "md", title: "A task" });
+				await call(page, "ask", {
+					project,
+					task,
+					title: "Which one?",
+					text,
+					options: [],
+					blocking: true,
+				});
+			}
+			await gotoWorkspace(page, `/ui/p/orch/questions?project=${project}`);
+			const pinned = page.getByRole("region", { name: "Blocking" });
+			const short = pinned.locator(".udl-md").filter({ hasText: "A short text that fits" });
+			const long = pinned.locator(".udl-md").filter({ hasText: "Heading" });
 			await expect(short).toBeVisible();
 			await expect(long).toBeVisible();
 			await expect(long.locator("strong", { hasText: "bold" })).toHaveCount(1);
@@ -270,7 +270,7 @@ test.describe("markdown fields (45.31)", () => {
 				{ url: `/ui/p/orch/questions/Q-2?project=${project}`, name: "closed-question" },
 				{ url: `/ui/p/orch/agents/agent-${project}?project=${project}`, name: "agent" },
 				{ url: `/ui/p/orch/actions?project=${project}`, name: "actions" },
-				{ url: `/ui/p/orch/inbox?project=${project}`, name: "inbox", preview: true },
+				{ url: `/ui/p/orch/questions?project=${project}`, name: "questions", preview: true },
 			];
 			for (const one of pages) {
 				await gotoWorkspace(page, one.url);
@@ -286,7 +286,7 @@ test.describe("markdown fields (45.31)", () => {
 		}
 	});
 
-	test("a long to-do is pictured on the To action page, in the inbox, on its task and in a generated page", async ({
+	test("a long to-do is pictured on the To action page, on its task and in a generated page", async ({
 		page,
 	}, testInfo) => {
 		const project = projectName(testInfo);
@@ -304,11 +304,6 @@ test.describe("markdown fields (45.31)", () => {
 				await expectEveryElement(page.locator("#A-1 .udl-md").first());
 				await expectNoRawMarkers(page);
 				await screenshot(page, testInfo, `actions-${size}`);
-
-				await gotoWorkspace(page, `/ui/p/orch/inbox?project=${project}`);
-				await expect(page.locator("#actions .udl-md").first()).toBeVisible();
-				await expectNoRawMarkers(page);
-				await screenshot(page, testInfo, `inbox-${size}`);
 
 				await gotoWorkspace(page, `/ui/p/orch/tasks/md.1?project=${project}`);
 				await expectEveryElement(page.locator("#spec .udl-md").first());

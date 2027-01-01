@@ -35,7 +35,7 @@
 		"panels": [{ "id": "chat", "title": "Chat", "icon": "message-square", "shortcut": "Ctrl+J" }],
 		"header": [
 			{ "id": "project", "title": "Project", "place": "start" },
-			{ "id": "bell", "title": "What waits on you" }
+			{ "id": "bell", "title": "Notifications" }
 		],
 		"aiModel": ["activity"],
 		"aiModels": ["inUse"],

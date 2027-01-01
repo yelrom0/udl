@@ -44,7 +44,7 @@ test.afterEach(async ({ page }) => {
 	finished = false;
 });
 
-test("a to-do can be read, copied and finished from the inbox (45.20)", async ({
+test("a to-do can be read, copied and finished from the header's To action (45.20)", async ({
 	page,
 }, testInfo) => {
 	await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -61,6 +61,7 @@ test("a to-do can be read, copied and finished from the inbox (45.20)", async ({
 	openedKey = key;
 
 	await gotoWorkspace(page, "/ui/p/orch/inbox");
+	await page.getByRole("button", { name: /^\d+ things? for you to do$/ }).click();
 	const link = page.getByRole("link", { name: new RegExp(`^${key} `) });
 	await expect(link).toBeVisible();
 	await expect(link).toHaveAttribute("href", new RegExp(`/p/orch/actions(\\?.*)?#${key}$`));
@@ -95,11 +96,12 @@ test("a to-do can be read, copied and finished from the inbox (45.20)", async ({
 		});
 	}
 
-	// (A phone's width: the long command scrolls inside its block, not the page.)
+	// (A phone's width: the long command scrolls inside its block, not the page. The docked menu
+	// slides away first, and the page is wider than the window while it does.)
 	await page.setViewportSize({ width: 360, height: 800 });
-	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-		true,
-	);
+	await expect
+		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+		.toBe(true);
 
 	await row.getByRole("button", { name: "Copy code block" }).click();
 	await expect(row.getByRole("button", { name: "Copied" })).toBeVisible();

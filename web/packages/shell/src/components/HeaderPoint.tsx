@@ -71,13 +71,16 @@ export function HeaderPoint({
 			{place === "end" && isPerson && unseenNotices > 0 ? (
 				<a
 					href={`${basePath()}/account`}
-					className="btn btn-ghost btn-sm gap-1 px-2 max-[359px]:px-1"
+					className="btn btn-sm btn-ghost btn-square relative max-[359px]:w-7"
 					aria-label={`Changes, ${unseenNotices} unseen`}
 					title={`Changes, ${unseenNotices} unseen`}
 				>
 					<Icon name="activity" className="size-4" />
-					<span className="badge badge-warning badge-sm" aria-hidden="true">
-						{unseenNotices}
+					<span
+						className="badge badge-xs badge-warning absolute top-0 right-0 px-1 leading-none"
+						aria-hidden="true"
+					>
+						{unseenNotices > 99 ? "99+" : unseenNotices}
 					</span>
 					<span className="sr-only"> {unseenNotices} unseen</span>
 				</a>

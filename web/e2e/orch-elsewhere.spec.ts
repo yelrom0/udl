@@ -30,8 +30,12 @@ async function waitsInOther(page: Page): Promise<void> {
 		const lines = isOther
 			? [
 					line("question", "Q-7", `Which colour? ${"x".repeat(140)}`, "platform"),
-					...Array.from({ length: 6 }, (_, index) =>
+					...Array.from({ length: 2 }, (_, index) =>
 						line("action", `A-${index + 1}`, `Something to do ${index + 1}`, "infrastructure"),
+					),
+					line("merge", "1.1", `A pull ${"x".repeat(140)}`, "platform"),
+					...Array.from({ length: 6 }, (_, index) =>
+						line("merge", `2.${index + 1}`, `Ready to merge ${index + 1}`, "infrastructure"),
 					),
 				]
 			: [];
@@ -50,6 +54,7 @@ test("a page where nothing waits lists what waits elsewhere, at a computer's and
 		await expect(card).toBeVisible();
 		await expect(card.getByText("other › platform")).toBeVisible();
 		await expect(card.getByRole("link")).toHaveCount(5);
+		await expect(card.getByText(/^(Q-7|A-1)$/)).toHaveCount(0);
 		const isWider = await page.evaluate(
 			() => document.documentElement.scrollWidth > window.innerWidth + 1,
 		);

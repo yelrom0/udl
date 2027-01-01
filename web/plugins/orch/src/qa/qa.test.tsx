@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { JsonObject } from "@udl/ui-sdk";
+import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { QaPage } from "./qa";
@@ -187,6 +187,142 @@ describe("the Q&A page (29.7)", () => {
 		expect(screen.getByRole("alert").textContent).toContain("not yours to answer");
 		// (It is still being asked: the refusal is not an answer.)
 		expect(screen.getByRole("region", { name: "Blocking" })).toBeTruthy();
+	});
+
+	it("says an answer is on its way, and takes no second click until the list is read again", async () => {
+		let settleAnswer: (value: JsonValue) => void = () => {};
+		const held = new Promise<JsonValue>((resolve) => {
+			settleAnswer = resolve;
+		});
+		let settleRead: (value: JsonValue) => void = () => {};
+		const heldRead = new Promise<JsonValue>((resolve) => {
+			settleRead = resolve;
+		});
+		let reads = 0;
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			if (name === "orch_answer") {
+				return held;
+			}
+			reads += 1;
+			return reads === 1 ? listed(question()) : heldRead;
+		});
+		render(<QaPage {...props} ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByRole("button", { name: "Keep it" }));
+		expect(await screen.findByText("Answering…")).toBeTruthy();
+
+		// (The answer lands, and the read that says so is still out.)
+		await act(async () => {
+			settleAnswer({});
+			await settle();
+		});
+		const keep = screen.getByRole<HTMLButtonElement>("button", { name: "Keep it" });
+		expect(keep.disabled).toBe(true);
+		fireEvent.click(keep);
+		expect(fake.calls.filter((one) => one.name === "orch_answer")).toHaveLength(1);
+
+		await act(async () => {
+			settleRead(listed());
+			await settle();
+		});
+		expect(screen.queryByText("Answering…")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+	});
+
+	it("keeps each question's own answer in flight: one finishing leaves the other waiting", async () => {
+		const settleOne = new Map<string, (value: JsonValue) => void>();
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			if (name === "orch_answer") {
+				return new Promise<JsonValue>((resolve) => {
+					settleOne.set(String(request.key), resolve);
+				});
+			}
+			return listed(question(), question({ key: "Q-11", title: "And this?", options: ["Yes"] }));
+		});
+		render(<QaPage {...props} ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByRole("button", { name: "Keep it" }));
+		fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+		expect(screen.getAllByText("Answering…")).toHaveLength(2);
+
+		await act(async () => {
+			settleOne.get("Q-8")?.({});
+			await settle();
+		});
+		expect(screen.getAllByText("Answering…")).toHaveLength(1);
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Yes" }).disabled).toBe(true);
+
+		await act(async () => {
+			settleOne.get("Q-11")?.({});
+			await settle();
+		});
+		expect(screen.queryByText("Answering…")).toBeNull();
+	});
+
+	it("draws a blocking question's text as a three-line markdown preview, and links its task", async () => {
+		const text = ["- first item", "- second item", "", "```sh", "$ udl serve", "```"].join("\n");
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? { projects: [{ name: "udl", title: "UDL" }] }
+				: listed(question({ text })),
+		);
+		render(<QaPage {...props} ctx={fake.ctx} />);
+
+		const pinned = await screen.findByRole("region", { name: "Blocking" });
+		expect(pinned.querySelector("ul li")?.textContent).toContain("first item");
+		expect(pinned.querySelector(".udl-md-lines-3")).not.toBeNull();
+		expect(pinned.querySelector(".udl-code-command")).toBeNull();
+		expect(within(pinned).getByText("asked by deepseek-b")).toBeTruthy();
+		expect(within(pinned).getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
+			"/ui/p/orch/tasks/27.3",
+		);
+	});
+
+	it("says a question once when its text is its title, and nothing about who asked when nobody is named", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? { projects: [{ name: "udl", title: "UDL" }] }
+				: listed(
+						question({ title: "The build is broken", text: "The build is broken" }),
+						question({
+							key: "Q-10",
+							title: "Anything?",
+							text: "",
+							asked_by: "",
+							task: null,
+							blocking: false,
+							options: [],
+						}),
+					),
+		);
+		render(<QaPage {...props} ctx={fake.ctx} />);
+
+		const pinned = within(await screen.findByRole("region", { name: "Blocking" }));
+		expect(pinned.getAllByText("The build is broken")).toHaveLength(1);
+		const rest = within(screen.getByRole("region", { name: "Being asked" }));
+		expect(rest.queryByText(/asked by/)).toBeNull();
+		// (It offers no options, so its title and its thread are the way to an answer.)
+		expect(rest.getByRole("link", { name: "Anything?" }).getAttribute("href")).toBe(
+			"/ui/p/orch/questions/Q-10",
+		);
+	});
+
+	it("sends a blocking question without options to its thread", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? { projects: [{ name: "udl", title: "UDL" }] }
+				: listed(question({ options: [] })),
+		);
+		render(<QaPage {...props} ctx={fake.ctx} />);
+		const pinned = within(await screen.findByRole("region", { name: "Blocking" }));
+		expect(pinned.queryByRole("button")).toBeNull();
+		expect(pinned.getByRole("link", { name: "Open thread" }).getAttribute("href")).toBe(
+			"/ui/p/orch/questions/Q-8",
+		);
 	});
 
 	it("reads again when a question is asked or answered (28.5's events)", async () => {

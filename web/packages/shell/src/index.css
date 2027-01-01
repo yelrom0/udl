@@ -22,9 +22,18 @@ table {
 	font-variant-numeric: tabular-nums;
 }
 
+/* (One distance between all the header's icons, 45.43. Custom properties reach into a plugin's
+   shadow root, so a plugin that draws several icons spaces them with it too.) */
 .udl-header {
+	--udl-header-gap: 0.125rem;
 	height: var(--header-h);
 	min-height: var(--header-h);
+}
+
+@media (min-width: 640px) {
+	.udl-header {
+		--udl-header-gap: 0.5rem;
+	}
 }
 
 .drawer-side {
@@ -35,14 +44,7 @@ table {
 .udl-header-slot {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.5rem;
-}
-
-/* (The narrowest phones: a handful of icons on one line, 45.36.) */
-@media (max-width: 359px) {
-	.udl-header-slot {
-		gap: 0.125rem;
-	}
+	gap: var(--udl-header-gap);
 }
 
 .udl-header-slot > .udl-plugin-slot {

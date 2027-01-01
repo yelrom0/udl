@@ -311,7 +311,7 @@ function Layout() {
 						    reader can use.) */}
 						<button
 							type="button"
-							className="btn btn-square btn-ghost h-full rounded-none px-2"
+							className="btn btn-square btn-ghost"
 							aria-label="Menu"
 							onClick={() => {
 								if (nav.current !== null) {
@@ -319,7 +319,7 @@ function Layout() {
 								}
 							}}
 						>
-							☰
+							<Icon name="menu" className="size-5" />
 						</button>
 					</div>
 					<Link to="/" aria-label="udl" className="btn btn-ghost px-2 text-xl">
@@ -327,12 +327,12 @@ function Layout() {
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>
-				<div className="flex h-full min-w-0 flex-1 items-center gap-0.5 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+				<div className="flex h-full min-w-0 flex-1 items-center gap-(--udl-header-gap) whitespace-nowrap px-1 sm:px-2">
 					{wide ? <HeaderPoint place="start" /> : null}
-					<div className="ml-auto flex h-full min-w-0 items-center gap-0.5 sm:gap-2">
+					<div className="ml-auto flex h-full min-w-0 items-center gap-(--udl-header-gap)">
 						<span
 							data-testid="live-dot"
-							className="inline-flex items-center gap-1"
+							className="inline-flex h-8 min-w-8 items-center justify-center gap-1 max-[359px]:min-w-7"
 							title={connection}
 						>
 							<span

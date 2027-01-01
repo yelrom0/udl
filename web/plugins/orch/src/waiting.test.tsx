@@ -199,9 +199,9 @@ describe("the waiting read", () => {
 			),
 		);
 		const lines = Array.from({ length: 31 }, (_, index) => ({
-			kind: "action",
-			key: `A-${index + 1}`,
-			title: `Action ${index + 1}`,
+			kind: "merge",
+			key: `1.${index + 1}`,
+			title: `Pull ${index + 1}`,
 			project: "",
 			since: `2026-12-26T00:${String(index).padStart(2, "0")}:00Z`,
 		}));
@@ -210,7 +210,7 @@ describe("the waiting read", () => {
 		await waitFor(() => {
 			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
 		});
-		fireEvent.click(screen.getByLabelText("62 things wait on you"));
+		fireEvent.click(screen.getByLabelText("62 notifications"));
 		const first = screen.getAllByRole("link")[0];
 		expect(first?.textContent).toContain("alpha");
 		expect(first?.textContent).not.toContain("›");
