@@ -44,6 +44,20 @@ describe("the questions store (29.7)", () => {
 		stop();
 	});
 
+	it("counts in the menu what people are asked, as the bell does, not what agents are", async () => {
+		const fake = fakeCtx(() => ({
+			project: "udl",
+			questions: [question("Q-1"), question("Q-13", { to: "claude", blocking: true })],
+		}));
+
+		const { store, stop } = questionsStore(fake.ctx);
+		await settle();
+
+		expect(questions(store)).toHaveLength(2);
+		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 1 });
+		stop();
+	});
+
 	it("reads again when a question is asked or answered (28.5's events)", async () => {
 		let asked = 0;
 		const fake = fakeCtx(() => {

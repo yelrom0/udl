@@ -3,8 +3,9 @@ import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
 import { Elsewhere } from "../elsewhere";
 import { usePageProject, useQuestions } from "../hooks";
+import { waitsForPeople } from "../model";
 import { Page, Said } from "../page";
-import { Answered, OpenQuestions } from "./questions";
+import { Answered, BetweenAgents, OpenQuestions } from "./questions";
 import { useAnswer } from "./useAnswer";
 
 /** What the Q&A page is for, in a line (29.1's screen). */
@@ -12,7 +13,7 @@ const WHAT = "What agents are asking, and what was decided: the blocking ones fi
 
 /**
  * The questions (29.7): every question an agent asked, the blocking ones pinned on top, the rest
- * in one card, and what has been answered under them.
+ * in one card, what agents ask each other apart, and what has been answered under them.
  *
  * It reads the same questions as the inbox (29.3), through a store that watches 28.5's
  * `orch.question.asked` and `orch.question.answered`, so a question asked while the page is open
@@ -55,7 +56,8 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 		);
 	}
 
-	const open = questions.filter((one) => one.state === "open");
+	const open = questions.filter(waitsForPeople);
+	const agents = questions.filter((one) => one.state === "open" && !waitsForPeople(one));
 	const done = questions.filter((one) => one.state !== "open");
 
 	return (
@@ -74,6 +76,7 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 				</p>
 			)}
 			<OpenQuestions answer={answer} answering={answering} questions={open} />
+			<BetweenAgents questions={agents} />
 			<Answered questions={done} />
 		</Page>
 	);

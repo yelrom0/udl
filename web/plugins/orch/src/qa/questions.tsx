@@ -34,6 +34,43 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 	);
 }
 
+/** What one agent asks another (its manager): it waits for that agent, so it is not pinned, not
+ * counted, and has no answer buttons. Its thread is a click away. Nothing when there is none. */
+export function BetweenAgents({ questions }: { readonly questions: readonly Question[] }) {
+	if (questions.length === 0) {
+		return null;
+	}
+	return (
+		<Card count={questions.length} title="Between agents">
+			<p className="text-sm opacity-70">These wait for an agent, not for you.</p>
+			<ul className="flex flex-col">
+				{questions.map((question) => (
+					<li
+						className="flex flex-col gap-1 border-base-content/10 border-b py-2 last:border-b-0"
+						key={question.key}
+					>
+						<div className="flex flex-wrap items-center gap-2 text-sm">
+							<KeyLink kind="question" label={question.key} project={question.project} />
+							{question.task !== null && (
+								<KeyLink kind="task" label={question.task} project={question.project} />
+							)}
+						</div>
+						<a
+							className="font-medium link link-hover"
+							href={threadOf(question.key, question.project)}
+						>
+							{question.title}
+						</a>
+						<span className="text-xs opacity-70">
+							{`${question.asked_by || "An agent"} waits for an answer from ${question.to}`}
+						</span>
+					</li>
+				))}
+			</ul>
+		</Card>
+	);
+}
+
 /** Every answered or closed question, in one card: what was decided, in a line each. */
 export function Answered({ questions }: { readonly questions: readonly Question[] }) {
 	return (

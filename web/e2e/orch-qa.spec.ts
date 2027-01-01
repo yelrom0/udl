@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace } from "./helpers";
 
@@ -124,4 +125,52 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 		.first();
 	await expect(note).toBeVisible();
 	expect(await note.textContent()).toContain("A decision note");
+});
+
+test("what one agent asks another is apart from what waits for a person (45.41)", async ({
+	page,
+}) => {
+	// (Only an agent's session asks another agent, so udl's answer is given one here.)
+	await page.route("**/plugins/orch/list_questions*", async (route) => {
+		const answer = await route.fetch();
+		const body = (await answer.json()) as { questions: Record<string, unknown>[] };
+		const between = {
+			key: "Q-913",
+			project: "udl",
+			title: "trial's session failed: No session 'ses_1'.",
+			text: "trial's session failed: No session 'ses_1'.",
+			asked_by: "trial",
+			to: "claude",
+			state: "open",
+			task: "29.7",
+			options: [],
+			blocking: true,
+			answer: null,
+			answered_by: null,
+			outcome: null,
+			escalated: false,
+		};
+		await route.fulfill({ json: { ...body, questions: [...body.questions, between] } });
+	});
+	await gotoWorkspace(page, "/ui/");
+	await seeded(page);
+
+	for (const width of [1280, 360]) {
+		await page.setViewportSize({ width, height: 900 });
+		await gotoWorkspace(page, "/ui/p/orch/questions");
+		const card = page.getByRole("region", { name: "Between agents" });
+		await expect(card.getByText("trial waits for an answer from claude")).toBeVisible();
+		await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
+		await expect(page.getByText("0 open")).toBeVisible();
+		const isWider = await page.evaluate(
+			() => document.documentElement.scrollWidth > window.innerWidth + 1,
+		);
+		expect(isWider).toBe(false);
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			mkdirSync(shots, { recursive: true });
+			const theme = test.info().project.name;
+			await page.screenshot({ path: `${shots}/45.41-qa-${width}-${theme}.png` });
+		}
+	}
 });
