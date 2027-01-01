@@ -12,6 +12,7 @@ a public URL with no api_key.
 
 # System Imports
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from support.engine import registry
 from support.granian import FakeGranian
 from support.interfaces import Harness
 from support.ports import free_port
-from udl.config import APISettings, Settings, normalise_public_url
+from udl.config import APISettings, Settings, WebSettings, normalise_public_url
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.init import init_hub
@@ -354,6 +355,54 @@ async def test_mcp_answers_the_public_host_and_origin_but_refuses_a_foreign_orig
     assert no_origin.status_code == 200, no_origin.text
     assert public_origin.status_code == 200, public_origin.text
     assert foreign.status_code == 403
+
+
+async def server_info(settings: Settings, tmp_path: Path, path: str) -> dict[str, object]:
+    """What the MCP server says about itself to a client that connects."""
+    host = {"Host": "hub.example.com"} if settings.public_url else {}
+    async with client_for(settings, tmp_path=tmp_path, peer="127.0.0.1") as client:
+        answer = await client.post(path, json=INITIALIZE, headers={**MCP_HEADERS, **host})
+    assert answer.status_code == 200, answer.text
+    data = next(line for line in answer.text.splitlines() if line.startswith("data: "))
+    return json.loads(data.removeprefix("data: "))["result"]["serverInfo"]
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/w/a/mcp"])
+async def test_mcp_names_udls_own_icon_at_the_public_url(tmp_path: Path, path: str) -> None:
+    settings = Settings(hub=hub(public_url="https://hub.example.com"))
+
+    info = await server_info(settings, tmp_path, path)
+
+    assert info["websiteUrl"] == "https://hub.example.com"
+    assert info["icons"] == [
+        {
+            "src": "https://hub.example.com/ui/favicon.svg",
+            "mimeType": "image/svg+xml",
+            "sizes": ["any"],
+        },
+        {
+            "src": "https://hub.example.com/ui/favicon-32.png",
+            "mimeType": "image/png",
+            "sizes": ["32x32"],
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(Settings(hub=hub()), id="no public url"),
+        pytest.param(
+            Settings(hub=hub(public_url="https://hub.example.com"), web=WebSettings(enabled=False)),
+            id="no web UI to serve it",
+        ),
+    ],
+)
+async def test_mcp_names_no_icon_that_it_cannot_serve(tmp_path: Path, settings: Settings) -> None:
+    info = await server_info(settings, tmp_path, "/mcp")
+
+    assert "icons" not in info
+    assert "websiteUrl" not in info
 
 
 @pytest.mark.parametrize("path", ["/mcp", "/w/a/mcp"])
