@@ -215,7 +215,7 @@ describe("every page's links to a feature, a task or a question (45.51)", () => 
 		["a task's", 5, () => <TaskPage {...of("tasks/$key", "1.1")} />],
 		["the search", 1, () => <SearchPage {...of("search")} search={{ ...search, q: "dig" }} />],
 		["the progress", 2, () => <ProgressPage {...of("progress")} />],
-		["the inbox", 5, () => <InboxPage {...of("inbox")} />],
+		["the inbox", 3, () => <InboxPage {...of("inbox")} />],
 		["the to-action", 1, () => <ActionsPageView {...of("actions")} />],
 		["a model's", 1, () => <ModelActivity {...MODEL} ctx={fake().ctx} />],
 		[
