@@ -4,11 +4,11 @@
  * workspace with its project chosen, with no badge at zero.
  */
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
 import { type Fake, fakeCtx, settle } from "./testing/fake";
-import { refreshWaitingNow } from "./waiting";
+import { hideWaiting, refreshWaitingNow } from "./waiting";
 
 interface Line {
 	readonly kind: string;
@@ -436,8 +436,8 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(questionsButton.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
 		expect(questionsButton.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 24 24");
 		expect(container.textContent).not.toContain("🔔");
-		expect(screen.getByText("3", { selector: "span" })).toBeTruthy();
-		expect(screen.getByText("1", { selector: "span" })).toBeTruthy();
+		expect(bellButton.textContent).toBe("3");
+		expect(questionsButton.textContent).toBe("1");
 	});
 
 	it("shows no number at zero and keeps the questions icon", async () => {
@@ -596,5 +596,111 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		const failed = screen.getByText("broken couldn't be read");
 		expect(failed.className).toContain("[overflow-wrap:anywhere]");
 		expect(container.querySelector(".menu")).toBeNull();
+	});
+});
+
+describe("45.36 actions have an icon of their own", () => {
+	const ACTIONS: Line[] = [
+		{ kind: "question", key: "Q-1", title: "A question", project: "p1" },
+		{
+			kind: "action",
+			key: "A-1",
+			title: "Older to-do",
+			project: "p1",
+			since: "2026-12-25T09:00:00Z",
+		},
+		{
+			kind: "action",
+			key: "A-2",
+			title: "Newer to-do",
+			project: "p2",
+			since: "2026-12-26T09:00:00Z",
+		},
+	];
+
+	it("stands right of the questions, and counts the actions of every workspace", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], (workspace) =>
+			workspace === "alpha"
+				? ACTIONS
+				: [{ kind: "action", key: "A-1", title: "Beta to-do", project: "p9" }],
+		);
+		render(<Bell ctx={fake.ctx} />);
+		const icon = await screen.findByLabelText("3 things for you to do");
+		expect(icon.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
+		expect(icon.textContent).toBe("3");
+		expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label"))).toEqual([
+			"4 things wait on you",
+			"1 question waits for an answer",
+			"3 things for you to do",
+		]);
+	});
+
+	it("opens a list of actions only, each in its own workspace and project", async () => {
+		localStorage.setItem("udl.orch.project", "p1");
+		const fake = withWorkspaces(["default", "beta"], (workspace) =>
+			workspace === "default"
+				? ACTIONS
+				: [{ kind: "action", key: "A-7", title: "Beta to-do", project: "p9" }],
+		);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByLabelText("3 things for you to do"));
+		const panel = within(screen.getByRole("dialog", { name: "To action" }));
+		const links = panel.getAllByRole("link");
+		expect(links.map((one) => one.getAttribute("href"))).toEqual([
+			"/ui/w/default/p/orch/actions?project=p2#A-2",
+			"/ui/w/default/p/orch/actions?project=p1#A-1",
+			"/ui/w/beta/p/orch/actions?project=p9#A-7",
+			"/ui/w/default/p/orch/actions?project=p1",
+		]);
+		expect(links[2]?.textContent).toContain("beta › p9");
+		expect(links[3]?.textContent).toBe("All actions");
+		fireEvent.click(links[2] as HTMLAnchorElement);
+		expect(localStorage.getItem("udl.orch.project:beta")).toBe("p9");
+	});
+
+	it("says so when there is nothing to do, and wears no number", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "question", key: "Q-1", title: "A question", project: "p1" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await screen.findByLabelText("1 question waits for an answer");
+		const icon = screen.getByLabelText("Nothing for you to do");
+		expect(icon.textContent).toBe("");
+		fireEvent.click(icon);
+		expect(screen.getByText("Nothing for you to do")).toBeTruthy();
+	});
+
+	it("lists 30, says how many more, and names a workspace it couldn't read", async () => {
+		const fake = withWorkspaces(["alpha", "broken"], (workspace) => {
+			if (workspace === "broken") {
+				throw new Error("connection refused");
+			}
+			return Array.from({ length: 31 }, (_, index) => ({
+				kind: "action",
+				key: `A-${index}`,
+				title: `To-do ${index}`,
+				project: "p",
+			}));
+		});
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByLabelText("31 things for you to do"));
+		const panel = within(screen.getByRole("dialog", { name: "To action" }));
+		expect(panel.getAllByText(/^To-do /)).toHaveLength(30);
+		expect(panel.getByRole("link", { name: "and 1 more" }).getAttribute("href")).toBe(
+			"/ui/w/default/p/orch/actions",
+		);
+		expect(panel.getByText("broken couldn't be read")).toBeTruthy();
+	});
+
+	it("takes an action away when it is finished, without a reload", async () => {
+		const fake = withWorkspaces(["default"], () => [
+			{ kind: "action", key: "A-1", title: "A to-do", project: "p" },
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await screen.findByLabelText("1 thing for you to do");
+		act(() => {
+			hideWaiting("action", "A-1", "p");
+		});
+		expect(screen.getByLabelText("Nothing for you to do")).toBeTruthy();
 	});
 });

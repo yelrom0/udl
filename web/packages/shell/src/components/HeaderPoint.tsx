@@ -71,7 +71,7 @@ export function HeaderPoint({
 			{place === "end" && isPerson && unseenNotices > 0 ? (
 				<a
 					href={`${basePath()}/account`}
-					className="btn btn-ghost btn-sm gap-1 px-2"
+					className="btn btn-ghost btn-sm gap-1 px-2 max-[359px]:px-1"
 					aria-label={`Changes, ${unseenNotices} unseen`}
 					title={`Changes, ${unseenNotices} unseen`}
 				>

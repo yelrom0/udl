@@ -74,6 +74,56 @@ describe("the Q&A page (29.7)", () => {
 		expect(screen.getByText("2 open")).toBeTruthy();
 	});
 
+	it("keeps what an agent is asked apart: it isn't counted, pinned or answered here", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			if (name === "orch_list_questions") {
+				return listed(
+					question({ key: "Q-13", title: "The session failed", asked_by: "trial", to: "claude" }),
+				);
+			}
+			throw new Error(`unexpected call ${name}`);
+		});
+
+		await act(async () => {
+			render(<QaPage {...props} ctx={fake.ctx} />);
+			await settle();
+		});
+
+		expect(screen.getByText("0 open")).toBeTruthy();
+		expect(screen.getByText("· 0 blocking · 0 answered")).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "Blocking" })).toBeNull();
+		expect(screen.getByText("Nothing is being asked.")).toBeTruthy();
+		const agents = screen.getByRole("region", { name: "Between agents" });
+		const title = within(agents).getByRole("link", { name: "The session failed" });
+		expect(title.getAttribute("href")).toContain("/questions/Q-13");
+		expect(within(agents).getByText("trial waits for an answer from claude")).toBeTruthy();
+		expect(within(agents).queryByRole("button", { name: "Keep it" })).toBeNull();
+		expect(within(agents).queryByText("BLOCKING")).toBeNull();
+	});
+
+	it("has no card for agents when none of them is asked anything", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			if (name === "orch_list_questions") {
+				return listed(question(), question({ key: "Q-5", to: "claude", state: "closed" }));
+			}
+			throw new Error(`unexpected call ${name}`);
+		});
+
+		await act(async () => {
+			render(<QaPage {...props} ctx={fake.ctx} />);
+			await settle();
+		});
+
+		expect(screen.queryByRole("region", { name: "Between agents" })).toBeNull();
+		expect(screen.getByText("1 open")).toBeTruthy();
+	});
+
 	it("answers in one click, and the question leaves after the read", async () => {
 		// (The answer is kept, so the read after it sees the question answered: what the page
 		// draws is what udl would say next.)

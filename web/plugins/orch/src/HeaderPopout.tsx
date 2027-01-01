@@ -112,7 +112,7 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 			<button
 				ref={button}
 				type="button"
-				className="btn btn-sm btn-ghost btn-square relative"
+				className="btn btn-sm btn-ghost btn-square relative max-[359px]:w-7"
 				aria-label={label}
 				title={label}
 				aria-haspopup="dialog"

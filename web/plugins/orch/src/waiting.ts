@@ -7,7 +7,7 @@
  */
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
 import { coalesced } from "./stores/once";
 import { openWorkspace, workspaceProjectHref } from "./workspace";
@@ -42,6 +42,32 @@ export const NO_WAITING: WaitingState = {
 	workspaces: [],
 	loaded: false,
 };
+
+let shared: WaitingState = NO_WAITING;
+const sharedListeners = new Set<() => void>();
+
+/** What the bell has read, for the pages to draw (45.41); null when the bell is gone. */
+export function shareWaiting(state: WaitingState | null): void {
+	shared = state ?? NO_WAITING;
+	for (const listener of [...sharedListeners]) {
+		listener();
+	}
+}
+
+/** What the bell has read last, without a read of the page's own. */
+export function useWaitingEverywhere(): WaitingState {
+	const current = (): WaitingState => shared;
+	return useSyncExternalStore(
+		(listener) => {
+			sharedListeners.add(listener);
+			return () => {
+				sharedListeners.delete(listener);
+			};
+		},
+		current,
+		current,
+	);
+}
 
 /** What changes what waits on a person (the inbox's own list, 28.4/28.5). */
 const KINDS: readonly string[] = [
@@ -399,9 +425,12 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			unsubscribe();
 		};
 	}, [ctx]);
-	void hiddenTick;
-	const lines = state.lines.filter(
-		(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.project, one.key)),
-	);
-	return lines.length === state.lines.length ? state : { ...state, lines };
+	// (One object per change, so whoever follows it with an effect runs once for each.)
+	return useMemo(() => {
+		void hiddenTick;
+		const lines = state.lines.filter(
+			(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.project, one.key)),
+		);
+		return lines.length === state.lines.length ? state : { ...state, lines };
+	}, [state, hiddenTick]);
 }

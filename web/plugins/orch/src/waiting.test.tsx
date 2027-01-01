@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
+import { setQuestionCount } from "./navCount";
 import { flushReadDelay } from "./stores/once";
 import { chooseProjectIn } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
@@ -474,38 +475,41 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(before);
 	});
 
-	it("counts the chosen project's questions, or all of them while none is chosen", async () => {
+	it("counts every open question in the menu, whatever workspace and project is open (45.41)", async () => {
 		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
 		localStorage.clear();
 		localStorage.setItem("udl.orch.project:alpha", "two");
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ workspaces: ["alpha", "beta"] }), { status: 200 }),
+			),
 		);
-		const fake = fakeCtx(async (name) => {
-			if (name !== "orch_waiting") {
-				return {};
-			}
-			return {
-				lines: [
-					{ kind: "question", key: "Q-1", title: "One", project: "one" },
-					{ kind: "question", key: "Q-2", title: "Two", project: "two" },
-					{ kind: "question", key: "Q-3", title: "Two again", project: "two" },
-				],
-			};
+		const fake = fakeCtx(async () => ({}));
+		fake.ctx.callIn = async (workspace) => ({
+			lines:
+				workspace === "alpha"
+					? [
+							{ kind: "question", key: "Q-1", title: "One", project: "one" },
+							{ kind: "question", key: "Q-2", title: "Two", project: "two" },
+							{ kind: "action", key: "A-1", title: "To do", project: "two" },
+						]
+					: [{ kind: "question", key: "Q-1", title: "Beta", project: "one" }],
 		});
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 2 });
+			expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 3 });
 		});
 		await act(async () => {
 			chooseProjectIn("alpha", "one");
 		});
-		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 1 });
-		await act(async () => {
-			chooseProjectIn("alpha", "");
-		});
 		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 3 });
+		// (A page that read its own project just now is newer than the bell.)
+		act(() => {
+			setQuestionCount(fake.ctx, "one", 0);
+		});
+		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 2 });
 		localStorage.clear();
 	});
 });

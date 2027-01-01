@@ -88,6 +88,12 @@ export interface Question {
 	readonly escalated: boolean;
 }
 
+/** Whether a question waits for a person. An agent asks its manager first, and that one waits for
+ * another agent: the bell and the inbox leave it out (`orch_waiting`, `orch_inbox`). */
+export function waitsForPeople(question: Question): boolean {
+	return question.state === "open" && question.to === "humans";
+}
+
 /** One thing said on a question's thread (28.1). */
 export interface Message {
 	readonly text: string;

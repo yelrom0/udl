@@ -77,7 +77,7 @@ export function PanelButtons({
 						<button
 							key={panel.key}
 							type="button"
-							className={`btn btn-sm btn-square ${isOpen ? "btn-primary" : "btn-ghost"}`}
+							className={`btn btn-sm btn-square max-[359px]:w-7 ${isOpen ? "btn-primary" : "btn-ghost"}`}
 							aria-pressed={isOpen}
 							aria-label={title}
 							title={shortcut === null ? title : `${title} (${panel.shortcut ?? ""})`}
