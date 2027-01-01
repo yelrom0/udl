@@ -4,7 +4,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetGeneratedLoads, loadGeneratedOnce } from "../generated/load";
 import type { GeneratedOperation, GeneratedPlugin, GeneratedUI } from "../generated/spec";
-import { publishChange } from "../plugins/changes";
+import { publishChange, publishChangeReload } from "../plugins/changes";
 import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
@@ -2297,28 +2297,30 @@ describe("the account page", () => {
 			available: true,
 			viewer: "person",
 			hubAdmin: false,
-			unseenNotices: 1,
 		});
 		draw("/ui/account");
 
-		const list = await screen.findByRole("list", { name: "Changes by others" });
+		const list = await screen.findByRole("list", { name: "News about your access" });
 		expect(within(list).getByRole("listitem")).toBeTruthy();
 		expect(within(list).getByText("You were added to a workspace: a")).toBeTruthy();
 		expect(
-			within(list).getByLabelText(/You were added to a workspace: a, by owner, .*, unseen/),
+			within(list).getByLabelText(/You were added to a workspace: a, by owner, .*, unread/),
 		).toBeTruthy();
-		const mark = screen.getByRole("button", { name: "Mark as seen" });
+		const mark = screen.getByRole("button", { name: "Mark as read" });
 		mark.focus();
 		expect(document.activeElement).toBe(mark);
 		const readsBefore = noticeReads;
 		fireEvent.keyDown(mark, { key: "Enter" });
 		mark.click();
-		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(await screen.findByText("1 entry marked as read.")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/hub/notices/seen")?.method).toBe("POST");
+		expect(calls.find((call) => call.path === "/hub/notices/seen")?.body).toEqual({
+			until: "2026-01-02T03:04:05Z",
+		});
 		expect(await screen.findByText("You were added to a workspace: from the server")).toBeTruthy();
 		expect(noticeReads).toBe(readsBefore + 1);
-		expect(usePeople.getState().unseenNotices).toBe(0);
-		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
+		expect(usePeople.getState().notices?.every((one) => one.seen)).toBe(true);
+		expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
 	});
 
 	it("shows a notice for another device signed in to the account, with its browser", async () => {
@@ -2354,15 +2356,18 @@ describe("the account page", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const list = await screen.findByRole("list", { name: "Changes by others" });
+		const list = await screen.findByRole("list", { name: "News about your access" });
 		expect(within(list).getByText("Another device was signed in to your account")).toBeTruthy();
 		expect(within(list).getByText(/With Firefox on Linux/)).toBeTruthy();
-		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
-		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
-		expect(usePeople.getState().unseenNotices).toBe(0);
+		expect(within(list).getByLabelText(/, with Firefox on Linux, .*, unread$/)).toBeTruthy();
+		expect(
+			within(list).getByRole("link", { name: "Not you? End that session" }).getAttribute("href"),
+		).toBe("/ui/account#sessions");
+		fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+		expect(await screen.findByText("1 entry marked as read.")).toBeTruthy();
+		expect(usePeople.getState().notices?.every((one) => one.seen)).toBe(true);
 	});
 
 	it("shows a notice that a password was added to the account and clears it", async () => {
@@ -2398,17 +2403,137 @@ describe("the account page", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const list = await screen.findByRole("list", { name: "Changes by others" });
+		const list = await screen.findByRole("list", { name: "News about your access" });
 		expect(within(list).getByText("A password was added to your account")).toBeTruthy();
-		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
-		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
-		expect(usePeople.getState().unseenNotices).toBe(0);
+		expect(
+			within(list)
+				.getByRole("link", { name: "Not you? Look at your password" })
+				.getAttribute("href"),
+		).toBe("/ui/account#password");
+		fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+		expect(await screen.findByText("1 entry marked as read.")).toBeTruthy();
+		expect(usePeople.getState().notices?.every((one) => one.seen)).toBe(true);
 	});
 
-	it("still shows changes by others after being removed from the last workspace", async () => {
+	it("says what the card is about, and why the news couldn't be read (45.46)", async () => {
+		let works = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return works
+					? answer(200, { notices: [], unseen: 0 })
+					: answer(503, { detail: "The hub is starting." });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		const heading = await screen.findByRole("heading", { name: "News about your access" });
+		const card = heading.closest("section");
+		if (card === null) {
+			throw new Error("the heading stands in no card");
+		}
+		expect(card.textContent).toContain("Nothing to do if you recognise these.");
+		expect((await within(card).findByRole("alert")).textContent).toBe("The hub is starting.");
+		works = true;
+		fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+		expect(await within(card).findByText("No news yet.")).toBeTruthy();
+		expect(within(card).queryByRole("alert")).toBeNull();
+	});
+
+	describe("an address that names one of the account page's cards (45.46)", () => {
+		const moved: string[] = [];
+		let calls: Call[] = [];
+
+		beforeEach(() => {
+			moved.length = 0;
+			Element.prototype.scrollIntoView = function (this: Element) {
+				moved.push(this.id);
+			};
+			calls = serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/account") {
+					return answer(200, account());
+				}
+				if (call.path === "/auth/account/oauth/grants") {
+					return answer(200, { grants: [] });
+				}
+				if (call.path === "/hub/notices") {
+					return answer(200, { notices: [], unseen: 0 });
+				}
+				return answer(200, EMPTY);
+			});
+			usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		});
+
+		afterEach(() => {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		});
+
+		it.each([
+			["access-news", "News about your access"],
+			["password", "Password"],
+			["sessions", "Sessions"],
+		])("goes to #%s once the account is there, with the keyboard too", async (id, title) => {
+			draw(`/ui/account#${id}`);
+
+			const heading = await screen.findByRole("heading", { name: title });
+
+			await waitFor(() => expect(document.activeElement).toBe(heading));
+			expect(moved).toContain(id);
+		});
+
+		it("goes there again when the same address is followed a second time", async () => {
+			const router = draw("/ui/account#sessions");
+			const heading = await screen.findByRole("heading", { name: "Sessions" });
+			await waitFor(() => expect(document.activeElement).toBe(heading));
+			heading.blur();
+			expect(document.activeElement).not.toBe(heading);
+
+			act(() => router.history.push("/ui/account#sessions"));
+
+			await waitFor(() => expect(document.activeElement).toBe(heading));
+		});
+
+		it("stays at the top for an address without a card, or with one it doesn't know", async () => {
+			draw("/ui/account#nothing");
+			await screen.findByRole("heading", { name: "Sessions" });
+			expect(moved).toEqual([]);
+			expect(document.activeElement).toBe(document.body);
+		});
+
+		it("leaves the page where it is when the account is read again", async () => {
+			draw("/ui/account#sessions");
+			const heading = await screen.findByRole("heading", { name: "Sessions" });
+			await waitFor(() => expect(document.activeElement).toBe(heading));
+			heading.blur();
+			const before = moved.length;
+			const reads = () => calls.filter((call) => call.path === "/auth/account").length;
+			const readsBefore = reads();
+
+			act(() => publishChangeReload());
+			await waitFor(() => expect(reads()).toBe(readsBefore + 1));
+			await act(async () => {});
+
+			expect(moved).toHaveLength(before);
+			expect(document.activeElement).not.toBe(heading);
+		});
+	});
+
+	it("still shows the news after being removed from the last workspace", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
