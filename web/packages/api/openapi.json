@@ -12224,6 +12224,27 @@
         ],
         "type": "string"
       },
+      "MarkAccessNoticesSeenRequest": {
+        "additionalProperties": false,
+        "description": "Mark the caller's access notices as seen.",
+        "properties": {
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The time of the newest notice that was shown: one that came after it stays unseen. None marks them all.",
+            "title": "Until"
+          }
+        },
+        "title": "MarkAccessNoticesSeenRequest",
+        "type": "object"
+      },
       "MarkAnswersSeenRequest": {
         "additionalProperties": false,
         "description": "Marking the answers to your mentions on an item seen (66.2).",
@@ -32372,6 +32393,16 @@
       "post": {
         "description": "Mark every unseen notice on the caller's own account as seen.",
         "operationId": "mark_access_notices_seen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkAccessNoticesSeenRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -32422,6 +32453,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           },
           "503": {
             "content": {

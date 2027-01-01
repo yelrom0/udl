@@ -1349,7 +1349,7 @@ class HubOperations:
         if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
             return AccessNoticesSeen(marked=0, unseen=0)
         now = self.services.clock.now()
-        marked = await mark_seen(self.services.hub, who.user_id, now=now)
+        marked = await mark_seen(self.services.hub, who.user_id, now=now, until=request.until)
         remaining = await list_notices(self.services.hub, who.user_id, now=now)
         return AccessNoticesSeen(
             marked=marked, unseen=sum(1 for notice in remaining if notice.seen_at is None)

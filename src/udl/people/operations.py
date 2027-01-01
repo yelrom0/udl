@@ -422,7 +422,15 @@ class AccessNoticeList(_Frozen):
 
 
 class MarkAccessNoticesSeenRequest(_Frozen):
-    """Mark all of the caller's access notices as seen."""
+    """Mark the caller's access notices as seen."""
+
+    until: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "The time of the newest notice that was shown: one that came after it stays unseen. "
+            "None marks them all."
+        ),
+    )
 
 
 class AccessNoticesSeen(_Frozen):

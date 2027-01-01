@@ -11741,6 +11741,17 @@ export interface components {
         /** @enum {string} */
         ManagerVerdict: "approve" | "changes";
         /**
+         * MarkAccessNoticesSeenRequest
+         * @description Mark the caller's access notices as seen.
+         */
+        MarkAccessNoticesSeenRequest: {
+            /**
+             * Until
+             * @description The time of the newest notice that was shown: one that came after it stays unseen. None marks them all.
+             */
+            until?: string | null;
+        };
+        /**
          * MarkAnswersSeenRequest
          * @description Marking the answers to your mentions on an item seen (66.2).
          */
@@ -24027,7 +24038,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkAccessNoticesSeenRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -24072,6 +24087,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Service Unavailable */

@@ -1302,7 +1302,15 @@ async def test_a_person_sees_only_their_own_access_notices_and_marks_them_seen(
         assert alice_marked.json() == {"marked": 0, "unseen": 0}
         still = (await client.get("/hub/notices", headers=bob_headers)).json()
         assert still["unseen"] == 1
-        bob_marked = await client.post("/hub/notices/seen", headers=bob_headers, json={})
+        # (A page marks up to the newest notice that it showed, as it was given: 45.46.)
+        newest = still["notices"][0]["at"]
+        before = await client.post(
+            "/hub/notices/seen", headers=bob_headers, json={"until": "2020-01-01T00:00:00Z"}
+        )
+        assert before.json() == {"marked": 0, "unseen": 1}
+        bob_marked = await client.post(
+            "/hub/notices/seen", headers=bob_headers, json={"until": newest}
+        )
         assert bob_marked.status_code == 200, bob_marked.text
         assert bob_marked.json() == {"marked": 1, "unseen": 0}
         again = (await client.get("/hub/notices", headers=bob_headers)).json()
