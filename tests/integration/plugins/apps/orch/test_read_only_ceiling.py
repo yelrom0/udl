@@ -178,8 +178,10 @@ async def test_a_chat_s_tools_hide_a_task_the_person_may_not_read(tmp_path: Path
         assert "26.2" in text
 
 
+# (A run keeps the name its workspace had when it was asked: the workspace may be renamed since.)
+@pytest.mark.parametrize("asked_in", ["default", "its-old-name"])
 async def test_a_mention_s_token_is_refused_when_the_person_loses_the_project(
-    tmp_path: Path,
+    tmp_path: Path, asked_in: str
 ) -> None:
     async with hub_service(tmp_path) as (service, hub):
         membership = await seed_person_and_tasks(hub, service)
@@ -195,7 +197,7 @@ async def test_a_mention_s_token_is_refused_when_the_person_loses_the_project(
                 name="Opus",
                 asked_by="user:alice",
                 state=MentionState.ANSWERING,
-                workspace="default",
+                workspace=asked_in,
             )
         )
         token = "udl_mention_test_token"  # noqa: S105
@@ -209,7 +211,11 @@ async def test_a_mention_s_token_is_refused_when_the_person_loses_the_project(
             await call_as(service, principal, "orch_list_tasks", {"project": "udl"})
 
 
-async def test_a_mention_s_tools_hide_a_task_the_person_may_not_read(tmp_path: Path) -> None:
+# (A run keeps the name its workspace had when it was asked: the workspace may be renamed since.)
+@pytest.mark.parametrize("asked_in", ["default", "its-old-name"])
+async def test_a_mention_s_tools_hide_a_task_the_person_may_not_read(
+    tmp_path: Path, asked_in: str
+) -> None:
     async with hub_service(tmp_path) as (service, hub):
         await seed_person_and_tasks(hub, service)
         app = await service.apps.get("orch")
@@ -225,7 +231,7 @@ async def test_a_mention_s_tools_hide_a_task_the_person_may_not_read(tmp_path: P
             name="Opus",
             asked_by="user:alice",
             state=MentionState.ANSWERING,
-            workspace="default",
+            workspace=asked_in,
         )
         worker = spoken.Mentions(
             records=records,

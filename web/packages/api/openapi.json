@@ -16731,6 +16731,28 @@
         "title": "RemoveLinkRequest",
         "type": "object"
       },
+      "RenameWorkspaceRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "new_name": {
+            "description": "What to call it: lowercase letters, digits and hyphens, at most 40.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "New Name",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "New name",
+              "placeholder": "personal"
+            }
+          }
+        },
+        "required": [
+          "new_name"
+        ],
+        "title": "RenameWorkspaceRequestBody",
+        "type": "object"
+      },
       "ReorderQueueRequest": {
         "additionalProperties": false,
         "description": "Setting an agent's queue to exactly these keys, in this order.",
@@ -25061,6 +25083,13 @@
             ],
             "title": "Db"
           },
+          "former_names": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceName"
+            },
+            "title": "Former Names",
+            "type": "array"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -25077,6 +25106,16 @@
           "status": {
             "$ref": "#/components/schemas/WorkspaceStatus",
             "default": "active"
+          },
+          "storage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceName"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "title": {
             "default": "",
@@ -34514,6 +34553,116 @@
           }
         ],
         "summary": "Export a workspace",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/workspaces/{name}/rename": {
+      "post": {
+        "description": "Rename a workspace. Its data, secrets and people stay with it, its old name still leads to it, and no other workspace can take that name.",
+        "operationId": "rename_workspace",
+        "parameters": [
+          {
+            "description": "The workspace's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The workspace's name.",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameWorkspaceRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Rename a workspace",
         "tags": [
           "hub"
         ]

@@ -175,11 +175,12 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
         return JSONResponse(await _preferences_for(request).all())
 
     async def list_workspaces(request: Request) -> Response:
-        """The workspaces this signed-in caller may open, sorted."""
+        """The workspaces this signed-in caller may open, sorted, and what each old name of a
+        renamed one (`renamed`) leads to."""
         await signed_in(request)
         workspace_services = getattr(request.app.state, "workspace_services", None)
         if workspace_services is None:
-            return JSONResponse({"workspaces": ["default"]})
+            return JSONResponse({"workspaces": ["default"], "renamed": {}})
         hub = workspace_services.hub
         records = await hub.list_records(Workspace, RecordQuery(where={}))
         active = sorted(
@@ -196,7 +197,13 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
             )
             allowed = {membership.workspace for membership in memberships}
             active = [name for name in active if name in allowed]
-        return JSONResponse({"workspaces": active})
+        renamed = {
+            former: record.name
+            for record in records
+            if record.name in active
+            for former in record.former_names
+        }
+        return JSONResponse({"workspaces": active, "renamed": renamed})
 
     async def set_preference(request: Request) -> Response:
         await signed_in(request)

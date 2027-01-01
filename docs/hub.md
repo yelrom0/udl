@@ -95,6 +95,23 @@ this browser, else `default`, else the first you are a member of; only the menu 
 choice, not a link somebody sends you. What the browser keeps per item (open chats, folded
 sections, panels) is kept per workspace, with what was there before counting as `default`'s.
 
+### Renaming a workspace
+
+A hub starts with the workspace `default`. A hub admin can rename it, and any other, on the
+**Hub** page, or with:
+
+```sh
+udl workspaces rename default personal
+```
+
+Nothing is moved: the workspace keeps its database, secrets and settings (also those under
+`[hub.workspaces.default]`; a table under the new name is used instead once there is one), and its
+members, groups, rules, tokens and connected programs follow it. Its old name still leads to it, in
+web addresses, MCP addresses (`/w/default/mcp`), saved logins and requests that name no workspace.
+That is why no other workspace can be given the old name. If a rename stops halfway, run it again.
+
+What a browser keeps per item starts afresh under the new name.
+
 ## The image
 
 The image is built, checked and published after every merge into `main`, on every `v*` version

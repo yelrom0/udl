@@ -15,7 +15,7 @@ from fastapi import Depends, Request
 from pydantic import BaseModel
 
 # Local Imports
-from udl.core.operations import Operation, current_workspace, operations
+from udl.core.operations import Operation, asked_workspace, current_workspace, operations
 from udl.core.service import UDLService
 from udl.errors import ErrorInfo
 from udl.hub.config import not_a_hub
@@ -40,7 +40,7 @@ async def service(request: Request) -> UDLService:
         and not who.is_hub_admin
         and who.role is None
     ):
-        raise workspace_not_found(name)
+        raise workspace_not_found(asked_workspace.get() or name)
     return await workspaces.get(name)
 
 

@@ -361,7 +361,8 @@ class OrchTokens:
                 return Principal(
                     kind=PrincipalKind.CHAT,
                     name=run.asked_by,
-                    workspace=run.workspace,
+                    # (Its service's: the workspace may have been renamed since it was asked.)
+                    workspace=self._service.workspace if self._service else run.workspace,
                     read_only_project=run.project,
                     on_behalf_of=person,
                     credential=str(mention.id),

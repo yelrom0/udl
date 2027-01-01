@@ -5,7 +5,7 @@
 
 What a deleted workspace leaves behind (32.18): `forget_workspace` takes away its memberships,
 invitations, OAuth grants and token limits, and the OAuth server's in-memory codes, requests and
-approved devices.
+approved devices. What follows a renamed one (57.10): all of that, under its new name.
 """
 
 # System Imports
@@ -26,7 +26,7 @@ from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.leaving import forget_workspace
+from udl.people.leaving import follow_workspace, forget_workspace
 from udl.people.oauth_server import (
     AuthorizationCode,
     AuthorizationRequest,
@@ -322,3 +322,54 @@ async def test_every_hub_kind_naming_a_workspace_is_forgotten(hub: DBManager) ->
             assert "doomed" not in value, f"{kind.kind}.{name} still names the deleted workspace"
         else:
             assert value != "doomed", f"{kind.kind}.{name} still names the deleted workspace"
+
+
+async def test_every_hub_kind_naming_a_workspace_follows_it_to_its_new_name(
+    hub: DBManager,
+) -> None:
+    named: list[tuple[type[Record], str, Record]] = []
+    for kind in record_kinds():
+        if kind.scope is not RecordScope.HUB:
+            continue
+        fields = [
+            name
+            for name in ("workspace", "workspaces", "default_workspace")
+            if name in kind.model_fields
+        ]
+        if not fields:
+            continue
+        values = {name: ["old", "kept"] if name == "workspaces" else "old" for name in fields}
+        stored: Record = await hub.upsert_record(kind.example().model_copy(update=values))
+        for name in fields:
+            named.append((kind, name, stored))
+
+    assert named, "no hub record kind names a workspace"
+    await follow_workspace(hub, "old", "new")
+
+    for kind, name, stored in named:
+        found = await hub.get_record(kind, stored.id)
+        assert found is not None, f"{kind.kind} is gone"
+        expected = ["new", "kept"] if name == "workspaces" else "new"
+        assert found.model_dump()[name] == expected, f"{kind.kind}.{name} did not follow"
+
+
+async def test_what_the_new_name_already_has_wins_when_a_rename_is_finished_later(
+    hub: DBManager,
+) -> None:
+    await hub.upsert_record(Membership(user="alice", workspace="old", role=Role.OWNER))
+    await hub.upsert_record(Membership(user="alice", workspace="new", role=Role.GUEST))
+    await hub.upsert_record(Membership(user="bob", workspace="old", role=Role.MEMBER))
+    await follow_workspace(hub, "old", "new")
+    left = await hub.list_records(Membership, RecordQuery())
+    assert sorted((one.user, one.workspace, one.role) for one in left) == [
+        ("alice", "new", Role.GUEST),
+        ("bob", "new", Role.MEMBER),
+    ]
+
+
+async def test_an_oauth_grant_keeps_the_address_its_program_uses(hub: DBManager) -> None:
+    grant = await hub.upsert_record(_grant("old", "old"))
+    await follow_workspace(hub, "old", "new")
+    found = await hub.get_record(OAuthGrant, grant.id)
+    assert found is not None
+    assert (found.workspace, found.resource) == ("new", "https://hub.example/w/old/mcp")

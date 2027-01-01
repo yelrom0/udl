@@ -5,16 +5,18 @@
 
 What a deleted workspace leaves behind (32.18): its memberships, invitations, OAuth grants,
 token limits and default workspace are forgotten, and the OAuth server's in-memory state for
-it is dropped.
+it is dropped. When a workspace is renamed (57.10), they follow it to its new name instead.
 """
 
 # System Imports
 from collections.abc import Callable
+from typing import Final
 from uuid import UUID
 
 # Local Imports
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
+from udl.errors import DuplicateKey
 from udl.people.access_changes import notify_access_changed
 from udl.people.records import (
     AccessNotice,
@@ -30,7 +32,20 @@ from udl.people.records import (
     User,
 )
 
-__all__ = ["forget_workspace"]
+__all__ = ["follow_workspace", "forget_workspace"]
+
+_OF_A_WORKSPACE: Final = (
+    Membership,
+    GroupMember,
+    Group,
+    AccessRule,
+    RoleBinding,
+    CustomRole,
+    Invite,
+    AccessNotice,
+    OAuthGrant,
+)
+"""The hub's records that are one workspace's, by its name in `workspace`."""
 
 
 async def forget_workspace(
@@ -80,3 +95,33 @@ async def forget_workspace(
         await hub.upsert_record(user.model_copy(update={"default_workspace": None}))
     if forget_oauth is not None:
         forget_oauth(workspace)
+
+
+async def follow_workspace(hub: DBManager, old: str, new: str) -> None:
+    """Make every hub record that names the workspace `old` name `new`, which it is called now.
+    Running it again moves what an earlier run left; a record `new` already has one like (somebody
+    was invited again meanwhile) wins over the old one. An OAuth grant keeps its `resource`: the
+    address the program was given still leads to the workspace."""
+    handles = {
+        membership.user
+        for membership in await hub.list_records(Membership, RecordQuery(where={"workspace": old}))
+    }
+    for kind in _OF_A_WORKSPACE:
+        for record in await hub.list_records(kind, RecordQuery(where={"workspace": old})):
+            try:
+                await hub.upsert_record(record.model_copy(update={"workspace": new}))
+            except DuplicateKey:
+                await hub.delete_record(kind, record.id)
+            if isinstance(record, OAuthGrant):
+                notify_access_changed(user_id=record.user_id, credential=record.client_id)
+    for token in await hub.list_records(AccessToken, RecordQuery()):
+        if token.workspaces is None or old not in token.workspaces:
+            continue
+        names = list(dict.fromkeys(new if name == old else name for name in token.workspaces))
+        await hub.upsert_record(token.model_copy(update={"workspaces": names}))
+        notify_access_changed(user_id=token.user_id, credential=token.prefix)
+    for user in await hub.list_records(User, RecordQuery()):
+        if user.default_workspace == old:
+            await hub.upsert_record(user.model_copy(update={"default_workspace": new}))
+        if user.handle in handles:
+            notify_access_changed(user_id=user.id)

@@ -4,6 +4,7 @@ import {
 	currentWorkspace,
 	readWorkspaces,
 	routeToWorkspace,
+	samePageIn,
 	scopedKey,
 	setCurrentWorkspace,
 	WORKSPACE_HEADER,
@@ -81,7 +82,18 @@ describe("the workspace a page shows", () => {
 			"fetch",
 			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["acme", 3, "other"] }))),
 		);
-		expect(await readWorkspaces()).toEqual(["acme", "other"]);
+		expect(await readWorkspaces()).toEqual({ names: ["acme", "other"], renamed: new Map() });
+		for (const [renamed, expected] of [
+			[{ default: "acme", bad: 3 }, [["default", "acme"]]],
+			["text", []],
+			[null, []],
+		] as const) {
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response(JSON.stringify({ workspaces: ["acme"], renamed }))),
+			);
+			expect(await readWorkspaces()).toEqual({ names: ["acme"], renamed: new Map(expected) });
+		}
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => new Response("no", { status: 500 })),
@@ -157,6 +169,38 @@ describe("the workspace a page shows", () => {
 		);
 		await routeToWorkspace({ location: where, replace });
 		expect(replace).toHaveBeenLastCalledWith("/ui/w/acme/tasks?x=1#h");
+	});
+
+	it("opens a renamed workspace by the name it has now", async () => {
+		const replace = vi.fn();
+		const where = { pathname: "/ui/tasks", search: "", hash: "" };
+		const names = ["aaa", "home", "personal"];
+		const renamed = { default: "personal", house: "home" };
+		for (const [last, expected] of [
+			["house", "home"],
+			["default", "personal"],
+			["gone", "personal"],
+		]) {
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (input: RequestInfo | URL) =>
+					String(input).includes("workspaces")
+						? new Response(JSON.stringify({ workspaces: names, renamed }))
+						: new Response(JSON.stringify({ workspace: { name: last } })),
+				),
+			);
+			await routeToWorkspace({ location: where, replace });
+			expect(replace).toHaveBeenLastCalledWith(`/ui/w/${expected}/tasks`);
+		}
+	});
+
+	it("names the same page in another workspace, with its query and hash", () => {
+		window.history.replaceState({}, "", "/ui/w/acme/p/orch/board?project=x#26.1");
+		expect(samePageIn("other")).toBe("/ui/w/other/p/orch/board?project=x#26.1");
+		window.history.replaceState({}, "", "/ui/w/acme");
+		expect(samePageIn("other")).toBe("/ui/w/other/");
+		window.history.replaceState({}, "", "/ui/tasks");
+		expect(samePageIn("other")).toBe("/ui/w/other/tasks");
 	});
 
 	it("draws the page as it is when the workspace list cannot be read", async () => {

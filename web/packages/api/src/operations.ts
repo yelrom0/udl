@@ -217,6 +217,7 @@ export const operations = {
 	probe_url: { method: "post", path: "/probe" },
 	remove_from_group: { method: "delete", path: "/groups/{name}/members/{member}" },
 	remove_member: { method: "delete", path: "/hub/members/{user}" },
+	rename_workspace: { method: "post", path: "/hub/workspaces/{name}/rename" },
 	replay_event: { method: "post", path: "/events/{id}/replay" },
 	reset_sign_in: { method: "post", path: "/hub/users/{user}/reset-sign-in" },
 	reset_sign_in_lock: { method: "post", path: "/hub/sign-in-locks/reset" },
