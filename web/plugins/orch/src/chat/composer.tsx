@@ -1,3 +1,4 @@
+import { TextBox, type TextBoxHandle } from "@udl/ui";
 import { useRef, useState } from "react";
 import { COMMANDS, completed, completing, matching } from "./keys";
 
@@ -29,7 +30,7 @@ export function Composer({ busy, over, pending, keys, onSend, onStop }: Composer
 	const [text, setText] = useState("");
 	const [caret, setCaret] = useState(0);
 	const [picking, setPicking] = useState(false);
-	const box = useRef<HTMLTextAreaElement | null>(null);
+	const box = useRef<TextBoxHandle>(null);
 
 	const found = completing(text, caret);
 	const options = found === null ? [] : matching(found.token, found.kind === "/" ? COMMANDS : keys);
@@ -81,22 +82,20 @@ export function Composer({ busy, over, pending, keys, onSend, onStop }: Composer
 					))}
 				</ul>
 			)}
-			<textarea
+			<TextBox
 				ref={box}
 				className="textarea textarea-bordered h-20 w-full resize-none text-sm"
 				aria-label="Message"
 				placeholder={over ? "This chat is over." : "Ask your harness…"}
 				value={text}
 				disabled={over}
-				onChange={(event) => {
-					setText(event.target.value);
-					setCaret(event.target.selectionStart ?? event.target.value.length);
+				onText={(typed, at) => {
+					setText(typed);
+					setCaret(at);
 					setPicking(true);
 				}}
-				onSelect={(event) => {
-					const target = event.currentTarget;
-					setCaret(target.selectionStart ?? target.value.length);
-				}}
+				onCaret={setCaret}
+				onSend={() => void send()}
 				onKeyDown={(event) => {
 					if (event.key === "Enter" && !event.shiftKey) {
 						event.preventDefault();

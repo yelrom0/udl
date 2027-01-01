@@ -1,3 +1,4 @@
+import { TextBox } from "@udl/ui";
 import type { JsonObject } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { Chat } from "../model";
@@ -62,10 +63,15 @@ export function Permission({
 				<div className="mt-2 flex flex-wrap items-end gap-2">
 					<label className="flex flex-1 flex-col gap-1 text-xs">
 						Why not?
-						<textarea
+						<TextBox
 							className="textarea textarea-bordered textarea-xs w-full"
 							value={why}
-							onChange={(event) => setWhy(event.target.value)}
+							onSend={() => {
+								if (!answering) {
+									void answer("deny", why);
+								}
+							}}
+							onText={setWhy}
 						/>
 					</label>
 					<button

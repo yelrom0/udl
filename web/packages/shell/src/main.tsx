@@ -11,6 +11,7 @@ import { loadPluginsOnce } from "./plugins/list";
 import { anchorClicks, onNavigate, routerNavigation } from "./plugins/navigation";
 import { BASE, router } from "./router";
 import { applyTheme, followSystem, theme } from "./stores/theme";
+import { followTyping } from "./stores/typing";
 import { routeToWorkspace } from "./workspace";
 import "./index.css";
 
@@ -20,6 +21,7 @@ if (root === null) {
 }
 applyTheme(theme.getState().current);
 followSystem();
+followTyping();
 // (The UI plugins udl lists, into the page's registry: before the first route is drawn, so a
 // plugin's nav item is there from the start. A list that cannot be read is a problem the
 // Plugins page shows, never a page that fails to open.)
