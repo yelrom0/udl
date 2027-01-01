@@ -15,7 +15,9 @@ connecting it checks (identify), so an account that is connected can open a pull
 The token is kept in the secret store, never in the account.
 
 Merging is no MCP tool (OperationHints.mcp=False): it is destructive and the person's own, so
-an agent is never offered it, and it refuses an MCP or automation caller itself.
+an agent is never offered it, and it refuses an MCP or automation caller itself. (The
+orchestrator's `orch_merge` is one: it merges only what is ready and reviewed, and calls this as
+udl, 45.52.)
 """
 
 # System Imports

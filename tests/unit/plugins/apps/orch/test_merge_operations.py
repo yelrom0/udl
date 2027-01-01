@@ -13,7 +13,8 @@ these tests register a fake `github` app that answers both (the real integration
 
 # System Imports
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,11 @@ from pydantic import BaseModel, ValidationError
 from support.clock import FakeClock
 from support.engine import registry, settings
 from support.git import git
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditVia
 from udl.automations.events import EventRecord
-from udl.core.operations import OperationHints, project_resource
+from udl.core.operations import Caller as Interface
+from udl.core.operations import OperationHints, current_caller, project_resource
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, PluginFailed
@@ -155,6 +159,8 @@ class FakeGitHub(AppPlugin[AppSettings]):
         self.merged: list[MergePullRequest] = []
         self.fail_for: int | None = None
         """A pull number `get_pull` refuses with a plugin error (the others answer)."""
+        self.refuses: bool = False
+        """Whether GitHub refuses every merge."""
 
     @classmethod
     def operations(cls) -> list[Any]:
@@ -187,6 +193,8 @@ class FakeGitHub(AppPlugin[AppSettings]):
 
     async def merge_pull(self, request: MergePullRequest) -> MergeResult:
         """Record the merge and answer it."""
+        if self.refuses:
+            raise PluginError("GitHub says no")
         self.merged.append(request)
         return MergeResult(sha=request.sha)
 
@@ -664,6 +672,151 @@ async def test_an_agent_merges_its_own_task_where_the_project_says_agent(
 
     # (An agent's own merge is not a review: it waits at `merged` for a person.)
     assert found.state == MERGED
+
+
+# -- a merge that an assistant asks for (45.52) -------------------------------------------------
+
+
+@contextmanager
+def over(interface: Interface, who: Caller | None) -> Generator[None]:
+    """Whatever runs inside is called through `interface`, by `who`."""
+    called = current_caller.set(interface)
+    calling = current_principal.set(who)
+    try:
+        yield
+    finally:
+        current_principal.reset(calling)
+        current_caller.reset(called)
+
+
+def a_person() -> Caller:
+    """A person, with every permission there is, whose assistant is connected over MCP."""
+    return Caller(kind=PrincipalKind.OWNER, name="owner", via=Interface.MCP)
+
+
+async def github_of(service: UDLService) -> FakeGitHub:
+    """The fake GitHub that this service merges through."""
+    app = await service.apps.get("github")
+    assert isinstance(app, FakeGitHub)
+    return app
+
+
+async def assign(service: UDLService, key: str, to: str) -> None:
+    """Make `key` the task of the agent `to`."""
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", key)
+    assert found is not None
+    await tasks.save_task(found.model_copy(update={"assignee": to}))
+
+
+async def test_a_person_s_assistant_merges_a_ready_pull(service: UDLService) -> None:
+    """(`orch_merge` is a tool, so it has to work as one: `github_merge_pull`, which it calls, is
+    none, and refused every merge that was asked for over MCP.)"""
+    with over(Interface.MCP, a_person()):
+        found = await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+        # (Who calls, and through what, is what it was once the merge is made.)
+        assert current_caller.get() is Interface.MCP
+        assert current_principal.get() == a_person()
+
+    assert (found.task, found.sha, found.state) == ("F-1.1", HEAD, MERGED)
+    assert [(one.number, one.sha) for one in (await github_of(service)).merged] == [(1, HEAD)]
+
+
+async def test_an_agent_merges_its_own_task_over_mcp(service: UDLService) -> None:
+    """(An agent of udl's only ever calls over MCP.)"""
+    await set_project(service, merge=MergePolicy.AGENT)
+    await assign(service, "F-1.1", "deepseek-b")
+    who = Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer", via=Interface.MCP)
+    with over(Interface.MCP, who):
+        found = await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert found.state == MERGED
+    assert [one.number for one in (await github_of(service)).merged] == [1]
+
+
+async def test_an_agent_that_marks_its_own_pull_ready_over_mcp_merges_it(
+    service: UDLService,
+) -> None:
+    await set_project(service, merge=MergePolicy.AGENT)
+    await assign(service, "F-1.1", "deepseek-b")
+    who = Caller(kind=PrincipalKind.AGENT, name="deepseek-b", role="implementer", via=Interface.MCP)
+    with over(Interface.MCP, who):
+        await service.call("orch_ready", {"key": "F-1.1"})
+
+    assert [one.number for one in (await github_of(service)).merged] == [1]
+
+
+@pytest.mark.parametrize("interface", [Interface.MCP, Interface.AUTOMATION])
+async def test_github_s_own_merge_stays_closed_to_an_assistant(
+    service: UDLService, interface: Interface
+) -> None:
+    """(Around `orch_merge` there is no way: it is what asks whether the pull is ready.)"""
+    request = {"repo": "yelrom0/udl", "number": 1, "sha": HEAD, "confirm": "yelrom0/udl#1"}
+    with over(interface, a_person()), pytest.raises(NotAllowed, match="not a tool for an AI"):
+        await service.call("github_merge_pull", request)
+
+    assert (await github_of(service)).merged == []
+
+
+async def test_an_automation_still_merges_nothing(service: UDLService) -> None:
+    """(An action runs with nobody looking on, and says nothing about who wanted the merge.)"""
+    with over(Interface.AUTOMATION, None), pytest.raises(NotAllowed, match="not a tool for an AI"):
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert (await github_of(service)).merged == []
+
+
+async def test_an_assistant_is_held_to_every_rule_of_a_merge(service: UDLService) -> None:
+    app = await github_of(service)
+    with over(Interface.MCP, a_person()):
+        with pytest.raises(NotAllowed, match="has moved since it was listed"):
+            await merged(service, key="F-1.1", confirm="yelrom0/udl#1", sha=NEXT)
+        with pytest.raises(ConfigError, match="confirm=yelrom0/udl#1"):
+            await merged(service, key="F-1.1", confirm="yelrom0/udl#2")
+        app.pull(1, mergeable=False, mergeable_state="dirty")
+        with pytest.raises(NotAllowed, match="it does not merge cleanly"):
+            await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert app.merged == []
+
+
+async def test_a_merge_that_github_refuses_leaves_the_caller_as_it_was(
+    service: UDLService,
+) -> None:
+    app = await github_of(service)
+    app.refuses = True
+    with over(Interface.MCP, a_person()):
+        with pytest.raises(PluginError, match="GitHub says no"):
+            await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+        assert current_caller.get() is Interface.MCP
+        assert current_principal.get() == a_person()
+
+    assert app.merged == []
+
+
+async def test_the_audit_log_says_who_asked_for_the_merge_and_through_what(
+    tmp_path: Path,
+) -> None:
+    async with UDLService(
+        settings(tmp_path, audit={"enabled": True}), registry=orch_registry()
+    ) as service:
+        records = AppRecords(service.db)
+        await ProjectRecords(records).save_project(
+            Project(name="udl", title="udl", review_bot="claude[bot]")
+        )
+        await FeatureRecords(records).save_feature(Feature(project="udl", key="F-1", title="It"))
+        await add_task(service, "F-1.1", number=1, state=READY)
+
+        with over(Interface.MCP, a_person()):
+            await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+        entries = await AuditLog(service.db, "hub").entries()
+
+    found = [(one.action, one.actor, one.via) for one in entries if "merge" in one.action]
+    # (The merge is the person's, and what it does on GitHub is udl's.)
+    assert ("orch_merge", "owner:owner", AuditVia.MCP) in found
+    assert ("github_merge_pull", "system:udl", AuditVia.SYSTEM) in found
 
 
 async def test_a_merge_tells_the_stacked_tasks_to_rebase(service: UDLService) -> None:
