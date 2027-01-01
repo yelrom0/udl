@@ -216,6 +216,8 @@ __all__ = [
     "Totals",
     "URLText",
     "UnassignTaskRequest",
+    "UndoActionRequest",
+    "UndoAnswerRequest",
     "WaitKind",
     "as_shape",
     "branch_pattern_problem",
@@ -1418,6 +1420,17 @@ class FinishActionRequest(_Model):
     """The project it is in (None: the only one, while udl has one)."""
 
 
+class UndoActionRequest(_Model):
+    """Opening a finished action again, because it is not done after all (45.45)."""
+
+    key: Key
+    """The action to open again (`A-<n>`)."""
+    why: Markdown = ""
+    """Why (written behind the correction)."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+
+
 class DropActionRequest(_Model):
     """Dropping something that is not going to be done, with the reason."""
 
@@ -1581,6 +1594,17 @@ class AnswerRequest(_Model):
     """The question to answer (`Q-<n>`)."""
     answer: Markdown
     """The answer."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+
+
+class UndoAnswerRequest(_Model):
+    """Taking an answer back, so the question is open again (45.45)."""
+
+    key: Key
+    """The question whose answer was a mistake (`Q-<n>`)."""
+    why: Markdown = ""
+    """Why (written behind the correction)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 

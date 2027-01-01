@@ -657,6 +657,13 @@ class HumanAction(Record):
     """Where it is: open, done or dropped."""
     result: Markdown | None = None
     """What came of it: its result, or why it was dropped."""
+    task_was: State | None = None
+    """The state its task was in when finishing this merged it (45.45: what an undo goes back
+    to), or None when it moved no task."""
+    task_was_of: str | None = None
+    """Who that task was assigned to then."""
+    task_waited_on: str | None = None
+    """What that task waited on then, when it was blocked."""
 
     @classmethod
     def example(cls) -> Self:

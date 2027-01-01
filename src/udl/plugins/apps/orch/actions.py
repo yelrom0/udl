@@ -25,18 +25,21 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 from pydantic import JsonValue
 
 # Local Imports
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import names
+from udl.plugins.apps.orch import names, transitions
 from udl.plugins.apps.orch import queue as queues
+from udl.plugins.apps.orch.corrections import in_a_line, with_why
 from udl.plugins.apps.orch.events import (
     ACTION_DROPPED,
     ACTION_FINISHED,
     ACTION_NEEDED,
+    ACTION_REOPENED,
     ActionDropped,
     ActionFinished,
     ActionNeeded,
+    ActionReopened,
 )
 from udl.plugins.apps.orch.models import (
     AFTER,
@@ -60,6 +63,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
     matching_values,
+    move_note,
 )
 
 __all__ = [
@@ -71,6 +75,7 @@ __all__ = [
     "for_task",
     "set_action",
     "take_over_automation",
+    "undo",
 ]
 
 log = logging.getLogger(__name__)
@@ -148,10 +153,14 @@ class ActionRecords:
         """Publish that `action` was dropped (45.17): key, project and by, no text."""
         await self._say_ended(ACTION_DROPPED.name, ActionDropped, action, by=by)
 
+    async def say_reopened(self, action: HumanAction, *, by: str) -> None:
+        """Publish that `action` is open again (45.45): key, project and by, no text."""
+        await self._say_ended(ACTION_REOPENED.name, ActionReopened, action, by=by)
+
     async def _say_ended(
         self,
         name: str,
-        model: type[ActionFinished] | type[ActionDropped],
+        model: type[ActionFinished] | type[ActionDropped] | type[ActionReopened],
         action: HumanAction,
         *,
         by: str,
@@ -163,7 +172,8 @@ class ActionRecords:
             await events.emit(
                 name,
                 model(project=action.project, action=action.key, by=by),
-                dedupe_key=f"{name}:{action.id}",
+                # (By its save: one that was opened again is finished a second time.)
+                dedupe_key=f"{name}:{action.id}:{action.updated_at.isoformat()}",
             )
         except Exception:
             log.warning("The %s event could not be published", name, exc_info=True)
@@ -376,6 +386,7 @@ async def finish(
             )
         author = (by.who if by is not None else "") or "human"
         tasks = TaskRecords(actions.records)
+        merged: Task | None = None
         if action.task is not None:
             task = await tasks.task(project, action.task)
             if task is not None:
@@ -398,7 +409,7 @@ async def finish(
                     # (A person's task is done when they say it is, and only once its last
                     # open to-do is finished: there is no PR to merge. It leaves their list,
                     # and the list closes up behind it.)
-                    person = task.assignee
+                    merged, person = task, task.assignee
                     moved = await tasks.move(
                         task, MERGED, by=Principal(kind="human", name=author, role="merge")
                     )
@@ -418,10 +429,99 @@ async def finish(
                     # due.)
                     await become_now(actions, project=project, task=task.key)
         saved = await actions.save_action(
-            action.model_copy(update={"state": ActionState.DONE, "result": result})
+            action.model_copy(
+                update={
+                    "state": ActionState.DONE,
+                    "result": result,
+                    # (Where the task this merged stood: what `undo()` goes back to.)
+                    "task_was": merged.state if merged is not None else None,
+                    "task_was_of": merged.assignee if merged is not None else None,
+                    "task_waited_on": merged.blocked_on if merged is not None else None,
+                }
+            )
         )
         await actions.say_finished(saved, by=author)
         return saved
+
+
+async def undo(
+    actions: ActionRecords,
+    *,
+    project: str,
+    key: str,
+    why: str = "",
+    by: Principal | None = None,
+) -> HumanAction:
+    """Open the finished action called `key` again (45.45): it is not done after all. Its task
+    keeps the result it was told, with a correction behind it. When finishing it had merged the
+    task (a person's, `finish()`), that one goes back to the state and the person it had, at the
+    front of their list — unless it has moved on since. All of it is one write.
+
+    Raises DoesNotExist when there is no such action, and NotAllowed when it is not done."""
+    action = await _action(actions, project=project, key=key)
+    async with _finish_lock(project, action.task if action.task is not None else action.key):
+        action = await _action(actions, project=project, key=key)
+        if action.state is not ActionState.DONE:
+            raise NotAllowed(
+                f"{key!r} isn't done: it is {action.state.value}",
+                hint="Only a finished action can be opened again.",
+            )
+        author = (by.who if by is not None else "") or "human"
+        also: list[Record] = [
+            action.model_copy(
+                update={
+                    "state": ActionState.OPEN,
+                    "result": None,
+                    "task_was": None,
+                    "task_was_of": None,
+                    "task_waited_on": None,
+                }
+            )
+        ]
+        tasks = TaskRecords(actions.records)
+        task = await tasks.task(project, action.task) if action.task is not None else None
+        moved: list[Task] = []
+        if task is not None:
+            result = in_a_line(action.result or "")
+            also.append(
+                Note(
+                    owner_kind=OwnerKind.TASK,
+                    owner=task.id,
+                    note_kind=NoteKind.PROGRESS,
+                    text=with_why(
+                        f"Correction: {action.key} isn't done after all. "
+                        f'Its result was: "{result}"',
+                        why,
+                    ),
+                    author=author,
+                )
+            )
+            if action.task_was is not None and task.state == MERGED:
+                who = Principal(kind="human", name=author)
+                moved = await _moved_back(tasks, task, action, by=who)
+                also.append(move_note(task, moved[0], who))
+        await tasks.save_all(moved, also=also)
+        opened = await _action(actions, project=project, key=key)
+        await actions.say_reopened(opened, by=author)
+        return opened
+
+
+async def _moved_back(
+    tasks: TaskRecords, task: Task, action: HumanAction, *, by: Principal
+) -> list[Task]:
+    """`task` as it was before `action` merged it, first in its person's list, and the rest of
+    that list behind it."""
+    person = action.task_was_of
+    back = transitions.move(
+        task, action.task_was or OPEN, by=by, note=action.task_waited_on or ""
+    ).model_copy(update={"assignee": person, "position": None if person is None else 0})
+    if person is None:
+        return [back]
+    others = await queues.queue_of(tasks, project=task.project, agent=person)
+    return [
+        back,
+        *(one.model_copy(update={"position": at + 1}) for at, one in enumerate(others)),
+    ]
 
 
 async def drop(

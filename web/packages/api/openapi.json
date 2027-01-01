@@ -24768,6 +24768,78 @@
         "title": "UnassignTaskRequest",
         "type": "object"
       },
+      "UndoActionRequest": {
+        "additionalProperties": false,
+        "description": "Opening a finished action again, because it is not done after all (45.45).",
+        "properties": {
+          "key": {
+            "description": "The action to open again (`A-<n>`).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is in (None: the only one, while udl has one)."
+          },
+          "why": {
+            "default": "",
+            "description": "Why (written behind the correction).",
+            "format": "markdown",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "UndoActionRequest",
+        "type": "object"
+      },
+      "UndoAnswerRequest": {
+        "additionalProperties": false,
+        "description": "Taking an answer back, so the question is open again (45.45).",
+        "properties": {
+          "key": {
+            "description": "The question whose answer was a mistake (`Q-<n>`).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is in (None: the only one, while udl has one)."
+          },
+          "why": {
+            "default": "",
+            "description": "Why (written behind the correction).",
+            "format": "markdown",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "UndoAnswerRequest",
+        "type": "object"
+      },
       "UnplacedLine": {
         "additionalProperties": false,
         "description": "A line of a plan file the importer could not place (26.7).",
@@ -46673,6 +46745,200 @@
           }
         ],
         "summary": "Take a task out of its agent's queue: it is open again, and nobody's.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/undo_action": {
+      "post": {
+        "description": "Open a finished action again, because it is not done after all. Its result stays as a\nnote on its task, and a correction is written behind it.",
+        "operationId": "orch_undo_action",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Action"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Open a finished action again, because it is not done after all. Its result stays as a",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/undo_answer": {
+      "post": {
+        "description": "Take an answer back: the question is open again. The answer stays in its thread and on\nevery task and feature it names, and a correction is written behind it.\n\nWhoever may answer the question may take its answer back.",
+        "operationId": "orch_undo_answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Question"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Take an answer back: the question is open again. The answer stays in its thread and on",
         "tags": [
           "orch"
         ]
