@@ -53,7 +53,6 @@ import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
-import { basePath } from "../workspace";
 
 export const Route = createFileRoute("/account")({
 	component: AccountPage,
