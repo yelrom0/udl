@@ -69,11 +69,13 @@ const KINDS: readonly string[] = [
 	"orch_wait",
 ];
 
-/** A feature's page (29.5), read when the store is made and again when any of the above moves. */
+/** A feature's page (29.5), read when the store is made and again when any of the above moves:
+ * the feature `key` of `project` (none given: of the only one). */
 export function featureStore(
 	ctx: UIContext,
 	key: string,
 	start?: FeatureState,
+	project = "",
 ): Loaded<FeatureState> {
 	const store = createStore<FeatureState>(
 		() =>
@@ -88,20 +90,20 @@ export function featureStore(
 			},
 	);
 	let stopped = false;
-	let knownProject = "";
+	let knownProject = project;
 	const reads = coalesced(
 		async () => {
-			const info = await ctx.call("orch_get_feature", { key });
+			const info = await ctx.call("orch_get_feature", project === "" ? { key } : { key, project });
 			// (The project's progress, for its own row: the page does not read the whole project's
 			// burn-up — 29.11's page does. It is asked for the feature's project, which is the
 			// feature's own answer.)
-			const project = asText(asObject(asObject(info).feature).project);
+			const own = asText(asObject(asObject(info).feature).project);
 			// (The progress is beside the feature: if udl cannot answer it, the page says so of its
 			// own card and draws the rest.)
 			const [progress, merge] = await Promise.all([
-				orNone(ctx.call("orch_progress", { project })),
+				orNone(ctx.call("orch_progress", { project: own })),
 				// (Q-8: each task with an open pull wears it as a chip.)
-				orNone(ctx.call("orch_merge_list", { project })),
+				orNone(ctx.call("orch_merge_list", { project: own })),
 			]);
 			if (!stopped) {
 				const feature = featureInfoOf(info);

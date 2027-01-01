@@ -42,10 +42,10 @@ function entriesOf(
 /** Where an answer's item is, when it is a page of the orch plugin. */
 function AnswerItem({ answer }: { readonly answer: MentionAnswer }) {
 	if (answer.owner_kind === "task" || answer.owner_kind === "feature") {
-		return <KeyLink kind={answer.owner_kind} label={answer.owner_key} />;
+		return <KeyLink kind={answer.owner_kind} label={answer.owner_key} project={answer.project} />;
 	}
 	if (answer.owner_kind === "question") {
-		return <KeyLink kind="question" label={answer.owner_key} />;
+		return <KeyLink kind="question" label={answer.owner_key} project={answer.project} />;
 	}
 	return <span className="font-mono">{answer.owner_key}</span>;
 }

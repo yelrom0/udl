@@ -138,7 +138,7 @@ export function Queue({ ctx, agent, entries, tasks, merge, hoursPerPoint, refres
 							}}
 						>
 							<span className="text-xs opacity-60">{at === 0 ? "now" : `${at + 1}`}</span>
-							<KeyLink kind="task" label={entry.key} title={entry.title} />
+							<KeyLink kind="task" label={entry.key} project={entry.project} title={entry.title} />
 							<span className="min-w-0 flex-1 truncate text-sm">{entry.title}</span>
 							<span className="badge badge-ghost badge-sm border-base-content/20">
 								{entry.state}

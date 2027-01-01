@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useFeature, useReading } from "../hooks";
+import { useFeature, useItemProject, useReading } from "../hooks";
 import { specHeadings } from "../markdown";
 import { type ProgressCount, progressBar, progressWords } from "../model";
 import { Page, Said } from "../page";
@@ -55,9 +55,15 @@ function forecastLine(
  * and its notes. The spec and the tasks are editable here — the feature is where work is
  * planned, so it is where a task is added or split.
  */
-export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
+export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const { info, points, pulls, progressAnswered, error, refresh } = useFeature(ctx, key);
+	const of = useItemProject(ctx, key, search);
+	const { info, points, pulls, progressAnswered, error, refresh } = useFeature(
+		ctx,
+		key,
+		of.project,
+		of.ready,
+	);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
@@ -122,6 +128,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 						<Tasks
 							id="tasks"
 							page={page}
+							project={project}
 							onAdd={async (title) => {
 								// (No key: udl takes the feature's next one.)
 								await ctx.call("orch_set_task", { feature: key, project, title });

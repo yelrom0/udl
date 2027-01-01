@@ -197,7 +197,13 @@ function TasksCard({ project, tasks }: { readonly project: string; readonly task
 }
 
 /** A feature's bar (45.19): by points when every task has a size, else by tasks. */
-function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
+function FeatureRow({
+	feature,
+	project,
+}: {
+	readonly feature: FeatureProgress;
+	readonly project: string;
+}) {
 	const bar = progressBar(feature);
 	const words = progressWords(feature);
 	const done =
@@ -207,7 +213,7 @@ function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 	return (
 		<li className="flex flex-col gap-1">
 			<div className="flex items-baseline gap-2 text-sm">
-				<KeyLink kind="feature" label={feature.key} title={feature.title} />
+				<KeyLink kind="feature" label={feature.key} project={project} title={feature.title} />
 				{words !== null && <span className="ml-auto text-xs opacity-70">{words}</span>}
 				{done ? (
 					<span className="badge badge-success badge-sm">done</span>
@@ -232,14 +238,14 @@ function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 }
 
 /** One merged task: what it was estimated at, what it took, and how far off that was. */
-function RecentRow({ task }: { readonly task: RecentTask }) {
+function RecentRow({ task, project }: { readonly task: RecentTask; readonly project: string }) {
 	const estimated = hoursOf(task.estimate);
 	const actual = hoursOf(task.actual);
 	const ratio = estimated === 0 ? null : actual / estimated;
 	return (
 		<tr>
 			<td className="w-full">
-				<KeyLink kind="task" label={task.key} title={task.title} />
+				<KeyLink kind="task" label={task.key} project={project} title={task.title} />
 			</td>
 			<td className="whitespace-nowrap">
 				<SizeChip size={asSize(task.size)} />
@@ -567,7 +573,12 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 											<ul className="mt-2 flex flex-col gap-1 text-sm">
 												{(day?.tasks ?? []).map((one) => (
 													<li className="flex flex-wrap items-center gap-2" key={one.key}>
-														<KeyLink kind="task" label={one.key} title={one.title} />
+														<KeyLink
+															kind="task"
+															label={one.key}
+															project={report.project}
+															title={one.title}
+														/>
 														{one.size === null ? (
 															<span className="badge badge-ghost badge-sm font-mono border-base-content/20">
 																none
@@ -600,7 +611,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 											</thead>
 											<tbody>
 												{report.recent.map((one) => (
-													<RecentRow key={one.key} task={one} />
+													<RecentRow project={report.project} key={one.key} task={one} />
 												))}
 											</tbody>
 										</table>
@@ -616,7 +627,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 								) : (
 									<ul className="flex flex-col gap-3">
 										{report.features.map((one) => (
-											<FeatureRow feature={one} key={one.key} />
+											<FeatureRow project={report.project} feature={one} key={one.key} />
 										))}
 									</ul>
 								)}

@@ -10,6 +10,7 @@ export function Keys({
 	name,
 	keys,
 	kind,
+	project,
 	empty,
 	id,
 	page,
@@ -17,6 +18,8 @@ export function Keys({
 	readonly name: string;
 	readonly keys: readonly string[];
 	readonly kind: "task" | "feature" | "question";
+	/** The project they are in: their links name it. */
+	readonly project: string;
 	readonly empty: string;
 	/** Where the section is, for a page that links to it (29.14's contents list). */
 	readonly id?: string | undefined;
@@ -31,7 +34,7 @@ export function Keys({
 				<ul aria-label={name} className="flex flex-wrap gap-2">
 					{keys.map((key) => (
 						<li key={key}>
-							<KeyLink kind={kind} label={key} />
+							<KeyLink kind={kind} label={key} project={project} />
 						</li>
 					))}
 				</ul>

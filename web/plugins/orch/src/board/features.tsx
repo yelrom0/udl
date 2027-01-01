@@ -13,13 +13,14 @@ import {
 } from "../model";
 import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
+import { projectQuery } from "../stores/project";
 import { TagChips } from "../tagChip";
 import { workspaceHref } from "../workspace";
 import { carry, carrying, drop } from "./drops";
 
 /** Where a task's own page is (`29.5` draws it). */
-function pageOf(key: string): string {
-	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(key)}`);
+function pageOf(key: string, project: string): string {
+	return `${workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(key)}`)}${projectQuery(project)}`;
 }
 
 /** The pull a task's card shows while it is open: its URL, from the merge list (Q-8). */
@@ -81,11 +82,13 @@ function AssignMenu({
 /** One task, as the features pane draws it: its key, what it is, where it is, its size, its PR. */
 function TaskCard({
 	task,
+	project,
 	merge,
 	agents,
 	onAssign,
 }: {
 	readonly task: Task;
+	readonly project: string;
 	readonly merge: MergeList;
 	readonly agents: readonly Agent[];
 	readonly onAssign: ((task: string, agent: string) => void) | undefined;
@@ -103,7 +106,10 @@ function TaskCard({
 				carry({ kind: "task", key: task.key });
 			}}
 		>
-			<a className="link link-hover min-w-0 flex-1 truncate text-sm" href={pageOf(task.key)}>
+			<a
+				className="link link-hover min-w-0 flex-1 truncate text-sm"
+				href={pageOf(task.key, project)}
+			>
 				<span className="font-mono">{task.key}</span> {task.title}
 			</a>
 			<SizeChip size={task.size} />
@@ -123,6 +129,7 @@ function TaskCard({
 /** One feature: its bar (Q-8), and its tasks. */
 function FeatureBlock({
 	feature,
+	project,
 	tasks,
 	tasksArrived,
 	progressArrived,
@@ -132,6 +139,7 @@ function FeatureBlock({
 	onAssign,
 }: {
 	readonly feature: Feature;
+	readonly project: string;
 	readonly tasks: readonly Task[];
 	readonly tasksArrived: boolean;
 	readonly progressArrived: boolean;
@@ -160,7 +168,7 @@ function FeatureBlock({
 					<h2 className="text-base font-semibold">
 						<a
 							className="link link-hover"
-							href={workspaceHref(`/ui/p/orch/features/${encodeURIComponent(feature.key)}`)}
+							href={`${workspaceHref(`/ui/p/orch/features/${encodeURIComponent(feature.key)}`)}${projectQuery(project)}`}
 						>
 							<span className="font-mono">{feature.key}</span> {feature.title}
 						</a>
@@ -190,6 +198,7 @@ function FeatureBlock({
 								key={task.key}
 								merge={merge}
 								onAssign={onAssign}
+								project={project}
 								task={task}
 							/>
 						))
@@ -274,6 +283,7 @@ export function FeaturesPane({
 						merge={merge}
 						onAssign={onAssign}
 						progress={progress}
+						project={project}
 						progressArrived={arrived?.progress ?? true}
 						tasks={tasks}
 						tasksArrived={tasksArrived}

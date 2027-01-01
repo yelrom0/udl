@@ -31,10 +31,10 @@ function Row({ action, project }: { readonly action: Action; readonly project: s
 			{action.after !== null && (
 				<span className="flex items-center gap-1 text-xs opacity-70">
 					<span>after</span>
-					<KeyLink kind="task" label={action.after} />
+					<KeyLink kind="task" label={action.after} project={project} />
 				</span>
 			)}
-			{action.task !== null && <KeyLink kind="task" label={action.task} />}
+			{action.task !== null && <KeyLink kind="task" label={action.task} project={project} />}
 		</li>
 	);
 }
