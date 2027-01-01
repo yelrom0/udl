@@ -12,10 +12,11 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef } from "react";
 import { pageCrumbs } from "../crumbs";
 import { Elsewhere } from "../elsewhere";
-import { useInbox, usePageProject, useReading } from "../hooks";
+import { useInbox, usePageProject, useReading, useWho } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { findInRoot } from "../root";
+import { WhoSwitch } from "../whoSwitch";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
 
@@ -97,13 +98,14 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 };
 
 /**
- * To action (29.8): the same answer's action list, each with its result box and Done. It is the
- * inbox's list at full width rather than the strip the inbox shows.
+ * To action (29.8): the same answer's action list, each with its result box and Done. To-dos are
+ * only here (45.42), so the choice between mine and everybody's is too.
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "actions", search, true);
+	const [who, setWho] = useWho(page.project);
 	const ready = page.loaded && page.error === null && !page.none;
-	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
@@ -128,6 +130,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
+			<WhoSwitch onChoose={setWho} shown={who ?? inbox.who} />
 			<Elsewhere kinds={["action"]} page="actions" project={page.project} />
 			<Actions
 				actions={inbox.actions}

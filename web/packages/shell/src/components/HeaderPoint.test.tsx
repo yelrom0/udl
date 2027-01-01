@@ -190,6 +190,14 @@ describe("the header point", () => {
 		expect(loads).toBe(1);
 	});
 
+	it("keeps a big number short at the icon's corner, and says it whole (45.43)", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 120 });
+		render(<HeaderPoint registry={new Registry()} />);
+
+		const link = screen.getByRole("link", { name: "Changes, 120 unseen" });
+		expect(link.textContent).toContain("99+");
+	});
+
 	it("draws nothing at an empty start, not even a slot", () => {
 		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
 		const { container } = render(<HeaderPoint place="start" registry={registryWith([])} />);

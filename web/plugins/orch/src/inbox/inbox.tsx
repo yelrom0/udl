@@ -1,41 +1,27 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { ELSEWHERE, Elsewhere, useElsewhere } from "../elsewhere";
-import { useInbox, usePageProject, useReading } from "../hooks";
+import { useInbox, usePageProject, useReading, useWho } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { inboxOf, type MentionAnswer } from "../model";
 import { Page, Said } from "../page";
-import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
-import { ActionsCard } from "./actions";
+import { WhoSwitch } from "../whoSwitch";
+import { workspaceHref } from "../workspace";
 import { AgentsStrip } from "./agents";
 import { ago } from "./ago";
-import { Counts } from "./cards";
 import { MergeCard } from "./merge";
 import { useNow } from "./now";
-import { Pinned, Questions } from "./questions";
 
-/**
- * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
- * blocking question is a section of its own, and the agents' strip says so only when it has one.
- */
-function entriesOf(
-	blocking: boolean,
-	elsewhere: boolean,
-	agents: boolean,
-	answers: boolean,
-): readonly Entry[] {
+/** What the inbox is made of, in its order (29.14's contents list): only what it draws. */
+function entriesOf(elsewhere: boolean, agents: boolean, answers: boolean): readonly Entry[] {
 	return [
-		...(blocking ? [entryOf("questions", "Questions")] : []),
 		...(elsewhere ? [entryOf("elsewhere", ELSEWHERE)] : []),
 		...(answers ? [entryOf("answers", "Answers")] : []),
 		...(agents ? [entryOf("agents", "Agents")] : []),
 		entryOf("merge", "Ready to merge"),
-		entryOf("asked", "Asked"),
-		entryOf("actions", "To action"),
 	];
 }
 
@@ -74,41 +60,41 @@ function AnswersCard({
 	);
 }
 
-/** What the inbox is for, in a line (29.1's screen). */
-const WHAT = "What needs you: questions, PRs ready to merge, and things only a person can do.";
+/** What the inbox is for, in a line, and where the rest of what waits is (45.42). */
+function What() {
+	return (
+		<Said>
+			Pull requests ready to merge, and answers to what you asked.{" "}
+			<a className="link" href={workspaceHref("/ui/p/orch/questions")}>
+				Questions
+			</a>{" "}
+			and{" "}
+			<a className="link" href={workspaceHref("/ui/p/orch/actions")}>
+				to-dos
+			</a>{" "}
+			have pages of their own.
+		</Said>
+	);
+}
 
 /** The inbox with nothing in it (when there is no project yet). */
 const EMPTY_INBOX = inboxOf({});
 
 /**
- * The inbox (29.3): the home route, and the one page a person reads first.
- *
- * The blocking questions are pinned on top, each with its options as one click; the three counts
- * (28.4's three lists) say what is behind them; the agents strip says what every agent is on;
- * and the merge, questions and to-action cards hold the rest. Answering calls `orch_answer`, then
- * reads the inbox again, so the question leaves and its button comes back at once — without
- * waiting for `orch.question.answered` (28.5) to arrive.
+ * The inbox (29.3): the home route. What the bell counts is here (45.42): the answers to what a
+ * person asked, and the pulls ready to merge, of this project and of the others; and a strip that
+ * says what every agent is on. Questions and to-dos have icons and pages of their own, so they
+ * are not listed a second time.
  */
 export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
-	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
 	const page = usePageProject(ctx, "inbox", search, true);
+	const [who, setWho] = useWho(page.project);
 	const ready = page.loaded && page.error === null && !page.none;
-	useEffect(() => {
-		void page.project;
-		setWho(undefined);
-	}, [page.project]);
 
-	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
+	const { inbox: readInbox, error } = useInbox(ctx, who, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const now = useNow();
 	const elsewhere = useElsewhere(page.project);
-	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
-	// called before the early returns below — a hook is called every draw or none.)
-	const { answering, refused, answer } = useAnswer(
-		ctx,
-		page.project !== "" ? page.project : (inbox?.project ?? ""),
-		refresh,
-	);
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
 
@@ -129,72 +115,22 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 		);
 	}
 
-	const blocking = inbox.questions.filter((one) => one.blocking);
-	const rest = inbox.questions.filter((one) => !one.blocking);
-	const actions = inbox.actions;
-	const shown = who ?? inbox.who;
 	return (
 		<Page ctx={ctx} crumbs={trail()} title="Inbox">
-			<Said>{WHAT}</Said>
-			<div className="flex gap-1">
-				<button
-					type="button"
-					className="btn btn-xs btn-ghost"
-					aria-pressed={shown === "me"}
-					onClick={() => setWho("me")}
-				>
-					Mine
-				</button>
-				<button
-					type="button"
-					className="btn btn-xs btn-ghost"
-					aria-pressed={shown === "all"}
-					onClick={() => setWho("all")}
-				>
-					All
-				</button>
-			</div>
+			<What />
+			<WhoSwitch onChoose={setWho} shown={who ?? inbox.who} />
 			<Contents
 				entries={entriesOf(
-					blocking.length > 0,
 					elsewhere.lines.length > 0 || elsewhere.failed.length > 0,
 					inbox.agents.length > 0,
 					inbox.answers.length > 0,
 				)}
 				page="inbox"
 			/>
-			{blocking.length > 0 && (
-				<Section id="questions" page="inbox" title="Questions">
-					{blocking.map((question) => (
-						<Pinned answer={answer} answering={answering} key={question.key} question={question} />
-					))}
-				</Section>
-			)}
 			<Elsewhere page="inbox" project={page.project} />
-			<Counts
-				after={actions.filter((one) => one.when === "after").length}
-				blocking={blocking.length}
-				coming={inbox.merge.coming.length}
-				held={inbox.merge.held.length}
-				later={actions.filter((one) => one.when === "later").length}
-				now={actions.filter((one) => one.when === "now").length}
-				questions={inbox.questions.length}
-				ready={inbox.merge.ready.length}
-			/>
 			<AnswersCard answers={inbox.answers} now={now} />
 			<AgentsStrip agents={inbox.agents} />
-			{refused !== null && (
-				<p className="alert alert-error alert-soft text-sm" role="alert">
-					{refused}
-				</p>
-			)}
-			<div className="grid gap-4 lg:grid-cols-2">
-				<MergeCard merge={inbox.merge} />
-				<div className="flex flex-col gap-4">
-					<Questions answer={answer} answering={answering} questions={rest} />
-					<ActionsCard actions={actions} project={inbox.project} />
-				</div>
-			</div>
+			<MergeCard merge={inbox.merge} />
 			<footer className="text-xs opacity-60">{`Updated ${ago(inbox.updated_at, now)}`}</footer>
 		</Page>
 	);

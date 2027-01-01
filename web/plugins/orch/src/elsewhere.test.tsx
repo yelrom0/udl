@@ -21,7 +21,7 @@ function line(kind: string, key: string, project: string, over: JsonObject = {})
 	return { kind, key, title: `${kind} ${key}`, project, blocking: false, since: null, ...over };
 }
 
-function emptyInbox(project: string, over: JsonObject = {}): JsonObject {
+function emptyInbox(project: string): JsonObject {
 	return {
 		project,
 		who: "me",
@@ -32,15 +32,11 @@ function emptyInbox(project: string, over: JsonObject = {}): JsonObject {
 		actions: [],
 		agents: [],
 		updated_at: "2027-01-01T08:30:00Z",
-		...over,
 	};
 }
 
 /** udl with two projects here (`one`, `two`), and what waits in each workspace. */
-function udl(
-	waiting: Readonly<Record<string, JsonObject[] | "fails">>,
-	own: JsonObject = {},
-): Fake {
+function udl(waiting: Readonly<Record<string, JsonObject[] | "fails">>): Fake {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(
@@ -58,7 +54,7 @@ function udl(
 			};
 		}
 		if (name === "orch_inbox") {
-			return emptyInbox(String(request.project), own);
+			return emptyInbox(String(request.project));
 		}
 		if (name === "orch_list_questions") {
 			return { project: String(request.project), questions: [] };
@@ -104,13 +100,16 @@ afterEach(() => {
 describe("what waits in the other projects (45.41)", () => {
 	it("lists another project's and another workspace's, and not the open project's", async () => {
 		const fake = udl({
-			default: [line("question", "Q-1", "one"), line("question", "Q-2", "two")],
-			beta: [line("action", "A-1", "one", { blocking: true })],
+			default: [
+				line("merge", "1.1", "one", { task: "1.1" }),
+				line("merge", "1.2", "two", { task: "1.2" }),
+			],
+			beta: [line("answer", "3.1", "one", { owner_kind: "task", since: "2027-01-01T08:00:00Z" })],
 		});
 		open(fake);
 		expect(await elsewhere()).toEqual([
-			"/ui/w/beta/p/orch/actions?project=one#A-1",
-			"/ui/w/default/p/orch/questions/Q-2?project=two",
+			"/ui/w/beta/p/orch/tasks/3.1?project=one",
+			"/ui/w/default/p/orch/merge?project=two#merge-1.2",
 		]);
 		const card = within(screen.getByRole("region", { name: CARD }));
 		expect(card.getByText("2")).toBeTruthy();
@@ -119,7 +118,7 @@ describe("what waits in the other projects (45.41)", () => {
 	});
 
 	it("opens a line in its own workspace with its project chosen", async () => {
-		const fake = udl({ default: [], beta: [line("question", "Q-4", "three")] });
+		const fake = udl({ default: [], beta: [line("merge", "4.1", "three", { task: "4.1" })] });
 		open(fake);
 		await elsewhere();
 		const card = within(screen.getByRole("region", { name: CARD }));
@@ -130,20 +129,35 @@ describe("what waits in the other projects (45.41)", () => {
 	it("draws no card when nothing waits elsewhere", async () => {
 		const fake = udl({ default: [line("question", "Q-1", "one")] });
 		open(fake);
-		await screen.findByLabelText("1 thing waits on you");
-		await screen.findByRole("region", { name: "To action" });
+		await screen.findByLabelText("1 question waits for an answer");
+		await screen.findByRole("region", { name: "Ready to merge" });
+		expect(screen.queryByRole("region", { name: CARD })).toBeNull();
+	});
+
+	it("leaves the other projects' questions and to-dos out of the inbox (45.42)", async () => {
+		const fake = udl({
+			default: [line("question", "Q-2", "two", { blocking: true }), line("action", "A-2", "two")],
+		});
+		open(fake);
+		await screen.findByLabelText("1 question waits for an answer");
+		await screen.findByRole("region", { name: "Ready to merge" });
 		expect(screen.queryByRole("region", { name: CARD })).toBeNull();
 	});
 
 	it("follows the project that is chosen, without a reload", async () => {
-		const fake = udl({ default: [line("question", "Q-1", "one"), line("action", "A-2", "two")] });
+		const fake = udl({
+			default: [
+				line("merge", "1.1", "one", { task: "1.1" }),
+				line("merge", "1.2", "two", { task: "1.2" }),
+			],
+		});
 		open(fake);
-		expect(await elsewhere()).toEqual(["/ui/w/default/p/orch/actions?project=two#A-2"]);
+		expect(await elsewhere()).toEqual(["/ui/w/default/p/orch/merge?project=two#merge-1.2"]);
 		act(() => {
 			chooseProject("two");
 		});
 		await waitFor(async () => {
-			expect(await elsewhere()).toEqual(["/ui/w/default/p/orch/questions/Q-1?project=one"]);
+			expect(await elsewhere()).toEqual(["/ui/w/default/p/orch/merge?project=one#merge-1.1"]);
 		});
 	});
 
@@ -152,7 +166,9 @@ describe("what waits in the other projects (45.41)", () => {
 		[6, 5, "Show 1 more"],
 		[30, 5, "Show 25 more"],
 	])("of %i lines it shows %i at first", async (count, shown, more) => {
-		const lines = Array.from({ length: count }, (_, index) => line("action", `A-${index}`, "two"));
+		const lines = Array.from({ length: count }, (_, index) =>
+			line("merge", `1.${index}`, "two", { task: `1.${index}` }),
+		);
 		open(udl({ default: lines }));
 		expect(await elsewhere()).toHaveLength(shown);
 		const card = within(screen.getByRole("region", { name: CARD }));
@@ -174,33 +190,11 @@ describe("what waits in the other projects (45.41)", () => {
 	});
 
 	it("reads nothing itself: the bell's answer serves the page too", async () => {
-		const fake = udl({ default: [line("question", "Q-2", "two")], beta: [] });
+		const fake = udl({ default: [line("merge", "1.2", "two", { task: "1.2" })], beta: [] });
 		open(fake);
 		await elsewhere();
 		const reads = fake.calls.filter((one) => one.name === "orch_waiting");
 		expect(reads.map((one) => one.workspace)).toEqual(["default", "beta"]);
-	});
-
-	it("keeps the open project's blocking question above it", async () => {
-		const blocking = {
-			key: "Q-9",
-			title: "Which way?",
-			text: "",
-			asked_by: "",
-			to: "humans",
-			state: "open",
-			task: null,
-			options: [],
-			blocking: true,
-			answer: null,
-			answered_by: null,
-			outcome: null,
-			escalated: false,
-		};
-		open(udl({ default: [line("action", "A-2", "two")] }, { questions: [blocking] }));
-		const card = await screen.findByRole("region", { name: CARD });
-		const pinned = screen.getByRole("region", { name: "Blocking" });
-		expect(pinned.compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 	});
 });
 
@@ -215,7 +209,7 @@ describe("each page lists its own kinds from the other projects", () => {
 	};
 
 	it.each<[string, Component<RouteProps>, string, string[]]>([
-		["the inbox every kind", InboxPage, "inbox", ["Q-2", "A-2", "1.2", "3.1"]],
+		["the inbox the pulls and the answers", InboxPage, "inbox", ["1.2", "3.1"]],
 		["Q&A the questions", QaPage, "questions", ["Q-2"]],
 		["To action the to-dos", ActionsPageView, "actions", ["A-2"]],
 		["Ready to merge the pulls and the to-dos", MergePageView, "merge", ["A-2", "1.2"]],

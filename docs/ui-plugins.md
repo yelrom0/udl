@@ -110,5 +110,8 @@ in a browser, in both themes.
 `header: { bell: … }` draws one icon (2rem high) beside the shell's own controls on every page —
 orch's bell, which says how many things wait on a person. The contribution is given `{}` and no
 context of its own; it is a button or a link with a name for screen readers and a tooltip, and the
-shell draws every contribution in the registry's order. A header contribution is drawn only when
-the person may read its plugin's area, and nothing is drawn when no plugin fills the point.
+shell draws every contribution in the registry's order. An icon is 1rem in a 2rem square
+(`btn btn-sm btn-ghost btn-square`), its number at the corner. A contribution that draws several
+icons puts `var(--udl-header-gap)` between them, the distance that the shell uses. A header
+contribution is drawn only when the person may read its plugin's area, and nothing is drawn when no
+plugin fills the point.

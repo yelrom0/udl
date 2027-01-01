@@ -489,7 +489,8 @@ udl runs a team's work. A **project** holds **features**, a feature holds **task
 assigned to a person or to an agent. An agent works its task in a worktree of its own, pushes a
 branch, opens a pull request and says when it is ready; a person — or a merger agent — merges it.
 Everything that waits on a person is in one inbox: the pulls to merge, the questions an agent asked,
-what only a person can do, and what every agent is doing.
+what only a person can do, and what every agent is doing. In the web UI, questions and to-dos have an
+icon and a page of their own, and the Inbox has the rest.
 
 ```sh
 udl serve                                  # the dispatcher runs here (it needs api.api_key)

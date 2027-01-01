@@ -75,7 +75,7 @@ test("a bell line from another workspace opens its question there with its proje
 
 	await page.setViewportSize({ width: 360, height: 800 });
 	await page.goto(`${url}/ui/w/default/`);
-	const bell = page.getByRole("button", { name: /things? wait|thing waits/ });
+	const bell = page.getByRole("button", { name: /questions? waits? for an answer$/ });
 	await expect(bell).toBeVisible();
 	await expect
 		.poll(async () => await bell.getAttribute("aria-label"), { timeout: 15_000 })
@@ -140,12 +140,12 @@ test("a bell line from the same workspace opens its project on a page showing an
 	try {
 		await page.goto(`${url}/ui/w/${workspace}/p/orch/board?project=${platform}`);
 		await expect(page.getByRole("button", { name: new RegExp(`^${platform}$`) })).toBeVisible();
-		const bell = page.getByRole("button", { name: /things? wait|thing waits/ });
+		const bell = page.getByRole("button", { name: /for you to do$/ });
 		await expect
 			.poll(async () => await bell.getAttribute("aria-label"), { timeout: 15_000 })
 			.toMatch(/^[1-9]/);
 		await bell.click();
-		const dialog = page.getByRole("dialog", { name: "What waits on you" });
+		const dialog = page.getByRole("dialog", { name: "To action" });
 		const link = dialog.getByRole("link", { name: new RegExp(`^${key} .*Look at the pull`) });
 		await expect(link).toBeVisible();
 		await link.click();

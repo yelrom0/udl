@@ -108,7 +108,9 @@ async function board(page: Page, width: number, height: number): Promise<void> {
 	await page.setViewportSize({ width, height });
 	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
 	await expect(page.getByRole("link", { name: "Changes, 2 unseen" })).toBeVisible();
-	await expect(page.getByRole("button", { name: /^\d+ things? waits? on you$/ })).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: /^\d+ questions? waits? for an answer$/ }),
+	).toBeVisible();
 }
 
 async function activeName(page: Page): Promise<string> {
@@ -211,9 +213,9 @@ test("the header is one line over the whole page at every width, with nothing cu
 			}
 			expect(labels).toContain("udl");
 			expect(labels.some((label) => label.startsWith("Changes"))).toBe(true);
-			const bellLabel = labels.find((label) => /things? waits? on you$/.test(label));
-			expect(bellLabel).toBeDefined();
-			const waits = Number(bellLabel?.split(" ")[0] ?? "0");
+			expect(labels.some((label) => /^(No|\d+) notifications?$/.test(label))).toBe(true);
+			const asked = labels.find((label) => /questions? waits? for an answer$/.test(label));
+			const waits = Number(asked?.split(" ")[0] ?? "0");
 			expect(waits).toBeGreaterThanOrEqual(2);
 			expect(labels.some((label) => /for you to do$/.test(label))).toBe(true);
 			expect(labels).toContain("Hello panel");
@@ -258,6 +260,81 @@ test("the header is one line over the whole page at every width, with nothing cu
 			key: extra.key,
 			outcome: "withdrawn",
 		});
+	}
+});
+
+/** The header's controls from the live dot on, left to right: each one's box, and the middle of
+ * what is drawn in it. */
+async function controls(
+	page: Page,
+): Promise<
+	{ name: string; left: number; right: number; middle: number; icon: [number, number] }[]
+> {
+	return page.evaluate(() => {
+		const roots: ParentNode[] = [...document.querySelectorAll("header.udl-header")];
+		for (const root of roots) {
+			for (const element of root.querySelectorAll("*")) {
+				if (element.shadowRoot !== null) {
+					roots.push(element.shadowRoot);
+				}
+			}
+		}
+		const all = roots
+			.flatMap((root) => [...root.querySelectorAll("a, button, select, [data-testid=live-dot]")])
+			.filter((element) => element.getBoundingClientRect().width > 0)
+			.map((element) => {
+				const box = element.getBoundingClientRect();
+				const drawn = (
+					element.querySelector("svg, .rounded-full") ?? element
+				).getBoundingClientRect();
+				return {
+					name: element.getAttribute("aria-label") ?? element.getAttribute("title") ?? "",
+					left: box.left,
+					right: box.right,
+					middle: box.top + box.height / 2,
+					icon: [drawn.left + drawn.width / 2, drawn.top + drawn.height / 2] as [number, number],
+				};
+			})
+			.sort((one, other) => one.left - other.left);
+		return all.slice(all.findIndex((one) => one.name === "live"));
+	});
+}
+
+test("the header's icons stand on one line, each in a box of one size, at one distance (45.43)", async ({
+	page,
+}) => {
+	for (const width of WIDTHS) {
+		await board(page, width, 844);
+		const shown = await controls(page);
+		const names = shown.map((one) => one.name);
+		expect(names.length, `${width}: ${names.join(", ")}`).toBe(width < 1024 ? 7 : 9);
+
+		const distances = shown.slice(1).map((one, index) => one.left - (shown[index]?.right ?? 0));
+		for (const [index, distance] of distances.entries()) {
+			expect(distance, `${width}: before ${names[index + 1]}`).toBeCloseTo(distances[0] ?? 0, 0);
+		}
+		const sizes = shown
+			.filter((one) => one.name !== "Theme")
+			.map((one) => Math.round(one.right - one.left));
+		expect(new Set(sizes), `${width}: ${names.join(", ")}`).toEqual(
+			new Set([width < 360 ? 28 : 32]),
+		);
+		for (const one of shown) {
+			expect(one.middle, `${width}: ${one.name}`).toBeCloseTo(shown[0]?.middle ?? 0, 0);
+			expect(one.icon[0], `${width}: ${one.name}`).toBeCloseTo((one.left + one.right) / 2, 0);
+			expect(one.icon[1], `${width}: ${one.name}`).toBeCloseTo(one.middle, 0);
+		}
+		if (width < 1024) {
+			const menu = await page.getByRole("button", { name: "Menu", exact: true }).boundingBox();
+			expect((menu?.y ?? 0) + (menu?.height ?? 0) / 2).toBeCloseTo(shown[0]?.middle ?? 0, 0);
+		}
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			const theme = test.info().project.name;
+			await page
+				.locator("header.udl-header")
+				.screenshot({ path: `${shots}/45.43-${width}-${theme}.png` });
+		}
 	}
 });
 
@@ -347,7 +424,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await expect(page.locator(".drawer-overlay")).toBeHidden();
 
 	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
-	await expect(page.getByRole("button", { name: /wait(s)? on you/ })).toBeVisible();
+	await expect(page.getByRole("button", { name: /notification/ })).toBeVisible();
 	await page.locator("body").focus();
 	const names: string[] = [];
 	for (let step = 0; step < 8; step += 1) {
@@ -359,7 +436,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 		"Menu",
 		"udl",
 		expect.stringContaining("Changes"),
-		expect.stringMatching(/wait(s)? on you/),
+		expect.stringMatching(/notification/),
 		expect.stringMatching(/questions? wait(s)? for an answer|No questions wait/),
 		expect.stringMatching(/for you to do$/),
 		"Hello panel",
@@ -373,7 +450,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await page.keyboard.press("Shift+Tab");
 	expect(await activeName(page)).toMatch(/questions? wait(s)? for an answer|No questions wait/);
 	await page.keyboard.press("Shift+Tab");
-	expect(await activeName(page)).toMatch(/wait(s)? on you/);
+	expect(await activeName(page)).toMatch(/notification/);
 });
 
 test("every header part has its name and a tooltip, and the live dot keeps its word", async ({
@@ -389,9 +466,9 @@ test("every header part has its name and a tooltip, and the live dot keeps its w
 	const hello = page.getByRole("button", { name: "Hello panel" });
 	await expect(hello).toHaveAttribute("title", expect.stringContaining("Hello panel"));
 	await expect(hello).toHaveAttribute("aria-label", "Hello panel");
-	const bell = page.getByRole("button", { name: /wait(s)? on you/ });
-	await expect(bell).toHaveAttribute("title", expect.stringMatching(/wait(s)? on you/));
-	await expect(bell).toHaveAttribute("aria-label", expect.stringMatching(/wait(s)? on you/));
+	const bell = page.getByRole("button", { name: /notification/ });
+	await expect(bell).toHaveAttribute("title", /notification/);
+	await expect(bell).toHaveAttribute("aria-label", /notification/);
 	const questions = page.getByRole("button", {
 		name: /questions? wait(s)? for an answer|No questions wait/,
 	});

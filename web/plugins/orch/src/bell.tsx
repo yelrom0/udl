@@ -1,10 +1,10 @@
 /**
  * The notification bell (29.16, 45.17), and the questions (45.28) and actions (45.36) icons
- * beside it: how many things wait on a person across every workspace they may open — open
- * questions asked of people, To action items due, and pulls Ready to merge — with no badge at
- * zero. The bell counts everything; the other two count their own kind. One pop-out component
- * draws all three, so long-text fixes hold for each. What is read here is what the pages say
- * waits in a person's other projects (45.41).
+ * beside it: how many things wait on a person across every workspace they may open, with no
+ * badge at zero. Open questions asked of people and To action items due have an icon each; the
+ * bell counts the rest (45.42): pulls Ready to merge, and answers to what a person asked. One
+ * pop-out component draws all three, so long-text fixes hold for each. What is read here is what
+ * the pages say waits in a person's other projects (45.41).
  */
 
 import type { HeaderProps } from "@udl/ui-sdk";
@@ -13,7 +13,13 @@ import { type ReactNode, useEffect } from "react";
 import { HeaderPopout } from "./HeaderPopout";
 import { setQuestionCounts } from "./navCount";
 import { selectedProject } from "./stores/project";
-import { openWorkspace, shareWaiting, useWaiting, type WaitingState } from "./waiting";
+import {
+	isNotification,
+	openWorkspace,
+	shareWaiting,
+	useWaiting,
+	type WaitingState,
+} from "./waiting";
 import { Unread, WaitingLines } from "./waitingLines";
 import { workspaceHrefIn, workspaceProjectHref } from "./workspace";
 
@@ -136,14 +142,15 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 	useEffect(() => () => shareWaiting(null), []);
 
 	const here = openWorkspace();
-	const first = waiting.lines[0];
-	const of = (kind: string): WaitingState => ({
+	const of = (isMine: (kind: string) => boolean): WaitingState => ({
 		...waiting,
-		lines: waiting.lines.filter((one) => one.kind === kind),
+		lines: waiting.lines.filter((one) => isMine(one.kind)),
 	});
-	const questions = of("question");
-	const actions = of("action");
-	const total = waiting.lines.length;
+	const notifications = of(isNotification);
+	const questions = of((kind) => kind === "question");
+	const actions = of((kind) => kind === "action");
+	const first = notifications.lines[0];
+	const total = notifications.lines.length;
 	const asked = questions.lines.length;
 	const due = actions.lines.length;
 	const chosen = selectedProject();
@@ -151,14 +158,14 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 	const allActions = workspaceProjectHref(here, "/p/orch/actions", chosen);
 
 	return (
-		<div className="flex items-center">
+		<div className="flex items-center gap-[var(--udl-header-gap,0.5rem)]">
 			<Waiting
 				id="bell"
 				icon={BELL}
-				label={`${total} ${total === 1 ? "thing waits" : "things wait"} on you`}
-				panelLabel="What waits on you"
-				none="Nothing waits on you"
-				waiting={waiting}
+				label={`${total} ${total === 1 ? "notification" : "notifications"}`}
+				panelLabel="Notifications"
+				none="No notifications"
+				waiting={notifications}
 				moreHref={workspaceProjectHref(
 					first?.workspace ?? here,
 					"/p/orch/inbox",

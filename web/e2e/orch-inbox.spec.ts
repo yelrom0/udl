@@ -1,9 +1,10 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace } from "./helpers";
 
 /**
- * 29.3's proof, in a real browser: the inbox is the home route, a blocking question is pinned on
- * top with its options as one click, and answering one makes it leave.
+ * The inbox in a real browser (29.3, 45.42): pulls ready to merge and answers, while a blocking
+ * question and a to-do wait on pages of their own, one click away.
  */
 
 /** A write from outside the page: the session's cookie, the CSRF header and the page's origin. */
@@ -49,7 +50,7 @@ async function blockingKey(page: Page): Promise<string> {
 	return found?.key ?? "";
 }
 
-test("the inbox says when every model is out and draws a model ask without a task link (44.2)", async ({
+test("the inbox says when every model is out, and To action links the ask to its agent (44.2)", async ({
 	page,
 }) => {
 	const until = "2026-12-24T08:00:00Z";
@@ -108,15 +109,16 @@ test("the inbox says when every model is out and draws a model ask without a tas
 
 	const strip = page.getByRole("region", { name: "Agents" });
 	await expect(strip).toContainText(`All models out until ${new Date(until).toLocaleString()}`);
-	const actions = page.getByRole("region", { name: "To action" });
-	await expect(actions).toContainText("Choose another model for deepseek-a");
-	await expect(actions.getByRole("link", { name: /Choose another model/ })).toHaveAttribute(
+	await expect(page.getByText("Choose another model for deepseek-a")).toHaveCount(0);
+	await page.getByRole("link", { name: "to-dos", exact: true }).click();
+	await expect(page).toHaveURL(/\/p\/orch\/actions/);
+	await expect(page.getByRole("link", { name: /Choose another model/ })).toHaveAttribute(
 		"href",
 		"/ui/w/default/p/orch/agents/deepseek-a",
 	);
 });
 
-test("the inbox answers a blocking question in one click, and it leaves (29.3)", async ({
+test("the inbox leaves a blocking question to its page, where one click answers it (45.42)", async ({
 	page,
 }) => {
 	// (The page is signed in by `auth.setup.ts`; it is loaded first so its own origin is known.)
@@ -124,6 +126,23 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 	await seeded(page);
 	const key = await blockingKey(page);
 	await gotoWorkspace(page, "/ui/p/orch/inbox");
+	await expect(page.getByRole("region", { name: "Ready to merge" })).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: /^\d+ questions? waits? for an answer$/ }),
+	).toBeVisible();
+	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
+	const shots = process.env.UDL_E2E_SHOTS?.trim();
+	if (shots) {
+		mkdirSync(shots, { recursive: true });
+		const theme = test.info().project.name;
+		for (const width of [1280, 360]) {
+			await page.setViewportSize({ width, height: 800 });
+			await page.screenshot({ path: `${shots}/45.42-inbox-${width}-${theme}.png` });
+		}
+		await page.setViewportSize({ width: 1280, height: 800 });
+	}
+	await page.getByRole("main").getByRole("link", { name: "Questions", exact: true }).click();
+	await expect(page).toHaveURL(/\/p\/orch\/questions/);
 
 	// (The plugin draws in its own shadow root; Playwright's locators see into it.)
 	const pinned = page.getByRole("region", { name: "Blocking" });
@@ -139,12 +158,9 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 
 	await page.getByRole("button", { name: "Keep it" }).click();
 
-	// (It leaves: nothing is pinned, and nothing is being asked. The inbox re-reads on the
-	// answer's event, so the empty card is waited for, not read at once.)
+	// (It leaves: nothing is pinned. The page reads again on the answer's event, so the empty
+	// place is waited for, not read at once.)
 	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0, { timeout: 15_000 });
-	await expect(
-		page.getByRole("link", { name: "Should a task moved between agents keep its worktree?" }),
-	).toHaveCount(0, { timeout: 15_000 });
 
 	// (And udl has the answer, not just the page: the question is answered, with what was clicked.)
 	// (`orch_get_question` answers the question, its thread, and what it names.)

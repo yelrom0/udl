@@ -56,7 +56,7 @@ describe("the orchestrator's manifest and its entry", () => {
 	it("puts the project menu beside the workspace and the bell at the end (45.12)", () => {
 		expect(manifest.contributes.header).toEqual([
 			{ id: "project", title: "Project", place: "start" },
-			{ id: "bell", title: "What waits on you" },
+			{ id: "bell", title: "Notifications" },
 		]);
 		expect(Object.keys(plugin.header ?? {}).sort()).toEqual(["bell", "project"]);
 	});

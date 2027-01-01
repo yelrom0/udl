@@ -3,7 +3,6 @@ import { Markdown } from "../markdown";
 import type { Question } from "../model";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
-import { Card } from "./cards";
 
 /** What a question's card is given: the question, and what answering it does. */
 export interface QuestionProps {
@@ -79,7 +78,7 @@ function Answers({ question, answering, answer }: QuestionProps) {
 }
 
 /**
- * A blocking question, pinned on top of the inbox (29.3): what it asks, who asked it, what it is
+ * A blocking question, pinned on top of the questions (29.3): what it asks, who asked it, what it is
  * about, and its options as one-click answers.
  */
 export function Pinned({ question, answering, answer }: QuestionProps) {
@@ -121,45 +120,5 @@ export function QuestionRow({ question, answering, answer }: QuestionProps) {
 				<Answers answer={answer} answering={answering} question={question} />
 			)}
 		</li>
-	);
-}
-
-/** Every open question, in one card: the blocking ones were pinned above. */
-export function Questions({
-	questions,
-	answering,
-	answer,
-}: {
-	readonly questions: readonly Question[];
-	readonly answering: ReadonlySet<string>;
-	answer(question: Question, choice: string): void;
-}) {
-	return (
-		<Card
-			aside={
-				<a className="link text-sm" href={workspaceHref("/ui/p/orch/questions")}>
-					View all
-				</a>
-			}
-			count={questions.length}
-			id="asked"
-			page="inbox"
-			title="Questions"
-		>
-			{questions.length === 0 ? (
-				<p className="text-sm opacity-70">Nothing is being asked.</p>
-			) : (
-				<ul className="flex flex-col">
-					{questions.map((question) => (
-						<QuestionRow
-							answer={answer}
-							answering={answering}
-							key={question.key}
-							question={question}
-						/>
-					))}
-				</ul>
-			)}
-		</Card>
 	);
 }

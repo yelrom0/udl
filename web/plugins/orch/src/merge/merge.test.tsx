@@ -567,6 +567,67 @@ describe("To action (29.8)", () => {
 		);
 		expect(screen.getAllByText("1 more for 29.3")).toHaveLength(2);
 	});
+
+	it("says which task a to-do waits for, as a link (45.42)", () => {
+		const fake = draw();
+		render(
+			<Actions
+				actions={[{ ...ACTION, task: null, when: "after", after: "25.3" }]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		const link = screen.getByRole("link", { name: "25.3" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/25.3");
+		expect(link.parentElement?.textContent).toBe("after 25.3");
+	});
+
+	it("links the ask to choose another model to its agent (45.42)", () => {
+		const fake = draw();
+		render(
+			<Actions
+				actions={[
+					{
+						...ACTION,
+						key: "model-deepseek-a-one",
+						title: "Choose another model for deepseek-a",
+						task: null,
+						agent: "deepseek-a",
+					},
+				]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		const link = screen.getByRole("link", { name: "Choose another model for deepseek-a" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/agents/deepseek-a");
+	});
+});
+
+describe("To action, mine or everybody's (45.42)", () => {
+	it("starts with mine, and All asks for everybody's", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "udl" }] };
+			}
+			if (name === "orch_inbox") {
+				return { ...pageInbox([ACTION]), who: request.who ?? "me" };
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+		const mine = await screen.findByRole("button", { name: "Mine" });
+		expect(mine.getAttribute("aria-pressed")).toBe("true");
+
+		fireEvent.click(screen.getByRole("button", { name: "All" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+		});
+		const asked = fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request);
+		expect(asked).toEqual([{ project: "udl" }, { who: "all", project: "udl" }]);
+	});
 });
 
 /** The inbox page's answer, with `actions`. */

@@ -35,6 +35,15 @@ export interface WaitingState {
 	readonly loaded: boolean;
 }
 
+/** The kinds with an icon and a page of their own (45.28, 45.36). */
+const OWN_ICON: ReadonlySet<string> = new Set(["question", "action"]);
+
+/** Whether a kind is the bell's and the inbox's (45.42): every one without an icon of its own, so
+ * one that udl sends later shows there until it gets an icon. */
+export function isNotification(kind: string): boolean {
+	return !OWN_ICON.has(kind);
+}
+
 /** Before the first answer. */
 export const NO_WAITING: WaitingState = {
 	lines: [],

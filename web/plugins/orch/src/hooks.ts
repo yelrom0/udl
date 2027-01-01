@@ -173,10 +173,22 @@ export function progressKeptKey(project: string, range: string): string {
 /** The kept key of the agents page. */
 export const AGENTS_KEPT_KEY = "agents";
 
+/** Whose list a page shows: the person's own, or everybody's. */
+export type Who = "me" | "all";
+
+/** Whose list was chosen on a page; another project starts again with udl's default. */
+export function useWho(project: string): [Who | undefined, (who: Who) => void] {
+	const [chosen, setChosen] = useState<{ readonly project: string; readonly who: Who } | null>(
+		null,
+	);
+	const choose = (who: Who): void => setChosen({ project, who });
+	return [chosen?.project === project ? chosen.who : undefined, choose];
+}
+
 /** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
 export function useInbox(
 	ctx: UIContext,
-	who?: "me" | "all",
+	who?: Who,
 	project = "",
 	ready = true,
 ): Refreshable<InboxState> {

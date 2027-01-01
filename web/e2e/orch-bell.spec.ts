@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { gotoWorkspace, holdInbox, inbox } from "./helpers";
 
 /**
@@ -30,12 +30,17 @@ async function seeded(page: Page): Promise<void> {
 /** The bell, by what it says (its label is the count, so the same lookup finds it at any count;
  * the header point's own wrapper is `.udl-header-slot`, a page's plugin slots `.udl-plugin-slot`). */
 function bell(page: Page) {
-	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
+	return page.getByRole("button", { name: /^(\d+|No) notifications?$/ });
 }
 
-/** What the bell says waits: 0 when it wears no badge. */
-async function counted(page: Page): Promise<number> {
-	const said = (await bell(page).getAttribute("aria-label")) ?? "";
+/** The questions icon beside it (45.28). */
+function questions(page: Page) {
+	return page.getByRole("button", { name: /questions? waits? for an answer$/ });
+}
+
+/** What an icon says waits: 0 when it wears no badge. */
+async function counted(icon: Locator): Promise<number> {
+	const said = (await icon.getAttribute("aria-label")) ?? "";
 	const found = said.match(/^(\d+)/);
 	return found === null ? 0 : Number.parseInt(found[1] ?? "0", 10);
 }
@@ -52,7 +57,7 @@ async function ask(page: Page, title: string): Promise<string> {
 	return found.key ?? "";
 }
 
-test("the bell counts what waits, moves as a question is asked and answered, and links to it", async ({
+test("a question counts at its own icon and not at the bell, as it's asked and answered", async ({
 	page,
 }, testInfo) => {
 	const held = await holdInbox(page);
@@ -67,22 +72,22 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	const said = await inbox(page);
 	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
-	const due = (said.actions ?? []).filter((one) => one.when === "now").length;
 	const ready = (said.merge?.ready ?? []).length;
-	const settled = open + due + ready;
 	await expect(bell(page)).toBeVisible();
-	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled);
+	await expect.poll(() => counted(questions(page)), { timeout: 15_000 }).toBe(open);
+	await expect.poll(() => counted(bell(page)), { timeout: 15_000 }).toBe(ready);
 
 	const key = await ask(page, `Should the bell count this? ${testInfo.workerIndex}`);
-	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled + 1);
+	await expect.poll(() => counted(questions(page)), { timeout: 15_000 }).toBe(open + 1);
+	expect(await counted(bell(page))).toBe(ready);
 
-	// (The dropdown groups by kind, and the question is a link to its own page.)
-	await bell(page).click();
+	// (The question is a link to its own page.)
+	await questions(page).click();
 	const link = page.getByRole("link", { name: new RegExp(`^${key}`) }).first();
 	await expect(link).toBeVisible();
 	await expect(link).toHaveAttribute("href", `/ui/w/default/p/orch/questions/${key}?project=udl`);
 
 	// (And answering it takes the count down again, without a reload.)
 	await call(page, "answer", { key, answer: "Yes" });
-	await expect.poll(async () => await counted(page), { timeout: 15_000 }).toBe(settled);
+	await expect.poll(() => counted(questions(page)), { timeout: 15_000 }).toBe(open);
 });

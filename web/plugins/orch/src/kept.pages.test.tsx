@@ -88,13 +88,7 @@ describe("a page kept across visits", () => {
 	it("Inbox → Board → Inbox draws the kept inbox at once, without Reading", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		const first = render(<InboxPage {...props(fake.ctx, "inbox")} />);
-		await waitFor(() =>
-			expect(
-				screen.getByText(
-					"What needs you: questions, PRs ready to merge, and things only a person can do.",
-				),
-			).toBeTruthy(),
-		);
+		await waitFor(() => expect(screen.getByText(/^Pull requests ready to merge/)).toBeTruthy());
 		first.unmount();
 
 		const board = render(<BoardPage {...props(fake.ctx, "board")} />);
@@ -105,11 +99,7 @@ describe("a page kept across visits", () => {
 		fake.ctx.call = async (name, request) =>
 			name === "orch_list_projects" ? real(name, request) : new Promise(() => {});
 		const second = render(<InboxPage {...props(fake.ctx, "inbox")} />);
-		expect(
-			screen.getByText(
-				"What needs you: questions, PRs ready to merge, and things only a person can do.",
-			),
-		).toBeTruthy();
+		expect(screen.getByText(/^Pull requests ready to merge/)).toBeTruthy();
 		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
 		second.unmount();
 	});

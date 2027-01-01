@@ -11,6 +11,7 @@
 import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useRef, useState } from "react";
+import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
@@ -59,7 +60,21 @@ function Row({
 		>
 			<span className="flex flex-wrap items-baseline gap-2">
 				<span className="badge badge-ghost badge-sm">{action.key}</span>
-				<span className="min-w-0 flex-1">{action.title}</span>
+				{action.agent === null ? (
+					<span className="min-w-0 flex-1">{action.title}</span>
+				) : (
+					<a
+						className="link link-hover min-w-0 flex-1"
+						href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(action.agent)}`)}
+					>
+						{action.title}
+					</a>
+				)}
+				{action.after !== null && (
+					<span className="text-xs opacity-70">
+						after <KeyLink kind="task" label={action.after} project={project} />
+					</span>
+				)}
 			</span>
 			{action.text !== "" && <Markdown ctx={ctx} project={project} text={action.text} />}
 			{action.task !== null && (
