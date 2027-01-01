@@ -1,5 +1,6 @@
 import { useNow } from "../inbox/now";
 import type { OpenTask } from "../model";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 
 /** How long something has been so, in words: `4 min`, `2 h`, `1 d`. */
@@ -53,19 +54,21 @@ export function waitWords(task: OpenTask, now: number): string {
 	}
 }
 
+/** Where a task's own page is, in its project. */
+function pageOf({ project, key }: Pick<OpenTask, "project" | "key">): string {
+	return `${workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(key)}`)}${projectQuery(project)}`;
+}
+
 /** Where a gate job's output is read: its task's Tests section (63.5). */
-export function gateHref(taskKey: string): string {
-	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`);
+export function gateHref(task: Pick<OpenTask, "project" | "key">): string {
+	return `${pageOf(task)}#tests`;
 }
 
 /** One open task's line: its key, what it waits for in words, and its job and pull (63.5). */
 export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly now: number }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 text-xs">
-			<a
-				className="link link-hover font-mono"
-				href={workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(task.key)}`)}
-			>
+			<a className="link link-hover font-mono" href={pageOf(task)}>
 				{task.key}
 			</a>
 			<span className="min-w-0 max-w-56 truncate opacity-70">{task.title}</span>
@@ -74,7 +77,7 @@ export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly 
 				<span className="opacity-60">{`stacked on ${task.stacked_on}`}</span>
 			)}
 			{task.job !== null && (
-				<a className="link link-hover" href={gateHref(task.key)}>
+				<a className="link link-hover" href={gateHref(task)}>
 					job output
 				</a>
 			)}

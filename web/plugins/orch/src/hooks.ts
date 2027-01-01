@@ -210,22 +210,34 @@ const NO_TASK: TaskState = {
 	refused: false,
 };
 
-/** A feature, with its own row of the project's progress (29.5). */
-export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureState> {
+/** A feature of `project`, with its own row of the project's progress (29.5). */
+export function useFeature(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<FeatureState> {
 	const make = useCallback(
-		(inner: UIContext, start?: FeatureState) => featureStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: FeatureState) =>
+			ready ? featureStore(inner, key, start, project) : idleLoaded(NO_FEATURE),
+		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
+	return useLoaded(ctx, make, NO_FEATURE, ready ? `feature:${project}:${key}` : "");
 }
 
-/** A task, with what it takes, whether its pull may merge, and its session (29.5). */
-export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
+/** A task of `project`, with what it takes, whether its pull may merge, and its session (29.5). */
+export function useTask(
+	ctx: UIContext,
+	key: string,
+	project = "",
+	ready = true,
+): Refreshable<TaskState> {
 	const make = useCallback(
-		(inner: UIContext, start?: TaskState) => taskStore(inner, key, start),
-		[key],
+		(inner: UIContext, start?: TaskState) =>
+			ready ? taskStore(inner, key, start, project) : idleLoaded(NO_TASK),
+		[key, project, ready],
 	);
-	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
+	return useLoaded(ctx, make, NO_TASK, ready ? `task:${project}:${key}` : "");
 }
 
 /** A search before it is answered. */
@@ -383,6 +395,48 @@ export function usePageProject(
 		return NO_PAGE_PROJECT;
 	}
 	return { needed, project, projects, loaded, none, error };
+}
+
+/** Which project a feature's or a task's page reads its item from. */
+export interface ItemProject {
+	/** The project to name, or "" with only one to choose from: the key is enough. */
+	readonly project: string;
+	/** Whether that is known: nothing is read before it is. */
+	readonly ready: boolean;
+}
+
+/**
+ * The project of the feature or task a page shows (45.51): the one its address names, else the
+ * workspace's chosen one, else the first by name. Two projects may both have a feature `1`, so a
+ * key says what a page is of only where there is one project. It stays the one the page was opened
+ * with: a choice in the menu is for the next page (45.12). Opening it chooses its project, so the
+ * page's own links stay in it, and puts it in the address for copying.
+ */
+export function useItemProject(
+	ctx: UIContext,
+	key: string,
+	search: Readonly<Record<string, string>>,
+): ItemProject {
+	const requested = (search.project ?? "").trim();
+	const selected = useSelectedProject();
+	const { projects, loaded } = useProjectList(ctx);
+	const opened = useRef<{ readonly key: string; readonly project: string } | null>(null);
+	if (loaded && opened.current?.key !== key) {
+		const chosen = projects.find((one) => one.name === selected) ?? projects[0];
+		opened.current = { key, project: projects.length > 1 ? (chosen?.name ?? "") : "" };
+	}
+	const settled = opened.current?.key === key ? opened.current.project : null;
+	const project = requested !== "" ? requested : (settled ?? "");
+	const choosable = projects.length > 1 && projects.some((one) => one.name === project);
+	useEffect(() => {
+		// (Another item of the same project has an address of its own.)
+		void key;
+		if (choosable) {
+			chooseProject(project);
+			putProjectInAddress(project);
+		}
+	}, [choosable, project, key]);
+	return { project, ready: requested !== "" || settled !== null };
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */

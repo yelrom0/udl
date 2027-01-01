@@ -50,7 +50,7 @@ export function taskCrumbs(
 		walked.push({ label: feature.project, href: projectPage(feature.project) });
 		walked.push({
 			label: `Feature ${feature.key} ${feature.title}`,
-			href: at(`features/${encodeURIComponent(feature.key)}`),
+			href: `${at(`features/${encodeURIComponent(feature.key)}`)}${projectQuery(feature.project)}`,
 		});
 	}
 	walked.push({ label: `Task ${key}${title === null ? "" : ` ${title}`}` });

@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
-import { useReading, useTask } from "../hooks";
+import { useItemProject, useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey, type LastPush } from "../model";
@@ -27,9 +27,15 @@ import { TestsHere } from "./tests";
  * whether that may merge, what it is expected to take and has taken, every link, its notes as a
  * timeline, its questions and its session.
  */
-export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
+export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const key = params.key ?? "";
-	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const of = useItemProject(ctx, key, search);
+	const { info, estimate, readiness, session, agents, error, refresh } = useTask(
+		ctx,
+		key,
+		of.project,
+		of.ready,
+	);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)

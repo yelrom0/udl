@@ -41,6 +41,7 @@ async function seed(page: Page): Promise<void> {
 		project: SECOND,
 		key: "second-feature",
 		title: "Only in the second project",
+		spec: "What the second project is for.",
 	});
 }
 
@@ -153,11 +154,15 @@ test("with the chat open, choosing on a task's page keeps its address and the bo
 	try {
 		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
 		await page.getByRole("link", { name: /A task in udl/ }).click();
-		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		await expect(page).toHaveURL(
+			/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1\?project=udl$/,
+		);
 		await page.getByRole("button", { name: "Chat" }).click();
 		await expect(page.getByRole("complementary", { name: "Chat" })).toBeVisible();
 		// (The chat's key list reads the chosen project but leaves this page's address alone.)
-		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		await expect(page).toHaveURL(
+			/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1\?project=udl$/,
+		);
 		const before = page.url();
 		await page.getByRole("button", { name: "udl", exact: true }).click();
 		await page.getByRole("option", { name: /The Second Project/ }).click();
@@ -295,4 +300,22 @@ test("the project menu stays inside the window at every width, with a long works
 			headers: owner,
 		}).catch(() => {});
 	}
+});
+
+test("a feature opens from the board, by its address and after a reload, in its own project (45.51)", async ({
+	page,
+}) => {
+	await seed(page);
+	await gotoWorkspace(page, `/ui/p/orch/board?project=${SECOND}`);
+	const feature = page.locator(".udl-plugin-slot");
+	await feature.getByRole("link", { name: /Only in the second project/ }).click();
+	await expect(page).toHaveURL(/features\/second-feature\?project=z-e2e-second$/);
+	await expect(feature.getByText("What the second project is for.")).toBeVisible();
+	await page.reload();
+	await expect(feature.getByText("What the second project is for.")).toBeVisible();
+
+	// (Without a project in its address, it is the one chosen last; the address then says it.)
+	await gotoWorkspace(page, "/ui/p/orch/features/second-feature");
+	await expect(feature.getByText("What the second project is for.")).toBeVisible();
+	await expect(page).toHaveURL(/features\/second-feature\?project=z-e2e-second$/);
 });

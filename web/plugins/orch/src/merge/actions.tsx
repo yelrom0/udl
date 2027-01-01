@@ -14,6 +14,7 @@ import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
 import { findInRoot } from "../root";
+import { projectQuery } from "../stores/project";
 import { hideWaiting, refreshWaitingNow, showWaiting } from "../waiting";
 import { workspaceHref } from "../workspace";
 
@@ -62,7 +63,10 @@ function Row({
 			{action.text !== "" && <Markdown ctx={ctx} project={project} text={action.text} />}
 			{action.task !== null && (
 				<span className="flex flex-wrap items-baseline gap-2 text-xs">
-					<a className="link" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
+					<a
+						className="link"
+						href={`${workspaceHref(`/ui/p/orch/tasks/${action.task}`)}${projectQuery(project)}`}
+					>
 						{action.task}
 					</a>
 					{others > 0 && <span className="opacity-70">{`${others} more for ${action.task}`}</span>}
