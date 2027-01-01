@@ -88,11 +88,13 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
     built = DIST if dist is None else dist
 
     async def root(request: Request) -> Response:
-        # (A browser's page is sent on; a script asking for JSON gets no page.)
-        if "text/html" in request.headers.get("accept", ""):
-            return RedirectResponse("/ui/", 307, headers=HEADERS)
-        # (The API's own 404, so a client of udl's sees what it saw before the UI was here.)
-        return JSONResponse({"detail": "Not Found"}, 404, headers=HEADERS)
+        # (A script asking for JSON gets no page, but the API's own 404, so a client of udl's
+        # sees what it saw before the UI was here. Everybody else is sent on, also who names no
+        # type: that is how the services that collect sites' icons ask.)
+        accept = request.headers.get("accept", "")
+        if "application/json" in accept and "text/html" not in accept:
+            return JSONResponse({"detail": "Not Found"}, 404, headers=HEADERS)
+        return RedirectResponse("/ui/", 307, headers=HEADERS)
 
     async def asset(request: Request) -> Response:
         return file_response(built / "assets", request.path_params["path"], cache=_IMMUTABLE)

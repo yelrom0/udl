@@ -349,12 +349,27 @@ async def test_a_plugin_path_cannot_lead_outside_its_bundle(
         assert "not for a page" not in answer.text
 
 
-async def test_a_browser_is_sent_to_the_shell(served: Harness) -> None:
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize(
+    "accept",
+    [
+        pytest.param("text/html,application/xhtml+xml", id="a browser"),
+        pytest.param("text/html,application/json;q=0.5", id="a page, or else JSON"),
+        # (What looks for a site's icon names no type, and finds it through the page: a 404
+        # here is why a connector had another site's icon.)
+        pytest.param("*/*", id="anything"),
+        pytest.param("", id="no header"),
+    ],
+)
+async def test_whoever_does_not_ask_for_json_is_sent_to_the_shell(
+    served: Harness, method: str, accept: str
+) -> None:
     async with client_for(served) as client:
-        answer = await client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
+        answer = await client.request(method, "/", headers={"Accept": accept})
 
     assert answer.status_code == 307
     assert answer.headers["Location"] == "/ui/"
+    assert_ui_headers(answer)
 
 
 async def test_a_script_is_not_sent_to_the_shell(served: Harness) -> None:

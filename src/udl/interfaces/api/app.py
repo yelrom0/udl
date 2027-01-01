@@ -266,6 +266,7 @@ def create_app(
         service.operations,
         hub_operations_for if settings.hub.enabled else None,
         auth_service=lambda: service,
+        website_url=settings.public_url if settings.web.enabled else None,
     )
     # (Called for its side effect: it creates mcp.session_manager, which the ASGI app below
     # serves with the transport-security settings for host.)

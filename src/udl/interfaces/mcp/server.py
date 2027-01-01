@@ -28,7 +28,7 @@ from uuid import UUID
 # Package Imports
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import ToolAnnotations
+from mcp_types import Icon, ToolAnnotations
 from pydantic import (
     BaseModel,
     Field,
@@ -136,16 +136,25 @@ def _request_workspace(ctx: Context) -> str | None:
     )
 
 
+def _icons(website_url: str) -> list[Icon]:
+    return [
+        Icon(src=f"{website_url}/ui/favicon.svg", mime_type="image/svg+xml", sizes=["any"]),
+        Icon(src=f"{website_url}/ui/favicon-32.png", mime_type="image/png", sizes=["32x32"]),
+    ]
+
+
 def create_server(
     service: ServiceProvider,
     operations: OperationRegistry | None = None,
     hub_operations: Callable[[], HubService | None] | None = None,
     *,
     auth_service: ServiceProvider | None = None,
+    website_url: str | None = None,
 ) -> MCPServer:
     """The MCP server, whose tools are `operations` (by default, udl's own) and the hub's
     workspace operations, and run on `service()` (a started service). `auth_service` is the
-    hub's own service for hub tools (so they never open a workspace's service)."""
+    hub's own service for hub tools (so they never open a workspace's service). `website_url` is
+    where a client reaches udl's web UI, whose icon it may then show."""
     from udl.hub.operations import hub_operations as hub_operation_table
 
     server = MCPServer(
@@ -153,6 +162,8 @@ def create_server(
         title="udl",
         version=importlib.metadata.version("udl"),
         instructions=INSTRUCTIONS,
+        website_url=website_url,
+        icons=None if website_url is None else _icons(website_url),
     )
     core = list(operations if operations is not None else OperationRegistry.core())
     hub = list(hub_operation_table().values()) if hub_operations is not None else []
