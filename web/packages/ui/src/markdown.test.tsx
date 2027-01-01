@@ -72,10 +72,11 @@ describe("<Markdown>", () => {
 		await waitFor(
 			() => {
 				expect(screen.getByRole("button", { name: "Copy code block" })).toBeTruthy();
+				// The button changes at once, the announcement with React's next render.
+				expect(screen.getByRole("status").textContent).toBe("");
 			},
 			{ timeout: 4000 },
 		);
-		expect(screen.getByRole("status").textContent).toBe("");
 	});
 
 	it("draws no copy button without clipboard access, and keeps the code", () => {
