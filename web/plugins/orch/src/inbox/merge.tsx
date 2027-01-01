@@ -8,7 +8,7 @@ function Row({ row, why }: { readonly row: MergeRow; readonly why?: string }) {
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 last:border-b-0">
 			<PullLink title={row.title} url={row.url} />
 			<span className="min-w-0 flex-1 truncate text-sm">{row.title}</span>
-			{row.task !== "" && <KeyLink kind="task" label={row.task} />}
+			{row.task !== "" && <KeyLink kind="task" label={row.task} project={row.project} />}
 			{why !== undefined && why !== "" && <span className="text-xs opacity-70">{why}</span>}
 		</li>
 	);

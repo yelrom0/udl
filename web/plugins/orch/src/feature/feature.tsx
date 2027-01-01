@@ -128,6 +128,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<Tasks
 							id="tasks"
 							page={page}
+							project={project}
 							onAdd={async (title) => {
 								// (No key: udl takes the feature's next one.)
 								await ctx.call("orch_set_task", { feature: key, project, title });

@@ -51,7 +51,7 @@ export const SearchPage: Component<RouteProps> = ({ ctx, search }) => {
 				<ul className="flex flex-col gap-1" aria-label="Results">
 					{tasks.map((task) => (
 						<li key={task.key} className="flex flex-wrap items-baseline gap-2">
-							<KeyLink kind="task" label={task.key} title={task.title} />
+							<KeyLink kind="task" label={task.key} project={page.project} title={task.title} />
 							<span className="text-xs opacity-70">
 								{task.feature === "" ? "" : `feature ${task.feature} · `}
 								{WORDS[task.state] ?? task.state}

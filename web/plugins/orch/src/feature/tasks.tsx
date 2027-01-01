@@ -11,6 +11,8 @@ import { TagChips } from "../tagChip";
 /** What `<Tasks>` is given: a feature's tasks, and what the page may do to them. */
 export interface TasksProps {
 	readonly tasks: readonly Task[];
+	/** The project they are in: their links name it. */
+	readonly project: string;
 	/** The pull open on each task, by its key (Q-8: it wears it as a chip). */
 	readonly pulls: Readonly<Record<string, OpenPull>>;
 	/** Add one by its title; given nothing, the feature cannot grow from here. */
@@ -35,7 +37,7 @@ function linesOf(text: string): string[] {
  * A feature's tasks (29.5), in udl's order: each key a link to its page, its title, its state
  * and its size. A box adds a task, and a task can be split into pieces — one title a line.
  */
-export function Tasks({ tasks, pulls, onAdd, onSplit, id, page }: TasksProps) {
+export function Tasks({ tasks, project, pulls, onAdd, onSplit, id, page }: TasksProps) {
 	const [title, setTitle] = useState("");
 	const [splitting, setSplitting] = useState<string | null>(null);
 	const [pieces, setPieces] = useState("");
@@ -65,7 +67,7 @@ export function Tasks({ tasks, pulls, onAdd, onSplit, id, page }: TasksProps) {
 							key={task.key}
 						>
 							<div className="flex flex-wrap items-center gap-2">
-								<KeyLink kind="task" label={task.key} title={task.title} />
+								<KeyLink kind="task" label={task.key} project={project} title={task.title} />
 								<span className="min-w-0 flex-1 truncate text-sm">{task.title}</span>
 								<span className="badge badge-ghost badge-sm border-base-content/20">
 									{task.state}

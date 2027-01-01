@@ -165,7 +165,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										Waiting on{" "}
 										{isQuestionKey(task.blocked_on) ? (
 											// (A question is a page to go to; a line of text is not.)
-											<KeyLink kind="question" label={task.blocked_on} />
+											<KeyLink kind="question" label={task.blocked_on} project={project} />
 										) : (
 											task.blocked_on
 										)}
@@ -183,6 +183,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								keys={task.needs}
 								kind="task"
 								name="Needs"
+								project={project}
 							/>
 							<Keys
 								empty="Nothing waits on it."
@@ -191,6 +192,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								keys={info.unblocks}
 								kind="task"
 								name="Unblocks"
+								project={project}
 							/>
 							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
 							<Section id="guards" page={page} title="Guards of the last push">
@@ -220,6 +222,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								keys={info.questions.map((question) => question.key)}
 								kind="question"
 								name="Questions"
+								project={project}
 							/>
 							<SessionLine page={page} session={session} />
 						</div>

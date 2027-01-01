@@ -121,7 +121,7 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 				<Chats chat={chat} />
 				{aboutRef !== null && (
 					<span className="flex items-center gap-1 text-xs opacity-70">
-						About <KeyLink kind={aboutRef.kind} label={aboutRef.label} />
+						About <KeyLink kind={aboutRef.kind} label={aboutRef.label} project={project} />
 					</span>
 				)}
 				{said !== null && currentItem !== null && currentItem !== about && (

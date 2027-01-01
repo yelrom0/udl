@@ -69,7 +69,7 @@ function RowLink({ row }: { readonly row: Row }) {
 	if (row.key === "") {
 		return <span>{row.title}</span>;
 	}
-	return <KeyLink kind="task" label={row.key} title={row.title} />;
+	return <KeyLink kind="task" label={row.key} project={row.project} title={row.title} />;
 }
 
 function ActivityRow({ row }: { readonly row: Row }) {
