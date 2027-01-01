@@ -41,6 +41,7 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
+from udl.core.operations import Caller as Interface
 from udl.core.operations import (
     CLISpec,
     MissingResource,
@@ -48,6 +49,7 @@ from udl.core.operations import (
     OperationHints,
     Touches,
     UISpec,
+    current_caller,
     project_resource,
 )
 from udl.db.changes import ChangeKind
@@ -8940,10 +8942,14 @@ class Orch(AppPlugin[OrchSettings]):
             raise NotAllowed(f"{task.key!r} has no pull to merge")
         repo, number = ref
         # (The merge is udl's on the caller's behalf: `github_merge_pull` is not an agent's to
-        # call, and who may merge at all is decided by the caller.)
+        # call, and who may merge at all is decided by the caller. It is no MCP tool either, so
+        # a merge asked for over MCP is made as udl's own too (45.52). An automation's is not: it
+        # runs with nobody looking on, and stays refused.)
         from udl.people.principals import current_principal
 
         calling = current_principal.set(None)
+        through = current_caller.get()
+        called = current_caller.set(None if through is Interface.MCP else through)
         try:
             merge_request: dict[str, object] = {
                 "repo": repo,
@@ -8956,6 +8962,7 @@ class Orch(AppPlugin[OrchSettings]):
                 merge_request["account"] = account
             await service.call("github_merge_pull", merge_request)
         finally:
+            current_caller.reset(called)
             current_principal.reset(calling)
         moved = await self._after_merge(
             service,
