@@ -9,7 +9,8 @@
 import type { JsonObject } from "@udl/ui-sdk";
 import * as z from "zod/mini";
 
-// (udl's page rules allow no generated code, and Zod would try it to read objects faster.)
+// (udl's page rules allow no generated code. Zod's full package tries it to read objects faster;
+// `zod/mini` doesn't, and this keeps it so.)
 z.config({ jitless: true });
 
 /** What a schema reads. */
