@@ -67,7 +67,9 @@ test("a plugin with no UI plugin gets a page that does something", async ({ page
 	});
 	await which.fill(`fake:${name}`);
 	await listCard.getByRole("button", { name: "Refresh" }).click();
-	await expect(listCard.getByRole("alert")).toContainText("isn't sent");
+	// (The other project's account on this server makes the list that opened by itself ask "which
+	// account?", an alert of its own: the field's is the one meant here.)
+	await expect(listCard.getByRole("alert").filter({ hasText: "isn't sent" })).toBeVisible();
 	await expect(which).toBeFocused();
 	expect(asked).toEqual([]);
 	await which.fill(JSON.stringify(`fake:${name}`));
