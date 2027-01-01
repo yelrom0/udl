@@ -6,4 +6,12 @@ export { describe, ErrorCard, type ErrorCardProps } from "./ErrorCard";
 export { Icon } from "./Icon";
 export { Placeholder, type PlaceholderProps } from "./Placeholder";
 export { Popout, type PopoutProps } from "./Popout";
+export {
+	fieldOf,
+	TextBox,
+	type TextBoxHandle,
+	type TextBoxKey,
+	type TextBoxProps,
+} from "./TextBox";
 export { relative, TICK, TimeAgo, type TimeAgoProps } from "./TimeAgo";
+export { hasKeyboard, setTyping, type Typing, typingOf, useTyping } from "./typing";
