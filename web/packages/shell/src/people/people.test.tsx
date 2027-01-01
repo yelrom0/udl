@@ -1693,6 +1693,37 @@ describe("the account page", () => {
 		);
 	});
 
+	it("chooses a typing mode on the account page", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({}));
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { typing: { mode: "vim" } });
+			}
+			if (call.path === "/session/preferences/typing" && call.method === "PUT") {
+				return new Response(null, { status: 204 });
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("heading", { name: "Typing" })).toBeTruthy();
+		const select = screen.getByLabelText<HTMLSelectElement>("Typing mode");
+		expect(select.value).toBe("vim");
+		fireEvent.change(select, { target: { value: "emacs" } });
+		await waitFor(() =>
+			expect(
+				calls.find((call) => call.path === "/session/preferences/typing" && call.method === "PUT")
+					?.body,
+			).toEqual({ value: { mode: "emacs" } }),
+		);
+	});
+
 	it("says plainly that the API key has no account page", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {

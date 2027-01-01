@@ -17,6 +17,8 @@ afterEach(cleanup);
 
 const QUERY = "(prefers-color-scheme: dark)";
 const NARROW_QUERY = "(max-width: 639px)";
+/** Whether a finger is the main pointer (`hasKeyboard` in @udl/ui): not, until a test says so. */
+const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
 
 export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 	readonly media: string;
@@ -70,11 +72,10 @@ export function startFakingMatchMedia(): void {
 	listFor(QUERY);
 	listFor(WIDE_QUERY);
 	listFor(NARROW_QUERY);
+	listFor(TOUCH_QUERY);
 	vi.stubGlobal("matchMedia", (given: string) => {
-		if (given !== QUERY && given !== WIDE_QUERY && given !== NARROW_QUERY) {
-			throw new Error(
-				`the test only knows ${QUERY}, ${WIDE_QUERY} and ${NARROW_QUERY}, not ${given}`,
-			);
+		if (!mediaLists.has(given)) {
+			throw new Error(`the test only knows ${[...mediaLists.keys()].join(", ")}, not ${given}`);
 		}
 		return listFor(given);
 	});
