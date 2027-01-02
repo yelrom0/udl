@@ -1325,6 +1325,52 @@ async def test_a_person_with_no_workspace_is_told_to_ask_for_an_invitation(
         assert "mcp.connect" not in refusal
 
 
+@pytest.mark.parametrize(
+    ("hub_admin", "what_to_do"),
+    [
+        (True, "You are a hub admin: add yourself to it under Settings, Members."),
+        (False, "Ask a hub admin to add you to it."),
+    ],
+)
+async def test_a_person_outside_the_workspace_is_told_how_to_get_in(
+    tmp_path: Path, hub_admin: bool, what_to_do: str
+) -> None:
+    """(45.64) A hub admin who isn't a member was told to ask a hub admin."""
+    async with hub_client(tmp_path) as (client, _clock, app):
+        user = await _hub(app).upsert_record(
+            User(
+                handle="bob",
+                display_name="Bob",
+                email="bob@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=hub_admin,
+            )
+        )
+        client_id = await register(client)
+        verifier, challenge = pkce()
+        start = await authorize(
+            client,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            resource=f"{ORIGIN}/w/acme/mcp",
+        )
+        request_id = start.headers["location"].split("#", 1)[1]
+        cookie = await cookie_for(app, user)
+
+        page = await client.get(f"/auth/oauth/requests/{request_id}", headers=cookie)
+        assert page.json()["refusal"] == (f"You are not a member of workspace 'acme'. {what_to_do}")
+
+        answered = await client.post(
+            f"/auth/oauth/requests/{request_id}",
+            json={"allow": True, "workspace": "acme", "scopes": ["read"]},
+            headers=page_headers(cookie),
+        )
+        assert answered.status_code == 400, answered.text
+        assert "You are not a member of workspace 'acme'" in answered.text
+        assert what_to_do in answered.text
+
+
 async def test_a_person_with_workspaces_but_no_mcp_connect_is_told_the_permission(
     tmp_path: Path,
 ) -> None:

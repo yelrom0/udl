@@ -493,7 +493,9 @@ class Chats:
             return await self.info(chat)
         if request.runner is None:  # (validated by StartChatRequest)
             raise NotAllowed("Name a harness runner or an AI provider")
-        runner = await self._harnesses.runner(request.host, request.runner)
+        # (Asked before anything is saved: a chat whose program isn't there never runs, and the
+        # person's words are still in the box when they hear it.)
+        runner = await self._harnesses.require(request.host, request.runner)
         directory = request.directory
         temporary = False
         if not directory:

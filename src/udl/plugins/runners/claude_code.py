@@ -193,6 +193,10 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
         self._pulls: dict[str, asyncio.Task[None]] = {}
         self._tools: dict[str, str] = {}
 
+    @property
+    def programs(self) -> tuple[str, ...]:
+        return tuple(self.options.cli[:1])
+
     async def health(self) -> RunnerHealth:
         try:
             version = await self.shell.run([*self.options.cli, "--version"])

@@ -38,7 +38,8 @@ from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed, UDLError
-from udl.hosts.shell import HostShell
+from udl.hosts.models import SetHostRequest
+from udl.hosts.shell import Host, HostShell, HostTransport
 from udl.interfaces.security import CHAT_PREFIX, AgentTokens, authenticate
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppEvents, AppRecords
@@ -92,10 +93,27 @@ class BrokenRunner(FakeRunner):
         raise RuntimeError("no harness here")
 
 
+WITHOUT: set[str] = set()
+"""The hosts the fake harness isn't installed on (a test says which)."""
+
+
+class AbsentRunner(ChatRunner):
+    """A harness that is installed on some hosts only."""
+
+    name: ClassVar[str] = "absent"
+
+    async def missing(self) -> str | None:
+        host = self.shell.host.name
+        if host == "asleep":
+            raise TimeoutError
+        return "absent-cli" if host in WITHOUT else None
+
+
 def orch_registry(*, broken: bool = False) -> PluginRegistry:
     """The memory database, the secret store, the fake harness, and orch."""
     plugins = registry()
     plugins.register(RUNNERS, ChatRunner)
+    plugins.register(RUNNERS, AbsentRunner)
     if broken:
         plugins.register(RUNNERS, BrokenRunner)
     plugins.register(APPS, Orch)
@@ -111,6 +129,7 @@ def fresh() -> None:
     STORE.turns = 0
     STORE.gates.clear()
     SERVICE.clear()
+    WITHOUT.clear()
 
 
 @pytest.fixture
@@ -235,6 +254,53 @@ async def test_a_chat_in_a_folder_that_is_not_absolute_is_refused(service: UDLSe
     chats: object = await service.call("orch_chat_list", {})
     assert isinstance(chats, ChatList)
     assert chats.items == [], "no chat is left behind"
+
+
+@pytest.mark.parametrize(
+    ("without", "hint"),
+    [
+        ({"local"}, "It is installed on elsewhere: choose it there."),
+        ({"local", "elsewhere"}, "Install it there, or choose another model."),
+    ],
+)
+async def test_a_chat_with_a_program_that_is_not_installed_is_refused(
+    service: UDLService, without: set[str], hint: str
+) -> None:
+    """(45.64) The person hears it while their words are still in the box, and where the program
+    is: before, the chat was saved, failed at its first turn and never said why."""
+    for name in ("elsewhere", "asleep"):
+        await service.hosts.set(
+            SetHostRequest(
+                host=Host(
+                    name=name,
+                    transport=HostTransport.SSH,
+                    ssh=f"{name}.example",
+                    work_dir="/work",
+                )
+            )
+        )
+    WITHOUT.update(without)
+    token = as_owner()
+    try:
+        with pytest.raises(NotAllowed) as refused:
+            await service.call(
+                "orch_chat_start", {"runner": "absent", "directory": "/work", "text": "hello"}
+            )
+    finally:
+        current_principal.reset(token)
+
+    assert refused.value.message == "absent-cli isn't installed on udl's own machine"
+    assert refused.value.hint == hint
+    assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+async def test_a_chat_with_a_program_that_is_there_starts(service: UDLService) -> None:
+    WITHOUT.add("elsewhere")
+    chat = await started(service, runner="absent")
+    assert chat.state is SessionState.IDLE
 
 
 async def test_what_the_person_said_is_the_first_line_of_the_transcript(

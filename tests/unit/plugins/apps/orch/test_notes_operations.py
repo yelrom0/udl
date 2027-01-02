@@ -324,6 +324,40 @@ async def test_a_runner_s_models_say_whether_they_are_free(
     ]
 
 
+async def test_a_program_that_is_not_installed_offers_no_models(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness names its models even where it isn't installed: choosing one there gave a chat
+    that could never run (45.64)."""
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    async def offered(self: Orch, request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host=host,
+                    runner="claude-code",
+                    health=RunnerHealth(installed=there, signed_in=there),
+                    models=[RunnerModel(id="opus", name="opus")],
+                )
+                for host, there in (("local", False), ("elsewhere", True))
+            ]
+        )
+
+    await offer_runners(service, monkeypatch, offered)
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    monkeypatch.setattr(
+        app, "settings", app.settings.model_copy(update={"hub_url": "https://udl.example"})
+    )
+
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+
+    assert [(one.name, one.host) for one in listed.models] == [("opus", "elsewhere")]
+    assert listed.not_offered == ["claude-code@local: it isn't installed there"]
+
+
 async def test_mentionable_names_are_unique_when_two_runners_share_a_model_name(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -49,7 +49,7 @@ from udl.config import Duration
 
 # Local Imports
 from udl.core.markdown import Markdown
-from udl.errors import ErrorCode, PluginError, UDLError
+from udl.errors import ErrorCode, PluginError, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits, unit_name
 from udl.plugins.requirements import Requirement
 from udl.plugins.ui.base import UIBundle
@@ -407,6 +407,22 @@ class AgentRunner[O: RunnerOptions](ABC):
     def clock(self) -> Clock:
         """Its clock (what it waits with, and what a limit's time is read from)."""
         return self._clock
+
+    @property
+    def programs(self) -> tuple[str, ...]:
+        """The programs of the host a session needs (none: it runs nothing there)."""
+        return ()
+
+    async def missing(self) -> str | None:
+        """The first of `programs` that is not on the host, or None when they all are. Quicker
+        than `health`, which also asks for the sign-in and runs the harness's doctor, so it can
+        be asked before a session is started (45.64)."""
+        for program in self.programs:
+            try:
+                await self.shell.run(["sh", "-c", f"command -v {shlex.quote(program)}"])
+            except PluginFailed, ToolUnavailable:
+                return program
+        return None
 
     @abstractmethod
     async def health(self) -> RunnerHealth:

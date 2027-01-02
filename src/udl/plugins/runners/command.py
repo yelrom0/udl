@@ -23,7 +23,6 @@ object, as a harness's does, and another runner given the same one resumes it by
 
 # System Imports
 import logging
-import shlex
 from collections.abc import AsyncIterator, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -150,6 +149,10 @@ class CommandRunner(AgentRunner[CommandRunnerOptions]):
         in its own way, and 25.11 answers with that command."""
         return (self.program,) if self.program else ()
 
+    async def missing(self) -> str | None:
+        # (No argv is set, so there is no program to name: the runner itself is what is missing.)
+        return await super().missing() if self.program else self.name
+
     async def health(self) -> RunnerHealth:
         if not self.program:
             return RunnerHealth(installed=False, detail="No argv is set: nothing to run.")
@@ -159,11 +162,8 @@ class CommandRunner(AgentRunner[CommandRunnerOptions]):
                     installed=False,
                     detail=f"{program!r} is not in [orch] allowed_commands (the config file).",
                 )
-        for program in self.programs:
-            try:
-                await self.shell.run(["sh", "-c", f"command -v {shlex.quote(program)}"])
-            except PluginFailed, ToolUnavailable:
-                return RunnerHealth(installed=False, detail=f"{program!r} is not on this host.")
+        if (program := await self.missing()) is not None:
+            return RunnerHealth(installed=False, detail=f"{program!r} is not on this host.")
         return RunnerHealth(installed=True, signed_in=True, detail="Started as a command.")
 
     async def models(self) -> list[RunnerModel]:

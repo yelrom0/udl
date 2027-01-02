@@ -19,6 +19,7 @@ from datetime import timedelta
 from typing import ClassVar
 
 # Local Imports
+from udl.errors import PluginFailed
 from udl.hosts.shell import Host, HostShell, Interaction, ResourceLimits
 from udl.plugins.requirements import Requirement
 from udl.process import CancelToken, ProcessResult
@@ -134,7 +135,10 @@ class ScriptedShell(HostShell):
             return ProcessResult(returncode=0, stdout=self.files[path], stderr="")
         found = self.answers.get(command)
         if found is None:
-            return ProcessResult(returncode=FAILED, stdout="", stderr=f"{argv[0]}: not found")
+            found = ProcessResult(returncode=FAILED, stdout="", stderr=f"{argv[0]}: not found")
+        if check and argv[0] == "sh" and "command -v " in command and found.returncode != 0:
+            # (A program that is not there, as a real shell with `check` says it.)
+            raise PluginFailed(found.stderr)
         return found
 
     def stream(

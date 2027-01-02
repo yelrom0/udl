@@ -7293,6 +7293,11 @@ class Orch(AppPlugin[OrchSettings]):
                 for status in runners.items:
                     if status.health.problems:
                         continue
+                    if not status.health.installed:
+                        not_offered.append(
+                            f"{status.runner}@{status.host}: it isn't installed there"
+                        )
+                        continue
                     if not _runner_keeps_only_udl_tools(service, status.runner):
                         not_offered.append(f"{status.runner}: it cannot switch off its own tools")
                         continue
