@@ -488,8 +488,8 @@ async def test_news_and_a_waiting_chat_are_heard_by_whom_they_are_for_alone(
         app, tokens, happen, counts=[2, None, None], workspaces=["acme", "acme", "acme"]
     )
     assert sorted((one["data"]["workspace"], one["data"]["kind"]) for one in alice) == [
+        ("default", "access_notice"),
         ("default", "orch_chat_permission"),
-        ("hub:", "access_notice"),
     ]
     assert bob == []
     assert root == []

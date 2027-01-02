@@ -8,6 +8,7 @@
 
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { chatHash } from "./chatLink";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
 import { coalesced } from "./stores/once";
 import { openWorkspace, workspaceProjectHref } from "./workspace";
@@ -92,6 +93,7 @@ const KINDS: readonly string[] = [
 	"orch_agent_session",
 	"orch_state_change",
 	"orch_wait",
+	"orch_chat_permission",
 ];
 
 const localListeners = new Set<() => void>();
@@ -221,6 +223,9 @@ export function waitingHref(line: WaitingLine): string {
 	}
 	if (line.kind === "action") {
 		return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+	}
+	if (line.kind === "permission") {
+		return `${base("/p/orch/inbox")}${chatHash(line.key)}`;
 	}
 	if (line.kind === "answer") {
 		const pages: Readonly<Record<string, string>> = {

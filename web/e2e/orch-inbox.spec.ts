@@ -54,6 +54,9 @@ test("the inbox says when every model is out, and To action links the ask to its
 	page,
 }) => {
 	const until = "2026-12-24T08:00:00Z";
+	// (The page reads the inbox of a project, so there is one, also when this test runs first.)
+	await gotoWorkspace(page, "/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
 	await page.route("**/plugins/orch/inbox", async (route) => {
 		await route.fulfill({
 			status: 200,

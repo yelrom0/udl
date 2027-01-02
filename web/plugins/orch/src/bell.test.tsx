@@ -725,3 +725,109 @@ describe("45.36 actions have an icon of their own", () => {
 		expect(screen.getByLabelText("Nothing for you to do")).toBeTruthy();
 	});
 });
+
+describe("45.57 a chat that asks for permission", () => {
+	const CHAT = "0b9a1f8e-4d4a-4f0e-9b2a-6f8d3c2e1a90";
+	const asks: Line = {
+		kind: "permission",
+		key: CHAT,
+		title: "A chat asks to use Bash: The night report",
+		project: "",
+		blocking: true,
+	};
+
+	/** What this browser opens the chat panel on, in `workspace`. */
+	function remembered(workspace: string): string | null {
+		return localStorage.getItem(
+			workspace === "default" ? "udl.orch.chat" : `udl.orch.chat:${workspace}`,
+		);
+	}
+
+	afterEach(() => {
+		window.history.replaceState(null, "", "/");
+	});
+
+	it("counts at the bell, without the chat's id, and leads to the chat's own workspace", async () => {
+		window.history.replaceState(null, "", "/ui/w/beta/p/orch/board");
+		const fake = withWorkspaces(["alpha", "beta"], (workspace) =>
+			workspace === "alpha" ? [asks] : [],
+		);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByRole("button", { name: "1 notification" }));
+
+		const line = within(screen.getByRole("dialog", { name: "Notifications" })).getByRole("link", {
+			name: /A chat asks to use Bash/,
+		});
+		expect(line.textContent).not.toContain(CHAT);
+		expect(line.textContent).toContain("alpha");
+		expect(line.getAttribute("href")).toBe(`/ui/w/alpha/p/orch/inbox#chat-${CHAT}`);
+		// (Another workspace's chat is that page's to open.)
+		fireEvent.click(line);
+		expect(fake.openedPanels).toEqual([]);
+	});
+
+	it("opens the chat beside the page it is asked on, in the same workspace", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		const fake = withWorkspaces(["alpha"], () => [asks]);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByRole("button", { name: "1 notification" }));
+
+		const line = screen.getByRole("link", { name: /A chat asks to use Bash/ });
+		expect(fireEvent.click(line)).toBe(false); // (the page stays)
+		expect(fake.openedPanels).toEqual(["orch/chat"]);
+		expect(remembered("alpha")).toBe(CHAT);
+	});
+
+	it("follows the link as it is when it is asked for in another tab", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		const fake = withWorkspaces(["alpha"], () => [asks]);
+		render(<Bell ctx={fake.ctx} />);
+		fireEvent.click(await screen.findByRole("button", { name: "1 notification" }));
+
+		const line = screen.getByRole("link", { name: /A chat asks to use Bash/ });
+		expect(fireEvent.click(line, { ctrlKey: true })).toBe(true);
+		expect(fake.openedPanels).toEqual([]);
+	});
+
+	it("opens the chat its address names, once", async () => {
+		window.history.replaceState(null, "", `/ui/w/alpha/p/orch/inbox?project=udl#chat-${CHAT}`);
+		const fake = withWorkspaces(["alpha"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+
+		await waitFor(() => expect(fake.openedPanels).toEqual(["orch/chat"]));
+		expect(remembered("alpha")).toBe(CHAT);
+		expect(window.location.hash).toBe("");
+		expect(window.location.search).toBe("?project=udl");
+	});
+
+	it("leaves another address as it is", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/inbox#chat-not-an-id");
+		const fake = withWorkspaces(["alpha"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await settle();
+		expect(fake.openedPanels).toEqual([]);
+		expect(window.location.hash).toBe("#chat-not-an-id");
+	});
+
+	it("comes and goes with the chat's own changes, also from another workspace", async () => {
+		window.history.replaceState(null, "", "/ui/w/beta/");
+		let waits: Line[] = [];
+		const fake = withWorkspaces(["alpha", "beta"], (workspace) =>
+			workspace === "alpha" ? waits : [],
+		);
+		render(<Bell ctx={fake.ctx} />);
+		await screen.findByRole("button", { name: "No notifications" });
+
+		waits = [asks];
+		act(() => {
+			fake.emitChange("orch_chat_permission", "user:kim", "alpha");
+		});
+		await screen.findByRole("button", { name: "1 notification" });
+
+		waits = [];
+		act(() => {
+			fake.emitChange("orch_chat_permission", "user:kim", "alpha");
+		});
+		await screen.findByRole("button", { name: "No notifications" });
+	});
+});

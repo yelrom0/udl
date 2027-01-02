@@ -158,14 +158,14 @@ udl users hub-admin bob --no-hub-admin
 You cannot change your own hub admin rights either.
 
 Changes you make yourself leave no notice; what somebody else changes about your access does.
-The next time you open udl, a shield in the header (**News about your access**) lists what you
-haven't read yet: a membership added or removed, a role changed, hub admin given or taken, a
-sign-in reset, a passkey or password added, a passkey removed, or another device signed in to your
-account. Each entry says in which workspace, by whom and when. There is nothing to do if you
-recognise it. If you don't, **Not you?** under a sign-in or a new password leads to where you can
-end that session or look at your password. **Mark as read** empties the list, and the shield goes.
-The **Account** page keeps the whole list under the same name. If the change was made by an agent,
-a device or the server's key rather than a person, the notice says which kind it was.
+A shield in the header (**News about your access**) lists what you haven't read yet, as it happens
+and whichever workspace you are in: a membership added or removed, a role changed, hub admin given
+or taken, a sign-in reset, a passkey or password added, a passkey removed, or another device signed
+in to your account. Each entry says in which workspace, by whom and when. There is nothing to do if
+you recognise it. If you don't, **Not you?** under a sign-in or a new password leads to where you
+can end that session or look at your password. **Mark as read** empties the list, and the shield
+goes. The **Account** page keeps the whole list under the same name. If the change was made by an
+agent, a device or the server's key rather than a person, the notice says which kind it was.
 `udl --hub <name> notices` lists them and `udl --hub <name> notices seen` marks them seen.
 
 ## Personal tokens and connected programs

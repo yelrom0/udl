@@ -2,8 +2,9 @@
  * The notification bell (29.16, 45.17), and the questions (45.28) and actions (45.36) icons
  * beside it: how many things wait on a person across every workspace they may open, with no
  * badge at zero. Open questions asked of people and To action items due have an icon each; the
- * bell counts the rest (45.42): pulls Ready to merge, and answers to what a person asked. One
- * pop-out component draws all three, so long-text fixes hold for each. What is read here is what
+ * bell counts the rest (45.42): pulls Ready to merge, answers to what a person asked, and chats
+ * of theirs that ask for permission (45.57), which it opens beside the page. One pop-out
+ * component draws all three, so long-text fixes hold for each. What is read here is what
  * the pages say waits in a person's other projects (45.41).
  */
 
@@ -11,6 +12,7 @@ import { HeaderPopout } from "@udl/ui";
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { type ReactNode, useEffect } from "react";
+import { setPlace, showInPanel, subscribeOpenChat, takeChatFromAddress } from "./chatLink";
 import { setQuestionCounts } from "./navCount";
 import { selectedProject } from "./stores/project";
 import {
@@ -140,6 +142,26 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 		);
 	}, [ctx, waiting]);
 	useEffect(() => () => shareWaiting(null), []);
+	useEffect(() => {
+		const open = (chat: string): void => {
+			showInPanel(chat);
+			setPlace(chat, "panel");
+			ctx.openPanel?.("orch/chat");
+		};
+		const fromAddress = (): void => {
+			const chat = takeChatFromAddress();
+			if (chat !== null) {
+				open(chat);
+			}
+		};
+		fromAddress();
+		window.addEventListener("hashchange", fromAddress);
+		const stop = subscribeOpenChat(open);
+		return () => {
+			window.removeEventListener("hashchange", fromAddress);
+			stop();
+		};
+	}, [ctx]);
 
 	const here = openWorkspace();
 	const of = (isMine: (kind: string) => boolean): WaitingState => ({

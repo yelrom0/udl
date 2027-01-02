@@ -45,6 +45,7 @@ from udl.plugins.ai.base import ChatMessage, ChatRequest, ChatRole, ToolSpec
 from udl.plugins.apps.base import AppEvent, AppEvents, AppRecords
 from udl.plugins.apps.orch import reading
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.address import mcp_url
 from udl.plugins.apps.orch.agents import an_event
 from udl.plugins.apps.orch.events import MENTION_CHANGED, NOTE_ADDED, MentionChanged
 from udl.plugins.apps.orch.models import (
@@ -783,29 +784,13 @@ class Mentions:
         )
 
     def _mcp_url(self, host: str = "local") -> str:
-        """udl's MCP URL as `host` reaches it: the loopback on this machine, `hub_url` on
-        another host, and `/w/<workspace>/mcp` when this is not the default workspace."""
-        api = self._service.settings.api
-        base: str
-        if host != "local":
-            if not self._settings.hub_url:
-                raise UDLError(
-                    f"host {host!r} cannot reach udl's MCP server: set [apps.orch] hub_url"
-                )
-            base = self._settings.hub_url.rstrip("/")
-            if base.endswith("/mcp"):
-                base = base[:-4]
-        else:
-            address_host = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
-            address = (
-                f"[{address_host}]"
-                if ":" in address_host and not address_host.startswith("[")
-                else address_host
-            )
-            base = f"http://{address}:{api.port}"
-        workspace = self._service.workspace
-        path = f"/w/{workspace}/mcp" if workspace and workspace != "default" else "/mcp"
-        return base + path
+        """udl's MCP URL as `host` reaches it: the loopback on this machine, and `hub_url` on
+        another host."""
+        if host == "local":
+            return mcp_url(self._service)
+        if not self._settings.hub_url:
+            raise UDLError(f"host {host!r} cannot reach udl's MCP server: set [apps.orch] hub_url")
+        return mcp_url(self._service, self._settings.hub_url)
 
     async def _publish(self, run: stored.MentionRun) -> None:
         with contextlib.suppress(Exception):

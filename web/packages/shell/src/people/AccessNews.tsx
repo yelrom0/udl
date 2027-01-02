@@ -5,6 +5,7 @@
 
 import { HeaderPopout, Icon, TimeAgo } from "@udl/ui";
 import { useEffect, useState } from "react";
+import { useChanges } from "../plugins/changes";
 import { said } from "./api";
 import { accountCard, NEWS_HINT, NEWS_TITLE, newsBy, newsRemedy, newsWords } from "./notices";
 import { usePeople } from "./store";
@@ -25,6 +26,12 @@ export function AccessNews() {
 			void loadNotices();
 		}
 	}, [isPerson, loadNotices]);
+	// (News come to whichever workspace the page is in: they are the person's, 45.57.)
+	useChanges(["access_notice"], () => {
+		if (isPerson) {
+			void loadNotices();
+		}
+	});
 
 	const unread = notices?.filter((one) => !one.seen) ?? [];
 	if (!isPerson || unread.length === 0) {

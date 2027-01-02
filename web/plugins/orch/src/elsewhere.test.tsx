@@ -229,3 +229,35 @@ describe("each page lists its own kinds from the other projects", () => {
 		expect(screen.queryByRole("region", { name: CARD })).toBeNull();
 	});
 });
+
+describe("45.57 chats that ask for permission, on the inbox", () => {
+	const ASKING = "Chats that ask for permission";
+	const asks = line("permission", "0b9a1f8e-4d4a-4f0e-9b2a-6f8d3c2e1a90", "", {
+		title: "A chat asks to use Bash: The night report",
+		blocking: true,
+	});
+
+	it("lists those of every workspace in a card of their own, this one's too", async () => {
+		const fake = udl({
+			default: [asks, line("merge", "1.1", "two")],
+			other: [{ ...asks, title: "A chat asks to use Edit", key: "1c9a1f8e" }],
+		});
+		open(fake);
+
+		const card = within(await screen.findByRole("region", { name: ASKING }));
+		expect(card.getAllByRole("link")).toHaveLength(2);
+		expect(card.getByText("A chat asks to use Bash: The night report")).toBeTruthy();
+		// (They are not a project's: the card of the other projects keeps to its own.)
+		const others = within(screen.getByRole("region", { name: CARD }));
+		expect(others.getAllByRole("link")).toHaveLength(1);
+		expect(
+			within(screen.getByRole("navigation", { name: "Contents" })).getByText(ASKING),
+		).toBeTruthy();
+	});
+
+	it("draws no card when no chat asks", async () => {
+		open(udl({ default: [line("merge", "1.1", "two")] }));
+		await screen.findByRole("region", { name: CARD });
+		expect(screen.queryByText(ASKING)).toBeNull();
+	});
+});

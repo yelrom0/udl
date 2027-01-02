@@ -62,6 +62,7 @@ from udl.plugins.ai.base import (
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import reading
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.address import mcp_url
 from udl.plugins.apps.orch.agents import AnAgentEvent, Said, SessionState, an_event
 from udl.plugins.apps.orch.codex_chat import Ask, CodexChat, CodexQuestion
 from udl.plugins.apps.orch.models import (
@@ -664,12 +665,8 @@ class Chats:
                     hint="Set `hub_url` under [apps.orch] to udl's address, as that machine "
                     "reaches it.",
                 )
-            base = self._hub_url.rstrip("/")
-            return base if base.endswith("/mcp") else f"{base}/mcp"
-        api = self._service.settings.api
-        bound = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
-        address = f"[{bound}]" if ":" in bound and not bound.startswith("[") else bound
-        return f"http://{address}:{api.port}/mcp"
+            return mcp_url(self._service, self._hub_url)
+        return mcp_url(self._service)
 
     # -- a turn --------------------------------------------------------------------------------
 
