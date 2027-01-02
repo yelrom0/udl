@@ -228,14 +228,14 @@ async def test_a_harness_chat_with_no_folder_gets_an_empty_one_of_its_own(
     finally:
         current_principal.reset(token)
     assert isinstance(found, ChatInfo)
-    # (An ordinary chat works in the folder udl runs in; only a chat about a comment gets a
-    # folder of its own under udl's temporary folder (66.3).)
-    assert Path(found.directory) == Path.cwd()
+    # (Each chat has one of its own, about an item or not (45.66): it used to get udl's folder.)
     about: object = await service.call(
         "orch_chat_start",
         {"runner": "fake", "model": "fake-1", "about": {"item": "task:udl:26.1"}},
     )
     assert isinstance(about, ChatInfo)
+    assert found.directory != about.directory
+    assert root in Path(found.directory).parents
     folder = Path(about.directory)
     is_dir, entries, _exists = _folder_state(folder)
     assert is_dir

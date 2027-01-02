@@ -172,6 +172,7 @@ owner	orch_list_actions	orch.read	project:demo	True
 owner	orch_list_actions	orch.read	project:other	True
 owner	orch_list_agents	orch.read	project:demo	True
 owner	orch_list_agents	orch.read	project:other	True
+owner	orch_list_chat_models	orch.read	workspace	True
 owner	orch_list_features	orch.read	project:demo	True
 owner	orch_list_features	orch.read	project:other	True
 owner	orch_list_guards	orch.read	project:demo	True
@@ -500,6 +501,7 @@ admin	orch_list_actions	orch.read	project:demo	True
 admin	orch_list_actions	orch.read	project:other	True
 admin	orch_list_agents	orch.read	project:demo	True
 admin	orch_list_agents	orch.read	project:other	True
+admin	orch_list_chat_models	orch.read	workspace	True
 admin	orch_list_features	orch.read	project:demo	True
 admin	orch_list_features	orch.read	project:other	True
 admin	orch_list_guards	orch.read	project:demo	True
@@ -828,6 +830,7 @@ member	orch_list_actions	orch.read	project:demo	True
 member	orch_list_actions	orch.read	project:other	True
 member	orch_list_agents	orch.read	project:demo	True
 member	orch_list_agents	orch.read	project:other	True
+member	orch_list_chat_models	orch.read	workspace	True
 member	orch_list_features	orch.read	project:demo	True
 member	orch_list_features	orch.read	project:other	True
 member	orch_list_guards	orch.read	project:demo	True
@@ -1156,6 +1159,7 @@ guest	orch_list_actions	orch.read	project:demo	False
 guest	orch_list_actions	orch.read	project:other	False
 guest	orch_list_agents	orch.read	project:demo	False
 guest	orch_list_agents	orch.read	project:other	False
+guest	orch_list_chat_models	orch.read	workspace	False
 guest	orch_list_features	orch.read	project:demo	False
 guest	orch_list_features	orch.read	project:other	False
 guest	orch_list_guards	orch.read	project:demo	False
@@ -1484,6 +1488,7 @@ guest (project demo)	orch_list_actions	orch.read	project:demo	True
 guest (project demo)	orch_list_actions	orch.read	project:other	False
 guest (project demo)	orch_list_agents	orch.read	project:demo	True
 guest (project demo)	orch_list_agents	orch.read	project:other	False
+guest (project demo)	orch_list_chat_models	orch.read	workspace	False
 guest (project demo)	orch_list_features	orch.read	project:demo	True
 guest (project demo)	orch_list_features	orch.read	project:other	False
 guest (project demo)	orch_list_guards	orch.read	project:demo	True
@@ -1812,6 +1817,7 @@ maintainer (project demo)	orch_list_actions	orch.read	project:demo	True
 maintainer (project demo)	orch_list_actions	orch.read	project:other	False
 maintainer (project demo)	orch_list_agents	orch.read	project:demo	True
 maintainer (project demo)	orch_list_agents	orch.read	project:other	False
+maintainer (project demo)	orch_list_chat_models	orch.read	workspace	False
 maintainer (project demo)	orch_list_features	orch.read	project:demo	True
 maintainer (project demo)	orch_list_features	orch.read	project:other	False
 maintainer (project demo)	orch_list_guards	orch.read	project:demo	True
@@ -2140,6 +2146,7 @@ contributor (project demo)	orch_list_actions	orch.read	project:demo	True
 contributor (project demo)	orch_list_actions	orch.read	project:other	False
 contributor (project demo)	orch_list_agents	orch.read	project:demo	True
 contributor (project demo)	orch_list_agents	orch.read	project:other	False
+contributor (project demo)	orch_list_chat_models	orch.read	workspace	False
 contributor (project demo)	orch_list_features	orch.read	project:demo	True
 contributor (project demo)	orch_list_features	orch.read	project:other	False
 contributor (project demo)	orch_list_guards	orch.read	project:demo	True
@@ -2468,6 +2475,7 @@ viewer (project demo)	orch_list_actions	orch.read	project:demo	True
 viewer (project demo)	orch_list_actions	orch.read	project:other	False
 viewer (project demo)	orch_list_agents	orch.read	project:demo	True
 viewer (project demo)	orch_list_agents	orch.read	project:other	False
+viewer (project demo)	orch_list_chat_models	orch.read	workspace	False
 viewer (project demo)	orch_list_features	orch.read	project:demo	True
 viewer (project demo)	orch_list_features	orch.read	project:other	False
 viewer (project demo)	orch_list_guards	orch.read	project:demo	True

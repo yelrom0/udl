@@ -1,56 +1,48 @@
-import { useMemo, useState } from "react";
-import type { Runner } from "../model";
+import type { UIContext } from "@udl/ui-sdk";
+import { useState } from "react";
+import { useChatModels } from "../hooks";
 import type { StartChat } from "../stores/chat";
+import { type ChatPick, firstPick, keepPick, offered, usedPicks } from "../stores/chatModels";
+import { ModelPicker } from "./models";
 
-/** The folder a chat works in: what a person types, or the one it was started in. */
+/** What the form of a new chat is given. */
 export interface NewChatProps {
-	/** The harnesses that answered (an installed one may be chosen). */
-	readonly runners: readonly Runner[];
-	/** Whether udl answered at all (before it has, the form is drawn empty). */
-	readonly started: boolean;
+	readonly ctx: UIContext;
 	onStart(request: StartChat): Promise<void>;
 }
 
-/** The host a runner is on, once each, in the order udl answered. */
-function hostsOf(runners: readonly Runner[]): string[] {
-	const seen: string[] = [];
-	for (const one of runners) {
-		if (!seen.includes(one.host)) {
-			seen.push(one.host);
-		}
-	}
-	return seen;
-}
-
 /**
- * A chat with no chat yet (29.12): whose harness, which model, where it runs and which folder it
- * works in. The runner is the one the person picked (or the first installed), and the folder is
- * the one they type — a chat works where a person works, so udl does not guess it.
+ * A chat with no chat yet (29.12, 45.66): what answers it, and for a program the folder it works
+ * in. It begins with what was used last, or with a person's subscription. Without a folder a
+ * program gets an empty one of udl's own.
  */
-export function NewChat({ runners, started, onStart }: NewChatProps) {
-	const installed = useMemo(() => runners.filter((one) => one.installed), [runners]);
-	const [runner, setRunner] = useState("");
-	const [model, setModel] = useState("");
-	const [host, setHost] = useState("");
+export function NewChat({ ctx, onStart }: NewChatProps) {
+	const models = useChatModels(ctx);
+	const [picked, setPicked] = useState<ChatPick | null>(null);
+	const [asksFolder, setAsksFolder] = useState(false);
 	const [directory, setDirectory] = useState("");
 	const [starting, setStarting] = useState(false);
 
-	const picked = installed.find((one) => one.runner === runner) ?? installed[0];
-	const where = hostsOf(installed).includes(host) ? host : (picked?.host ?? "local");
-	const models = picked?.models ?? [];
+	const pick = picked ?? firstPick(models.groups, usedPicks());
+	const ready = offered(models.groups, pick) !== null;
 
 	const start = async (): Promise<void> => {
-		if (picked === undefined) {
+		if (pick === null || !ready) {
 			return;
 		}
 		setStarting(true);
 		try {
-			await onStart({
-				runner: picked.runner,
-				host: where,
-				directory: directory.trim(),
-				model: model === "" ? "" : model,
-			});
+			keepPick(pick);
+			await onStart(
+				pick.runner === ""
+					? { provider: pick.provider, host: "local", directory: "", model: pick.model }
+					: {
+							runner: pick.runner,
+							host: pick.host,
+							directory: directory.trim(),
+							model: pick.model,
+						},
+			);
 		} finally {
 			setStarting(false);
 		}
@@ -65,85 +57,53 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 				void start();
 			}}
 		>
-			<p className="opacity-70">
-				A chat is your own harness, in a folder of your choosing: it works where you do, and it asks
-				you before it acts.
-			</p>
-			<label className="flex flex-col gap-1">
-				<span className="text-xs opacity-70">Harness</span>
-				<select
-					className="select select-bordered select-sm"
-					aria-label="Harness"
-					value={picked?.runner ?? ""}
-					onChange={(event) => {
-						setRunner(event.target.value);
-						setModel("");
-					}}
-				>
-					{installed.length === 0 && (
-						<option value="">
-							{started ? "No harness is installed" : "Reading the harnesses…"}
-						</option>
-					)}
-					{installed.map((one) => (
-						<option key={`${one.host}-${one.runner}`} value={one.runner}>
-							{`${one.runner} on ${one.host}`}
-						</option>
-					))}
-				</select>
-			</label>
-			<label className="flex flex-col gap-1">
-				<span className="text-xs opacity-70">Model</span>
-				<select
-					className="select select-bordered select-sm"
-					aria-label="Model"
-					value={model}
-					onChange={(event) => {
-						setModel(event.target.value);
-					}}
-				>
-					<option value="">The harness's own default</option>
-					{models.map((one) => (
-						<option key={one.id} value={one.id}>
-							{one.name === "" ? one.id : one.name}
-						</option>
-					))}
-				</select>
-			</label>
-			<label className="flex flex-col gap-1">
-				<span className="text-xs opacity-70">Folder</span>
-				<input
-					className="input input-bordered input-sm font-mono"
-					aria-label="Folder"
-					placeholder="/work/udl"
-					value={directory}
-					onChange={(event) => {
-						setDirectory(event.target.value);
-					}}
-				/>
-			</label>
-			<label className="flex flex-col gap-1">
-				<span className="text-xs opacity-70">Host</span>
-				<select
-					className="select select-bordered select-sm"
-					aria-label="Host"
-					value={where}
-					onChange={(event) => {
-						setHost(event.target.value);
-					}}
-				>
-					{hostsOf(installed).map((one) => (
-						<option key={one} value={one}>
-							{one}
-						</option>
-					))}
-					{hostsOf(installed).length === 0 && <option value="local">local</option>}
-				</select>
-			</label>
+			<div className="flex flex-col gap-1">
+				<span aria-hidden="true" className="text-xs opacity-70">
+					Model
+				</span>
+				<ModelPicker onPick={setPicked} state={models} value={pick} />
+			</div>
+			{pick !== null && pick.runner === "" && (
+				<p className="text-xs opacity-70">
+					It reads udl as you do, and changes nothing. It has no files and no commands.
+				</p>
+			)}
+			{pick !== null && pick.runner !== "" && !asksFolder && (
+				<p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+					<span className="opacity-70">
+						It works in an empty folder of its own, and asks you before it acts.
+					</span>
+					<button
+						className="link"
+						onClick={() => {
+							setAsksFolder(true);
+						}}
+						type="button"
+					>
+						Choose a folder
+					</button>
+				</p>
+			)}
+			{pick !== null && pick.runner !== "" && asksFolder && (
+				<label className="flex flex-col gap-1">
+					<span className="text-xs opacity-70">
+						{`Folder on ${pick.host === "local" ? "udl's own machine" : pick.host}`}
+					</span>
+					<input
+						className="input input-bordered input-sm w-full font-mono"
+						aria-label="Folder"
+						placeholder="/work/udl"
+						value={directory}
+						onChange={(event) => {
+							setDirectory(event.target.value);
+						}}
+					/>
+				</label>
+			)}
 			<button
 				type="submit"
 				className="btn btn-primary btn-sm self-end"
-				disabled={picked === undefined || starting}
+				disabled={!ready || starting}
 			>
 				Start the chat
 			</button>

@@ -97,6 +97,7 @@ CATALOGUE: Final[dict[str, tuple[str, ...]]] = {
     "orch_reorder_queue": ("orch", "queue", "set"),
     "orch_unassign": ("orch", "queue", "rm"),
     "orch_suggest": ("orch", "suggest"),
+    "orch_list_chat_models": ("orch", "chats", "models"),
     "orch_chat_start": ("orch", "chats", "start"),
     "orch_chat_send": ("orch", "chats", "send"),
     "orch_chat_list": ("orch", "chats"),
@@ -162,8 +163,9 @@ async def test_the_api_route_is_there(harness: Harness, name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    # (44.2: clear_outage is a person's own button and CLI, never an agent's MCP tool.)
-    sorted(name for name in CATALOGUE if name != "orch_clear_outage"),
+    # (44.2: clear_outage is a person's own button and CLI, never an agent's MCP tool; and no
+    # agent starts a chat, so it isn't given the list of what one starts with (45.66).)
+    sorted(set(CATALOGUE) - {"orch_clear_outage", "orch_list_chat_models"}),
 )
 async def test_the_mcp_tool_is_there(harness: Harness, name: str) -> None:
     async with mcp_client_for(harness) as client:

@@ -390,6 +390,7 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
     """OpenCode 2 as a runner."""
 
     name: ClassVar[str] = "opencode"
+    title: ClassVar[str] = "OpenCode"
     options_model: ClassVar[type[RunnerOptions]] = OpenCodeOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("opencode"),)
 

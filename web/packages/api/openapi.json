@@ -3877,6 +3877,48 @@
         "title": "ChatAbout",
         "type": "object"
       },
+      "ChatChoice": {
+        "additionalProperties": false,
+        "description": "One thing a chat can be started with.",
+        "properties": {
+          "costs_money": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether each use costs money; None when udl cannot tell.",
+            "title": "Costs Money"
+          },
+          "model": {
+            "default": "",
+            "description": "The model (empty: the program's own choice).",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "description": "What a person reads.",
+            "title": "Name",
+            "type": "string"
+          },
+          "providers": {
+            "description": "The connections that have it, by name; a chat uses the first unless another is chosen\n(empty for a program).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ChatChoice",
+        "type": "object"
+      },
       "ChatDecision": {
         "description": "What a person decided about what a chat's harness asked.",
         "enum": [
@@ -4114,6 +4156,123 @@
           }
         },
         "title": "ChatList",
+        "type": "object"
+      },
+      "ChatModelGroup": {
+        "additionalProperties": false,
+        "description": "A program on a machine, or an AI service, with what it can answer with.",
+        "properties": {
+          "choices": {
+            "description": "What can be chosen (empty while it isn't ready).",
+            "items": {
+              "$ref": "#/components/schemas/ChatChoice"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The machine the program is on.",
+            "title": "Host"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChatModelKind",
+            "description": "What it is."
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The plan it is signed in with, when it says.",
+            "title": "Plan"
+          },
+          "problem": {
+            "default": "",
+            "description": "Why it isn't ready, in a sentence.",
+            "title": "Problem",
+            "type": "string"
+          },
+          "ready": {
+            "default": true,
+            "description": "Whether a chat can be started with it now.",
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The program, when it is one.",
+            "title": "Runner"
+          },
+          "sign_in": {
+            "default": false,
+            "description": "Whether signing in is what it waits for.",
+            "title": "Sign In",
+            "type": "boolean"
+          },
+          "title": {
+            "description": "What a person calls it (Claude Code, OpenRouter).",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title"
+        ],
+        "title": "ChatModelGroup",
+        "type": "object"
+      },
+      "ChatModelKind": {
+        "description": "What a group of the list is.",
+        "enum": [
+          "subscription",
+          "service",
+          "program"
+        ],
+        "title": "ChatModelKind",
+        "type": "string"
+      },
+      "ChatModelList": {
+        "additionalProperties": false,
+        "description": "What a chat can be started with: subscriptions first, then the AI services, then the other\nprograms.",
+        "properties": {
+          "groups": {
+            "description": "The programs and the services.",
+            "items": {
+              "$ref": "#/components/schemas/ChatModelGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "problems": {
+            "description": "The machines and services that did not answer, each with its reason.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "title": "ChatModelList",
         "type": "object"
       },
       "ChatPermissionInfo": {
@@ -11724,6 +11883,20 @@
           }
         },
         "title": "ListAgentsRequest",
+        "type": "object"
+      },
+      "ListChatModelsRequest": {
+        "additionalProperties": false,
+        "description": "What a chat can be started with.",
+        "properties": {
+          "again": {
+            "default": false,
+            "description": "Ask every machine and service now, instead of taking what they said a moment ago.",
+            "title": "Again",
+            "type": "boolean"
+          }
+        },
+        "title": "ListChatModelsRequest",
         "type": "object"
       },
       "ListChatsRequest": {
@@ -41062,6 +41235,103 @@
           }
         ],
         "summary": "Every agent, by name, with what it is doing, its queue and its session (the agents",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/list_chat_models": {
+      "post": {
+        "description": "What a chat can be started with (45.66): Claude Code and Codex with your subscription,\non each of your machines, then the models of each AI service, then other programs. A\nmachine or a service that does not answer is named with its reason. What they said is\nkept for a short while.",
+        "operationId": "orch_list_chat_models",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListChatModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatModelList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "What a chat can be started with (45.66): Claude Code and Codex with your subscription,",
         "tags": [
           "orch"
         ]

@@ -503,17 +503,14 @@ class Chats:
         directory = request.directory
         temporary = False
         if not directory:
-            if request.about is not None:
-                directory, _shell = await reading.temporary_folder(
-                    self._service,
-                    request.host,
-                    kind="chats",
-                    prefix="c",
-                    what="chat",
-                )
-                temporary = True
-            else:
-                directory = await self._folder(request.host)
+            directory, _shell = await reading.temporary_folder(
+                self._service,
+                request.host,
+                kind="chats",
+                prefix="c",
+                what="chat",
+            )
+            temporary = True
         if not directory.startswith("/"):
             # (27.8's fix: a runner writes its files under `f"{cwd}/.udl"`, so a folder that is
             # not absolute is not one to start a harness in — refused here, with a hint, rather
@@ -647,17 +644,6 @@ class Chats:
             )
 
         return asked
-
-    async def _folder(self, host: str) -> str:
-        """Where a chat with no folder of its own works: the folder udl runs in, on this machine
-        (another host must name its own: udl does not guess where a person works)."""
-        await self._service.hosts.get(host)  # (DoesNotExist for a host there is not)
-        if host == LOCAL:
-            return str(Path.cwd())
-        raise UDLError(
-            f"A chat on {host} needs its folder",
-            hint="Say where it works: the folder is the person's own.",
-        )
 
     async def _issue(self, chat: stored.Chat) -> SecretStr:
         """Give `chat` a token of its own (in udl's secret store, and its hash in the records),

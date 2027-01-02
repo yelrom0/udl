@@ -7,9 +7,10 @@
 
 import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
 import { Failed, lastSaid, whyFailed } from "../chat/failed";
+import { ModelPicker } from "../chat/models";
 import { Permission } from "../chat/permission";
 import {
 	clearPlace,
@@ -20,28 +21,21 @@ import {
 	showInPanel,
 	useChatPlace,
 } from "../chatLink";
+import { useChatModels } from "../hooks";
 import { codeOf, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
+import { type ChatPick, firstPick, keepPick, offered, usedPicks } from "../stores/chatModels";
 import { scopedKey, workspaceHref } from "../workspace";
-import type { MentionSource } from "./comments";
 
-const MODEL_KEY = "udl-comments-model";
-
-function keptModel(): string {
-	try {
-		return localStorage.getItem(MODEL_KEY) ?? "";
-	} catch {
-		return "";
+/** What answers `chat`, as it was started. */
+function pickOf(chat: Chat | null): ChatPick | null {
+	if (chat === null) {
+		return null;
 	}
-}
-
-function keepModel(name: string): void {
-	try {
-		if (name !== "") localStorage.setItem(MODEL_KEY, name);
-	} catch {
-		// (Private mode: the choice lasts this visit.)
-	}
+	return chat.provider === ""
+		? { runner: chat.runner, host: chat.host, provider: "", model: chat.model }
+		: { runner: "", host: "", provider: chat.provider, model: chat.model };
 }
 
 function chatKey(item: string): string {
@@ -85,7 +79,6 @@ export interface CommentChatProps {
 	readonly ctx: UIContext;
 	readonly item: string;
 	readonly project?: string | undefined;
-	readonly source?: (() => Promise<MentionSource>) | undefined;
 	readonly draft: string;
 	readonly quote: string;
 	readonly note?: string | null;
@@ -99,7 +92,6 @@ export function CommentChat({
 	ctx,
 	item,
 	project = "",
-	source,
 	draft,
 	quote,
 	note,
@@ -107,8 +99,8 @@ export function CommentChat({
 	onReplace,
 	onClose,
 }: CommentChatProps) {
-	const [models, setModels] = useState<MentionSource["models"]>([]);
-	const [modelName, setModelName] = useState(keptModel);
+	const models = useChatModels(ctx);
+	const [picked, setPicked] = useState<ChatPick | null>(null);
 	const [chats, setChats] = useState<readonly Chat[]>([]);
 	const [chat, setChat] = useState<Chat | null>(null);
 	const [question, setQuestion] = useState("");
@@ -204,28 +196,6 @@ export function CommentChat({
 
 	useEffect(() => {
 		let stopped = false;
-		if (source === undefined) return;
-		void (async () => {
-			try {
-				const read = await source();
-				if (!stopped) {
-					setModels(read.models);
-					setModelName((old) => {
-						if (read.models.some((one) => one.name === old)) return old;
-						return read.models[0]?.name ?? "";
-					});
-				}
-			} catch (failure) {
-				if (!stopped) setError(messageOf(failure));
-			}
-		})();
-		return () => {
-			stopped = true;
-		};
-	}, [source]);
-
-	useEffect(() => {
-		let stopped = false;
 		void (async () => {
 			try {
 				const listed = chatsOf(await ctx.call("orch_chat_list", {}));
@@ -264,19 +234,21 @@ export function CommentChat({
 		};
 	}, [ctx, loadChat]);
 
-	const chosen = useMemo(
-		() => models.find((one) => one.name === modelName) ?? models[0] ?? null,
-		[models, modelName],
-	);
+	// (A chat says what answers it. One whose program is gone goes on with what is there.)
+	const own = picked ?? pickOf(chat);
+	const chosen =
+		own !== null && (!models.loaded || offered(models.groups, own) !== null)
+			? own
+			: firstPick(models.groups, usedPicks());
 
 	const start = async (): Promise<Chat> => {
-		if (chosen === null) throw new Error("No model is available to ask.");
-		const provider = chosen.provider ?? "";
+		if (chosen === null) throw new Error("Choose a model to ask first.");
+		keepPick(chosen);
 		const request = {
-			...(provider !== ""
-				? { provider, model: chosen.model || chosen.name }
-				: { runner: chosen.runner ?? "claude-code", model: chosen.model || chosen.name }),
-			host: chosen.host ?? "local",
+			...(chosen.runner === ""
+				? { provider: chosen.provider, host: "local" }
+				: { runner: chosen.runner, host: chosen.host }),
+			model: chosen.model,
 			directory: "",
 			about: {
 				item,
@@ -324,9 +296,8 @@ export function CommentChat({
 		}
 	};
 
-	const pickModel = (name: string): void => {
-		setModelName(name);
-		keepModel(name);
+	const pickModel = (pick: ChatPick): void => {
+		setPicked(pick);
 		if (chat?.state === "failed") {
 			// (Its question goes back into the box: the chat it was asked in goes away.)
 			const asked = lastSaid(chat.events);
@@ -340,6 +311,7 @@ export function CommentChat({
 	};
 
 	const pickChat = async (id: string): Promise<void> => {
+		setPicked(null);
 		chatId.current = id;
 		keepChat(item, id);
 		await loadChat(id);
@@ -354,22 +326,6 @@ export function CommentChat({
 		>
 			<header className="flex flex-wrap items-center gap-2">
 				<h3 className="text-sm font-semibold">Chat about this comment</h3>
-				<label className="flex items-center gap-1 text-xs">
-					Model
-					<select
-						aria-label="Model"
-						className="select select-xs select-bordered"
-						onChange={(event) => pickModel(event.target.value)}
-						value={chosen?.name ?? ""}
-					>
-						{models.length === 0 && <option value="">No model</option>}
-						{models.map((one) => (
-							<option key={one.name} value={one.name}>
-								{one.name}
-							</option>
-						))}
-					</select>
-				</label>
 				{chats.length > 0 && (
 					<label className="flex items-center gap-1 text-xs">
 						Past chats
@@ -431,6 +387,9 @@ export function CommentChat({
 					</button>
 				</div>
 			</header>
+			{place !== "panel" && place !== "window" && (
+				<ModelPicker onPick={pickModel} state={models} value={chosen} />
+			)}
 			{chat !== null && place === "panel" && (
 				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">
 					<span>This chat is open in the side panel.</span>

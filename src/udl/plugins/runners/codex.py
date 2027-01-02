@@ -182,6 +182,8 @@ class Codex(AgentRunner[CodexOptions]):
     """OpenAI's Codex CLI as a runner."""
 
     name: ClassVar[str] = "codex"
+    title: ClassVar[str] = "Codex"
+    subscription: ClassVar[bool] = True
     options_model: ClassVar[type[RunnerOptions]] = CodexOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("codex"),)
 

@@ -770,6 +770,36 @@ const Runner = made(
 );
 export type Runner = Read<typeof Runner>;
 
+/** One thing a chat can be started with, as `orch_list_chat_models` names it (45.66). */
+const ChatChoice = shape({
+	name: text,
+	/** Empty: the program's own choice. */
+	model: text,
+	/** The connections that have it; a program has none. */
+	providers: list(text),
+	/** Null when udl can't tell. */
+	costs_money: yesNoOrNull,
+});
+export type ChatChoice = Read<typeof ChatChoice>;
+
+/** A program on a machine, or an AI service, with what it can answer with (45.66). */
+const ChatModelGroup = shape({
+	kind: wordOr(["subscription", "service", "program"], "program"),
+	title: text,
+	runner: text,
+	host: text,
+	plan: text,
+	ready: flag,
+	sign_in: flag,
+	problem: text,
+	choices: list(ChatChoice),
+});
+export type ChatModelGroup = Read<typeof ChatModelGroup>;
+
+/** What a chat can be started with, and the machines and services that did not say. */
+const ChatModelList = shape({ groups: list(ChatModelGroup), problems: list(text) });
+export type ChatModelList = Read<typeof ChatModelList>;
+
 /** A task a search found (29.15), as `orch_search` sends it. */
 const Found = shape({
 	key: text,
@@ -1214,6 +1244,11 @@ export function tasksOf(value: JsonValue | undefined): Task[] {
 /** The harnesses, as `orch_list_runners` answers them (25.11): what an agent's editor offers. */
 export function runnersOf(value: JsonValue | undefined): Runner[] {
 	return [...shape({ items: list(Runner) }).parse(value).items];
+}
+
+/** What a chat can be started with (45.66). */
+export function chatModelsOf(value: JsonValue | undefined): ChatModelList {
+	return ChatModelList.parse(value);
 }
 
 /** The harnesses, host by host, as `orch_list_runners` answers them (29.9's Machines view). */

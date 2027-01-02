@@ -12,6 +12,7 @@ import {
 	type Decision,
 	type StartChat,
 } from "./stores/chat";
+import { type ChatModelsState, chatModelsStore, NO_CHAT_MODELS } from "./stores/chatModels";
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { openKept, peekKept, setKeptWorkspace, warmKept } from "./stores/kept";
@@ -483,14 +484,9 @@ export function useRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, make, NO_RUNNERS);
 }
 
-/** The harnesses on the local host: what a chat may run on (29.12). */
-function runnersOnLocal(ctx: UIContext): Loaded<RunnersState> {
-	return runnersStore(ctx, "local");
-}
-
-/** The harnesses a chat may start on, read for the host it runs on (29.12). */
-export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
-	return useLoaded(ctx, runnersOnLocal, NO_RUNNERS);
+/** What a chat can be started with (45.66), kept while the tab is open. */
+export function useChatModels(ctx: UIContext): Refreshable<ChatModelsState> {
+	return useLoaded(ctx, chatModelsStore, NO_CHAT_MODELS, "chat-models");
 }
 
 /** Every agent (29.6). */

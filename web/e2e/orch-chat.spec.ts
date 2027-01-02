@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { gotoWorkspace, SIGNED_IN } from "./helpers";
+import { gotoWorkspace, pickProgram, SIGNED_IN } from "./helpers";
 
 /**
  * 29.12's proof, in a real browser: the chat panel opens from the navbar, a person starts a chat
@@ -66,14 +66,13 @@ async function seed(page: Page, run: string): Promise<void> {
 
 /** Start a chat through the panel's own form, on the scripted harness. */
 async function started(page: Page): Promise<void> {
-	const form = inside(page, "A new chat");
+	const form = page.getByRole("form", { name: "A new chat" });
 	// (A panel draws the chat this browser last spoke in, when there is one, and the header's +
 	// always asks for a new one — so this is the same two clicks whether or not there is one.)
 	await expect(inside(page, "Start a new chat")).toBeVisible();
 	await inside(page, "Start a new chat").click();
 	await expect(form).toBeVisible();
-	await inside(page, "Harness").selectOption("scripted");
-	await inside(page, "Folder").fill("/tmp");
+	await pickProgram(form, "scripted", "/tmp");
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(inside(page, "Transcript")).toBeVisible();
 }
@@ -193,4 +192,37 @@ test("a chat that failed says why, and what was said can be sent again", async (
 	await expect(why).toContainText("no-such-harness isn't installed on udl's own machine.");
 	await why.getByRole("button", { name: "Start a chat elsewhere" }).click();
 	await expect(inside(page, "A new chat")).toBeVisible();
+});
+
+test("the model picker is worked by keyboard, and fits a phone (45.66)", async ({ page }) => {
+	await gotoWorkspace(page, "/ui/");
+	await page.getByRole("button", { name: "Chat" }).click();
+	await inside(page, "Start a new chat").click();
+	const form = page.getByRole("form", { name: "A new chat" });
+	const button = form.getByRole("button", { name: /^Model: / });
+	await button.focus();
+	await page.keyboard.press("Enter");
+
+	const search = form.getByRole("combobox", { name: "Search the models" });
+	await expect(search).toBeFocused();
+	await expect(form.getByRole("group", { name: "Other programs" })).toContainText("scripted");
+	await page.keyboard.type("SCRIPTED machine");
+	await expect(form.getByRole("option")).toHaveCount(2);
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+
+	await expect(button).toBeFocused();
+	await expect(button).toHaveAccessibleName("Model: scripted · scripted");
+	await expect(form.getByRole("button", { name: "Start the chat" })).toBeEnabled();
+
+	// (Open again on a phone: nothing of it is wider than the window.)
+	await page.setViewportSize({ width: 360, height: 740 });
+	await button.click();
+	await expect(form.getByRole("listbox", { name: "Models" })).toBeVisible();
+	const right = await form.evaluate((drawn) =>
+		Math.max(...[...drawn.querySelectorAll("*")].map((one) => one.getBoundingClientRect().right)),
+	);
+	expect(right).toBeLessThanOrEqual(360);
+	await search.press("Escape");
+	await expect(form.getByRole("listbox", { name: "Models" })).toBeHidden();
 });

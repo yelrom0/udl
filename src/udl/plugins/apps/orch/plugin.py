@@ -144,6 +144,7 @@ from udl.plugins.apps.orch.chat import (
     StartChatRequest,
     StopChatRequest,
 )
+from udl.plugins.apps.orch.chat_models import ChatModelList, ChatModels, ListChatModelsRequest
 from udl.plugins.apps.orch.checkout import CHECKOUT_BEHIND
 from udl.plugins.apps.orch.checkout import follow as follow_checkouts
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Outcome, Turns
@@ -1739,6 +1740,7 @@ _PROJECT_OPERATIONS: Final = (
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
 _WORKSPACE_OPERATIONS: Final = (
+    "list_chat_models",
     "chat_start",
     "chat_send",
     "chat_about",
@@ -2171,6 +2173,7 @@ class Orch(AppPlugin[OrchSettings]):
         super().__init__(settings, clock=clock, records=records)
         self._harnesses: Harnesses | None = None
         self._chats: Chats | None = None
+        self._chat_models: ChatModels | None = None
         self._monitor: healths.Health | None = None
         """The hosts' health (27.13), made on first use: the dispatcher's checks and a push's
         freshness are the same monitor."""
@@ -2782,6 +2785,12 @@ class Orch(AppPlugin[OrchSettings]):
             ),
             # -- a person's chat with their own harness (27.11) ---------------------------------
             cls.operation(
+                "list_chat_models",
+                title="What a chat can be started with",
+                hints=OperationHints(read_only=True, open_world=True, local=True, mcp=False),
+                cli=CLISpec(path=(*_CHATS, "models"), options={"again": "--again"}),
+            ),
+            cls.operation(
                 "chat_start",
                 title="Start a chat with your own harness",
                 hints=OperationHints(open_world=True, local=True),
@@ -2890,13 +2899,37 @@ class Orch(AppPlugin[OrchSettings]):
     async def chat_start(self, request: StartChatRequest) -> ChatInfo:
         """Start a chat with your own harness (27.11): your runner, your folder, your model, and
         `manual` permissions so it asks udl before it acts. Only udl's owner starts chats."""
+        who = self._chatter()
+        return await self.chats.start(request, owner=names.make(_name_of(who)))
+
+    @staticmethod
+    def _chatter() -> Caller | None:
+        """Who is calling, when they may start a chat. Raises NotAllowed for anybody else."""
         who = _caller()
         if who is not None and not (who.is_owner or who.is_hub_admin):
             raise NotAllowed(
                 "Only udl's owner starts a chat",
                 hint="A chat is a person's own harness; its token reaches that one chat.",
             )
-        return await self.chats.start(request, owner=names.make(_name_of(who)))
+        return who
+
+    async def list_chat_models(self, request: ListChatModelsRequest) -> ChatModelList:
+        """What a chat can be started with (45.66): Claude Code and Codex with your subscription,
+        on each of your machines, then the models of each AI service, then other programs. A
+        machine or a service that does not answer is named with its reason. What they said is
+        kept for a short while."""
+        self._chatter()
+        if self._chat_models is None:
+            service = self.service
+            if service is None:
+                raise PluginError("The orch app is not running on a service")
+            self._chat_models = ChatModels(
+                service=service,
+                harnesses=self.harnesses,
+                clock=self.clock,
+                hub_url=lambda: self.settings.hub_url,
+            )
+        return await self._chat_models.all(request)
 
     async def chat_send(self, request: SendChatRequest) -> ChatInfo:
         """Say something to a chat: one turn of its harness, streamed into the chat's events."""

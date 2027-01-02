@@ -3,10 +3,13 @@
  * the new-chat form and the transcript's empty and queued cases.
  */
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
-import { describe, expect, it, vi } from "vitest";
-import { chatOf, type Runner } from "../model";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { chatOf } from "../model";
+import { keepPick } from "../stores/chatModels";
+import { clearKept } from "../stores/kept";
+import { fakeCtx } from "../testing/fake";
 import { Chats, Context } from "./header";
 import { NewChat } from "./new";
 import { Permission } from "./permission";
@@ -29,18 +32,49 @@ function chat(over: JsonObject = {}): ReturnType<typeof chatOf> {
 	});
 }
 
-/** An installed harness, as `orch_list_runners` answers one. */
-function runner(over: Partial<Runner> = {}): Runner {
-	return {
-		host: "local",
-		runner: "claude-code",
-		installed: true,
-		signed_in: true,
-		version: "2.0.0",
-		models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
-		...over,
+/** What udl answers a chat can be started with (45.66). */
+const MODELS: JsonObject = {
+	groups: [
+		{
+			kind: "subscription",
+			title: "Claude Code",
+			runner: "claude-code",
+			host: "jeff-wiggle",
+			plan: "Max",
+			ready: true,
+			choices: [
+				{ name: "Claude Code's own choice", model: "", providers: [], costs_money: false },
+				{ name: "Opus", model: "opus", providers: [], costs_money: false },
+			],
+		},
+		{
+			kind: "service",
+			title: "OpenRouter",
+			ready: true,
+			choices: [
+				{ name: "moonshot/kimi", model: "moonshot/kimi", providers: ["router"], costs_money: true },
+			],
+		},
+	],
+	problems: [],
+};
+
+/** The form, and what it started. */
+function form(answer: JsonObject = MODELS) {
+	const onStart = vi.fn(async () => {});
+	render(<NewChat ctx={fakeCtx(() => answer).ctx} onStart={onStart} />);
+	const start = () => screen.getByRole("button", { name: "Start the chat" }) as HTMLButtonElement;
+	const choose = (name: string) => {
+		fireEvent.click(screen.getByRole("button", { name: /^Model: / }));
+		fireEvent.click(screen.getByText(name));
 	};
+	return { onStart, start, choose };
 }
+
+beforeEach(() => {
+	localStorage.clear();
+	clearKept();
+});
 
 describe("the header's line", () => {
 	it("says the runner when no model was asked for", () => {
@@ -143,65 +177,87 @@ describe("the permission card", () => {
 	});
 });
 
-describe("a new chat", () => {
-	it("says no harness is installed, and cannot start", () => {
-		render(<NewChat runners={[]} started onStart={async () => {}} />);
+describe("a new chat (45.66)", () => {
+	it("cannot start while there is nothing to choose", async () => {
+		const { start, onStart } = form({ groups: [], problems: [] });
 
-		expect(screen.getByRole("option", { name: "No harness is installed" })).toBeTruthy();
-		expect(screen.getByRole("option", { name: "local" })).toBeTruthy();
-		expect(
-			(screen.getByRole("button", { name: "Start the chat" }) as HTMLButtonElement).disabled,
-		).toBe(true);
+		await screen.findByRole("button", { name: "Model: Choose a model" });
+		expect(start().disabled).toBe(true);
+		fireEvent.submit(screen.getByLabelText("A new chat"));
+		expect(onStart).not.toHaveBeenCalled();
 	});
 
-	it("takes the first installed harness, and its models", () => {
-		render(
-			<NewChat
-				runners={[runner({ installed: false, runner: "codex" }), runner()]}
-				started
-				onStart={async () => {}}
-			/>,
-		);
+	it("starts with the subscription, in a folder of its own", async () => {
+		const { start, onStart } = form();
+		await screen.findByRole("button", { name: "Model: Claude Code's own choice" });
 
-		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("claude-code");
-		expect(screen.getByRole("option", { name: "Claude Opus 5.5" })).toBeTruthy();
-	});
-
-	it("starts with the model a person picked", async () => {
-		const onStart = vi.fn(async () => {});
-		render(<NewChat runners={[runner()]} started onStart={onStart} />);
-
-		fireEvent.change(screen.getByLabelText("Model"), {
-			target: { value: "claude-opus-5-5" },
-		});
-		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
-		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+		expect(screen.queryByLabelText("Folder")).toBeNull();
+		fireEvent.click(start());
 
 		expect(onStart).toHaveBeenCalledWith({
 			runner: "claude-code",
-			host: "local",
-			directory: "/work/udl",
-			model: "claude-opus-5-5",
+			host: "jeff-wiggle",
+			directory: "",
+			model: "",
+		});
+		await waitFor(() => {
+			expect(start().disabled).toBe(false);
 		});
 	});
 
-	it("picks another harness, and forgets the model of the one before", () => {
-		render(
-			<NewChat
-				runners={[
-					runner(),
-					runner({ runner: "codex", models: [{ id: "gpt-5.5", name: "GPT-5.5" }] }),
-				]}
-				started
-				onStart={async () => {}}
-			/>,
-		);
+	it("starts in the folder a person chose, on the machine it says", async () => {
+		const { start, onStart, choose } = form();
+		await screen.findByRole("button", { name: "Model: Claude Code's own choice" });
+		choose("Claude Code · Opus");
+		fireEvent.click(screen.getByRole("button", { name: "Choose a folder" }));
+		expect(screen.getByText("Folder on jeff-wiggle")).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: " /work/udl " } });
+		fireEvent.click(start());
 
-		fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-opus-5-5" } });
-		fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "codex" } });
+		expect(onStart).toHaveBeenCalledWith({
+			runner: "claude-code",
+			host: "jeff-wiggle",
+			directory: "/work/udl",
+			model: "opus",
+		});
+		await waitFor(() => {
+			expect(start().disabled).toBe(false);
+		});
+	});
 
-		expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("");
-		expect(screen.getByRole("option", { name: "GPT-5.5" })).toBeTruthy();
+	it("starts a model of a service through its connection, and says it only reads", async () => {
+		const { start, onStart, choose } = form();
+		await screen.findByRole("button", { name: "Model: Claude Code's own choice" });
+		choose("moonshot/kimi");
+
+		expect(screen.getByText(/changes nothing/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Choose a folder" })).toBeNull();
+		fireEvent.click(start());
+
+		expect(onStart).toHaveBeenCalledWith({
+			provider: "router",
+			host: "local",
+			directory: "",
+			model: "moonshot/kimi",
+		});
+		await waitFor(() => {
+			expect(start().disabled).toBe(false);
+		});
+	});
+
+	it("begins with the one used last", async () => {
+		keepPick({ runner: "", host: "", provider: "router", model: "moonshot/kimi" });
+		form();
+
+		expect(await screen.findByRole("button", { name: "Model: moonshot/kimi" })).toBeTruthy();
+	});
+
+	it("calls udl's own machine that", async () => {
+		const [own] = MODELS.groups as JsonObject[];
+		form({ groups: [{ ...own, host: "local" }], problems: [] });
+		fireEvent.click(await screen.findByRole("button", { name: "Choose a folder" }));
+
+		expect(screen.getByText("Folder on udl's own machine")).toBeTruthy();
 	});
 });
 
