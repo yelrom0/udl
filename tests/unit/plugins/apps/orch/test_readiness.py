@@ -207,6 +207,8 @@ def test_a_status_beside_an_item_that_is_not_done_keeps_it_open(
         "- **Nit: the width** **fixes nothing** here.",
         "- **Nit: the width** **fixed-width** reads badly.",
         "- **Nit: the width** **fixed at 20 px** reads badly.",
+        "- **Nit: `x`** was **not** **fixed**.",
+        "- **Nit: `x`** is **still to be** **FIXED** here.",
     ],
 )
 def test_a_word_like_a_status_further_on_is_not_one(line: str) -> None:

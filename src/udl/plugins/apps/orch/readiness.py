@@ -103,11 +103,11 @@ _LIST_ITEM: Final = re.compile(r"^\s*(?:(\d+)\.|[-*])\s+(.*)$")
 _BOLD: Final = re.compile(r"^\*\*(.+?)\*\*\s*(.*)$")
 """`**<the bold part>** <what follows it>`."""
 _STATUS_BESIDE: Final = re.compile(
-    rf"^\*\*(.+?)\*\*\s*(?:[-\u2013\u2014:\u2192]\s*)?\*\*\s*({_WORDS})\s*[.!]?\s*\*\*",
+    rf"^\*\*((?:(?!\*\*).)+)\*\*\s*(?:[-\u2013\u2014:\u2192]\s*)?\*\*\s*({_WORDS})\s*[.!]?\s*\*\*",
     re.IGNORECASE,
 )
 """`**<what the item is>** **<STATUS>**`: the status is the whole of a bold part of its own,
-right behind the item (45.54)."""
+right behind the item, which is one bold part itself (45.54)."""
 _STATUS_FIRST: Final = re.compile(rf"^({_WORDS})\s*(?:\([^)]*\))?\s*:\s*(.*)$", re.IGNORECASE)
 """`<STATUS>: <what the item is>`, how a new-issues list writes one."""
 _STATUS_AFTER: Final = re.compile(rf"^(.*?):\s*({_WORDS})\b", re.IGNORECASE)
