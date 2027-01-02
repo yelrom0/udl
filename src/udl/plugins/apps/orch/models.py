@@ -2444,6 +2444,9 @@ class InboxRequest(_Model):
     who: Literal["me", "all"] | None = None
     """Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
     a person and `all` for the server's owner and agents."""
+    pulls: bool = True
+    """Whether to read the pulls too. Without them (a page that shows none), GitHub is not asked,
+    and the merge list is empty."""
 
 
 class Inbox(_Model):

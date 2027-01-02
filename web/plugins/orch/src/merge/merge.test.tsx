@@ -626,7 +626,10 @@ describe("To action, mine or everybody's (45.42)", () => {
 			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
 		});
 		const asked = fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request);
-		expect(asked).toEqual([{ project: "udl" }, { who: "all", project: "udl" }]);
+		expect(asked).toEqual([
+			{ project: "udl", pulls: false },
+			{ who: "all", project: "udl", pulls: false },
+		]);
 	});
 });
 

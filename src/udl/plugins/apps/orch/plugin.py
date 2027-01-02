@@ -8253,7 +8253,9 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project_for_read(request.project, read)
         # (Every task, read once for the three lists.)
         tasks = await stored.TaskRecords(self.records).tasks(project)
-        merge = await self._merge_list(project, tasks, read, service=service)
+        merge = MergeList()
+        if request.pulls:
+            merge = await self._merge_list(project, tasks, read, service=service)
         hub = service.hub_db
         from udl.people.grants import needs_permission_check
 

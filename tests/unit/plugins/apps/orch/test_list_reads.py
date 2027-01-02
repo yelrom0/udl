@@ -361,3 +361,20 @@ async def test_a_list_of_more_tasks_than_one_query_names_reads_them_all(
 
         assert isinstance(found, Questions)
         assert [one.task for one in found.questions] == ["F-1.1", "F-1.2"]
+
+
+async def test_the_inbox_without_its_pulls_asks_github_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(The To action page shows no pull.)"""
+    async with planned(tmp_path, 2) as service:
+        await service.call("orch_set_action", {"task": "F-1.2", "title": "Look at it"})
+        kinds = counted(service, monkeypatch)
+
+        found = await service.call("orch_inbox", {"project": "udl", "pulls": False})
+
+        assert isinstance(found, Inbox)
+        assert [one.title for one in found.actions] == ["Look at it"]
+        assert found.merge == MergeList()
+        assert FakeGitHub.asked == []
+        assert not {"Link", "Review", "GateJob", "Repo"} & set(kinds)
