@@ -13,6 +13,7 @@ function question(over: JsonObject = {}): JsonObject {
 		text: "A task moved from deepseek-a to deepseek-b keeps its branch and its worktree.",
 		asked_by: "deepseek-b",
 		to: "humans",
+		for_me: true,
 		state: "open",
 		task: "27.3",
 		options: ["Keep it", "Make a new one"],
@@ -131,54 +132,76 @@ describe("the Q&A page (29.7)", () => {
 		expect(screen.getByText("2 open")).toBeTruthy();
 	});
 
-	it("keeps what an agent is asked apart: it isn't counted, pinned or answered here", async () => {
-		const fake = fakeCtx((name) => {
+	/** A udl that lists these questions. */
+	const listing = (...asked: JsonObject[]) =>
+		fakeCtx((name) => {
 			if (name === "orch_list_projects") {
 				return { projects: [{ name: "udl", title: "UDL" }] };
 			}
 			if (name === "orch_list_questions") {
-				return listed(
-					question({ key: "Q-13", title: "The session failed", asked_by: "trial", to: "claude" }),
-				);
+				return listed(...asked);
 			}
 			throw new Error(`unexpected call ${name}`);
 		});
 
-		await act(async () => {
-			render(<QaPage {...props} ctx={fake.ctx} />);
-			await settle();
-		});
+	it("starts with what is asked of its reader, and has the others' under All (45.55)", async () => {
+		const fake = listing(
+			question({ key: "Q-5", title: "Which floor?", to: "group:floor", blocking: false }),
+			question({
+				key: "Q-13",
+				title: "The session failed",
+				asked_by: "trial",
+				to: "claude",
+				for_me: false,
+			}),
+			question({
+				key: "Q-4",
+				title: "What was kim asked?",
+				state: "answered",
+				to: "user:kim",
+				for_me: false,
+			}),
+		);
+		await open(fake);
 
-		expect(screen.getByText("0 open")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe("true");
+		expect(screen.getByText("1 open")).toBeTruthy();
 		expect(screen.getByText("· 0 blocking · 0 answered")).toBeTruthy();
+		const asked = screen.getByRole("region", { name: "Being asked" });
+		expect(within(asked).getByText("for group floor")).toBeTruthy();
+		expect(screen.queryByText("The session failed")).toBeNull();
+		expect(screen.queryByText("What was kim asked?")).toBeNull();
+
+		await click("All");
+
+		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+		// (Still only what its reader is asked is counted, pinned and answered here.)
+		expect(screen.getByText("1 open")).toBeTruthy();
 		expect(screen.queryByRole("region", { name: "Blocking" })).toBeNull();
-		expect(screen.getByText("Nothing is being asked.")).toBeTruthy();
-		const agents = screen.getByRole("region", { name: "Between agents" });
-		const title = within(agents).getByRole("link", { name: "The session failed" });
+		const others = screen.getByRole("region", { name: "Asked of others" });
+		const title = within(others).getByRole("link", { name: "The session failed" });
 		expect(title.getAttribute("href")).toContain("/questions/Q-13");
-		expect(within(agents).getByText("trial waits for an answer from claude")).toBeTruthy();
-		expect(within(agents).queryByRole("button", { name: "Keep it" })).toBeNull();
-		expect(within(agents).queryByText("BLOCKING")).toBeNull();
+		expect(within(others).getByText("trial waits for an answer from claude")).toBeTruthy();
+		expect(within(others).queryByRole("button", { name: "Keep it" })).toBeNull();
+		expect(within(others).queryByText("BLOCKING")).toBeNull();
+		const answered = screen.getByRole("region", { name: "Answered" });
+		expect(within(answered).getByText("What was kim asked?")).toBeTruthy();
+		// (The one list has both: choosing asks udl nothing.)
+		expect(fake.calls.filter((one) => one.name === "orch_list_questions")).toHaveLength(1);
 	});
 
-	it("has no card for agents when none of them is asked anything", async () => {
-		const fake = fakeCtx((name) => {
-			if (name === "orch_list_projects") {
-				return { projects: [{ name: "udl", title: "UDL" }] };
-			}
-			if (name === "orch_list_questions") {
-				return listed(question(), question({ key: "Q-5", to: "claude", state: "closed" }));
-			}
-			throw new Error(`unexpected call ${name}`);
-		});
+	it("has no card for others when none of them is asked anything", async () => {
+		await open(listing(question(), question({ key: "Q-5", for_me: false, state: "closed" })));
+		await click("All");
 
-		await act(async () => {
-			render(<QaPage {...props} ctx={fake.ctx} />);
-			await settle();
-		});
-
-		expect(screen.queryByRole("region", { name: "Between agents" })).toBeNull();
+		expect(screen.queryByRole("region", { name: "Asked of others" })).toBeNull();
 		expect(screen.getByText("1 open")).toBeTruthy();
+	});
+
+	it("says when whoever was asked isn't here any more (45.55)", async () => {
+		await open(listing(question({ to: "user:kim", returned: true })));
+
+		expect(screen.getByText("for anyone: kim isn't here any more")).toBeTruthy();
 	});
 
 	it("answers in one click: the question stays where it is, says so and offers Undo (45.45)", async () => {

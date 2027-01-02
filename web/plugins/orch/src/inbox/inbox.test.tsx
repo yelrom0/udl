@@ -12,6 +12,7 @@ function question(over: JsonObject = {}): JsonObject {
 		text: "A task moved from deepseek-a to deepseek-b keeps its branch and its worktree.",
 		asked_by: "deepseek-b",
 		to: "humans",
+		for_me: true,
 		state: "open",
 		task: "27.3",
 		options: ["Keep it", "Make a new one"],

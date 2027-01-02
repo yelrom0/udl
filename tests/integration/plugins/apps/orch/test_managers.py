@@ -28,7 +28,7 @@ from support.engine import registry, settings
 from udl.config import APISettings
 from udl.core.operations import Operation, OperationHints
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
+from udl.errors import DoesNotExist, NotAllowed
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
@@ -679,7 +679,7 @@ async def test_a_question_a_manager_answers_is_written_into_the_task(service: UD
 async def test_a_manager_may_not_answer_another_managers_reports_question(
     service: UDLService,
 ) -> None:
-    """(Its `answer` reaches its own subtree: another's question is refused.)"""
+    """(Its `answer` reaches its own subtree: another's question isn't there for it.)"""
     records = AppRecords(service.db)
     from udl.plugins.apps.orch import questions as asked
 
@@ -692,7 +692,7 @@ async def test_a_manager_may_not_answer_another_managers_reports_question(
     )
     token = as_boss()
     try:
-        with pytest.raises(NotAllowed, match="asked of"):
+        with pytest.raises(DoesNotExist):
             await service.call(
                 "orch_answer", {"project": "udl", "key": found.key, "answer": "The `api` one."}
             )

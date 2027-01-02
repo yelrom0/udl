@@ -526,6 +526,15 @@ async def test_a_guest_bound_to_one_feature_sees_only_that_feature_and_its_work(
     await records.save(Question(project="udl", key="Q-2", title="Ask elsewhere"))
     await records.save(HumanAction(project="udl", key="A-1", title="Do 26", task="26.1"))
     await records.save(HumanAction(project="udl", key="A-2", title="Do elsewhere"))
+    # (Theirs, when it is about what they may read: the ones above are for those who may answer
+    # and finish them, 45.55.)
+    for key, task in (("3", "26.1"), ("4", "1.1")):
+        await records.save(
+            Question(project="udl", key=f"Q-{key}", title="Fay?", task=task, to="user:fay")
+        )
+        await records.save(
+            HumanAction(project="udl", key=f"A-{key}", title="Fay!", task=task, assignee="user:fay")
+        )
     token = current_principal.set(
         Principal(
             kind=PrincipalKind.USER,
@@ -547,10 +556,10 @@ async def test_a_guest_bound_to_one_feature_sees_only_that_feature_and_its_work(
         assert [one.key for one in tasks.tasks] == ["26.1"]
         questions = await service.call("orch_list_questions", {"project": "udl"})
         assert isinstance(questions, Questions)
-        assert [one.key for one in questions.questions] == ["Q-1"]
+        assert [one.key for one in questions.questions] == ["Q-3"]
         actions = await service.call("orch_list_actions", {"project": "udl"})
         assert isinstance(actions, Actions)
-        assert [one.key for one in actions.actions] == ["A-1"]
+        assert [one.key for one in actions.actions] == ["A-3"]
         with pytest.raises(DoesNotExist):
             await service.call("orch_get_task", {"project": "udl", "key": "1.1"})
         with pytest.raises(DoesNotExist):

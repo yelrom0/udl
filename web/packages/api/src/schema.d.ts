@@ -2097,8 +2097,8 @@ export interface paths {
          * @description Answer a question: the answer is written as a `decision` note on every task and
          *     feature it names, and a task it blocked is queued again at the front.
          *
-         *     An agent answers only what was asked of it (a manager its reports' questions); a person
-         *     answers any.
+         *     Whoever it is asked of may answer it, and whoever may answer questions and sees it; an
+         *     agent answers only what was asked of it (a manager its reports' questions).
          */
         post: operations["orch_answer"];
         delete?: never;
@@ -2117,9 +2117,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Ask something only the manager or a person can answer: it goes to the agent's manager
-         * @description Ask something only the manager or a person can answer: it goes to the agent's manager
-         *     when that manager may answer, and to the humans when it may not.
+         * Ask something you cannot answer yourself: of whoever `to` names (a person, an agent, a
+         * @description Ask something you cannot answer yourself: of whoever `to` names (a person, an agent, a
+         *     role or a group: only they see it), else of the agent's manager when that manager may
+         *     answer, and of the humans when it may not.
          *
          *     A blocking question moves the task to `blocked`, so the agent's loop takes its next
          *     queued one (27.7); a non-blocking one leaves it working.
@@ -2633,9 +2634,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Finish something only a person could do: the result is written as a note on the task
-         * @description Finish something only a person could do: the result is written as a note on the task
-         *     it is about, and that task, when it is a person's, is `merged`.
+         * Finish something that was to be done: the result is written as a note on the task it
+         * @description Finish something that was to be done: the result is written as a note on the task it
+         *     is about, and that task, when it is a person's, is `merged`. Whoever it is for may, and
+         *     whoever may write and sees it.
          */
         post: operations["orch_finish_action"];
         delete?: never;
@@ -5434,14 +5436,27 @@ export interface components {
             agent?: components["schemas"]["Name"] | null;
             /**
              * Assignee
-             * @description The person it is for (`user:<handle>`), or None for whoever picks it up.
+             * @description Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a
+             *     group (`group:<name>`), or None for whoever picks it up.
              */
             assignee?: string | null;
+            /**
+             * For Me
+             * @description Whether it is for the one who asked for it (directly, by a role, or in a group).
+             * @default false
+             */
+            for_me: boolean;
             /**
              * Key
              * @description Its key within the project (`A-<n>`).
              */
             key: string;
+            /**
+             * Made By
+             * @description Who made it: an agent's name, or `user:<handle>` (empty: udl itself).
+             * @default
+             */
+            made_by: string;
             /**
              * Notes
              * @description What was said on it, oldest first (66.1).
@@ -5454,6 +5469,12 @@ export interface components {
              * @description What came of it: the result of finishing it, or why it was dropped.
              */
             result?: string | null;
+            /**
+             * Returned
+             * @description Whether whoever it was for is not here any more, so that it is everybody's again.
+             * @default false
+             */
+            returned: boolean;
             /**
              * @description Where it is: open, done or dropped.
              * @default open
@@ -6360,6 +6381,13 @@ export interface components {
              * @description What it is, in a line.
              */
             title: string;
+            /**
+             * To
+             * @description Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role
+             *     (`role:<name>`) or a group (`group:<name>`); only they see it. None: an agent's question
+             *     goes to its manager when that one may answer, and any other to `humans`.
+             */
+            to?: string | null;
         };
         /**
          * AssignTaskRequest
@@ -6865,6 +6893,11 @@ export interface components {
              * @description The task that cannot go on.
              */
             task: string;
+            /**
+             * To
+             * @description Who it is asked of, as `orch_ask` takes it.
+             */
+            to?: string | null;
         };
         /**
          * BranchInfo
@@ -11601,7 +11634,7 @@ export interface components {
         ListActionsRequest: {
             /**
              * Assignee
-             * @description Only the actions of this person (`user:<handle>`).
+             * @description Only the actions for exactly this person, agent, role or group.
              */
             assignee?: string | null;
             /** @description The project they are of (None: the only one, while udl has one). */
@@ -11610,6 +11643,14 @@ export interface components {
             state?: components["schemas"]["ActionState"] | null;
             /** @description Only the actions due at this time (None: now, after and later). */
             when?: components["schemas"]["ActionWhen"] | null;
+            /**
+             * Who
+             * @description `me`: only what is for the one who asks. `all`: what they made too, and for an owner or
+             *     admin of the workspace what is for anybody.
+             * @default all
+             * @enum {string}
+             */
+            who: "me" | "all";
         };
         /**
          * ListAgentsRequest
@@ -11699,9 +11740,18 @@ export interface components {
             task?: string | null;
             /**
              * To
-             * @description Only the questions asked of this: an agent's name, or `humans`.
+             * @description Only the questions asked of exactly this: `humans`, a person, an agent, a role or a
+             *     group.
              */
             to?: string | null;
+            /**
+             * Who
+             * @description `me`: only what is asked of the one who reads. `all`: what they asked too, a manager
+             *     what its agents asked, and an owner or admin of the workspace every question.
+             * @default all
+             * @enum {string}
+             */
+            who: "me" | "all";
         };
         /**
          * ListRunnersRequest
@@ -14247,7 +14297,7 @@ export interface components {
          * @description Something an agent cannot answer itself (28.1): what it asked, of whom, and what came of
          *     it.
          *
-         *     `to` is an agent's name (its manager, when that manager may answer) or `humans`; `blocking`
+         *     `to` is who it is asked of (`humans`: everybody who may answer); `blocking`
          *     says whether the task it was asked in waits for the answer. Its thread is its `Message`s.
          */
         Question: {
@@ -14280,6 +14330,12 @@ export interface components {
              */
             escalated: boolean;
             /**
+             * For Me
+             * @description Whether it is asked of the one who reads it (directly, by a role, or in a group).
+             * @default false
+             */
+            for_me: boolean;
+            /**
              * Key
              * @description Its key within the project (`Q-<n>`).
              */
@@ -14296,6 +14352,12 @@ export interface components {
             outcome?: string | null;
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Returned
+             * @description Whether whoever it was asked of is not here any more, so that it is everybody's again.
+             * @default false
+             */
+            returned: boolean;
             /**
              * @description Where it is: open, answered or closed.
              * @default open
@@ -14320,7 +14382,8 @@ export interface components {
             title: string;
             /**
              * To
-             * @description Who it is asked of: an agent's name (its manager), or `humans`.
+             * @description Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role
+             *     (`role:<name>`) or a group (`group:<name>`).
              * @default humans
              */
             to: string;
@@ -16735,7 +16798,8 @@ export interface components {
             after?: string | null;
             /**
              * Assignee
-             * @description The person it is for (`user:<handle>`).
+             * @description Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a
+             *     group (`group:<name>`). None: everybody who may write.
              */
             assignee?: string | null;
             /** @description The project it is in (None: the only one, while udl has one). */

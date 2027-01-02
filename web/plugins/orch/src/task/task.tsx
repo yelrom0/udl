@@ -40,6 +40,9 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
+	/** Whether its reader may read the question: udl sends only those with the task (45.55). */
+	const mayRead = (question: string): boolean =>
+		info?.questions.some((one) => one.key === question) ?? false;
 	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
@@ -163,7 +166,10 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params, search }) => {
 										className="flex items-center gap-1 text-xs opacity-70"
 									>
 										Waiting on{" "}
-										{isQuestionKey(task.blocked_on) ? (
+										{isQuestionKey(task.blocked_on) && !mayRead(task.blocked_on) ? (
+											// (Its text is for whom it is asked of: there is no page to go to, 45.55.)
+											"a question to somebody else"
+										) : isQuestionKey(task.blocked_on) ? (
 											// (A question is a page to go to; a line of text is not.)
 											<KeyLink kind="question" label={task.blocked_on} project={project} />
 										) : (

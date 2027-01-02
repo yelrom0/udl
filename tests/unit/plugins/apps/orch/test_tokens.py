@@ -335,7 +335,6 @@ def test_a_manager_may_do_an_implementers_work() -> None:
         "orch_assign",
         "orch_reorder_queue",
         "orch_suggest",
-        "orch_answer",
         "orch_review_task",
         "orch_set_task",
         "orch_split_task",
@@ -347,11 +346,24 @@ def test_a_manager_with_no_powers_may_not_call_what_a_power_switches_on(name: st
     assert not allowed(AgentRole.MANAGER, name, admin=False, powers=ManagerPowers())
 
 
+@pytest.mark.parametrize("role", list(AgentRole))
+def test_every_agent_may_see_to_what_is_asked_of_it(role: AgentRole) -> None:
+    """(45.55: a question or a to-do may be for one agent, whatever its role. Which ones it may
+    touch is each item's own: `test_addressing.py`.)"""
+    for name in (
+        "orch_answer",
+        "orch_undo_answer",
+        "orch_list_actions",
+        "orch_finish_action",
+        "orch_undo_action",
+    ):
+        assert allowed(role, name, admin=False), name
+
+
 @pytest.mark.parametrize(
     ("power", "names"),
     [
         ("assign", ("orch_assign", "orch_reorder_queue", "orch_suggest")),
-        ("answer", ("orch_answer",)),
         ("review", ("orch_review_task",)),
         ("plan", ("orch_set_task", "orch_split_task")),
     ],
@@ -366,7 +378,6 @@ def test_a_power_switches_on_its_operations_and_no_others(
         "orch_assign",
         "orch_reorder_queue",
         "orch_suggest",
-        "orch_answer",
         "orch_review_task",
         "orch_set_task",
         "orch_split_task",

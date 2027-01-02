@@ -324,14 +324,33 @@ An agent that cannot go on has two ways to say so: `orch_ask` for a question it 
 has the `answer` power, and up to the humans when not; one nobody answers is escalated and, at its
 limit, closed. The answer is delivered into the session that asked, which carries on.
 
+A question's `to` and a to-do's `assignee` say who it is for, in the same words:
+
+| Address | Who it is for |
+| --- | --- |
+| `humans` (or nothing) | Anyone who may answer questions, or for a to-do, who may write in the project |
+| `user:<name>` | That person |
+| `agent:<name>` (or the bare name) | That agent, which is told of it with its next turn |
+| `role:<name>` | Everyone with that role: `member`, or a custom one where it applies to the project |
+| `group:<name>` | Every person and agent in the group; once one of them has seen to it, it is done for all |
+
+Only those it is for see it, and whoever asked; an owner or admin of the workspace sees the rest
+under **All** on Q&A and To action. They are also the ones who may answer or finish it, whatever
+else their role allows. To anyone else it is not there: a task that waits on it says "a question to
+somebody else". The answer, once given, is a note on the task, which everyone who reads the task
+reads. When the person, agent, role or group is gone, it is for anyone again, and says so.
+
 ```sh
 udl orch list-questions                     # what is asked, and who it waits on
+udl orch list-questions --who me            # only what is asked of you
+udl orch ask --task 12.3 --title "Which floor?" --to group:floor
 udl orch answer --key 12 --answer "Use the CSV."  # answer it, and wake the agent
 udl orch inbox                              # everything that waits on a person
 ```
 
-An **action** is the other way: `udl orch suggest` puts something a person has to do in the inbox
-(a sign-in, a token, a decision), and `udl orch finish-action` and `udl orch drop-action` close it.
+An **action** is the other way: `udl orch set-action` puts something only its `assignee` can do on To
+action (a sign-in, a token, a decision), and `udl orch finish-action` and `udl orch drop-action`
+close it.
 
 ### Chats
 

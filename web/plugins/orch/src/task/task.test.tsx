@@ -202,6 +202,31 @@ describe("a task's page (29.5)", () => {
 		);
 	});
 
+	it("says it waits on somebody else's question without a link to what can't be read (45.55)", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_get_task") {
+				return {
+					...(ANSWERS.orch_get_task as object),
+					questions: [],
+					task: {
+						key: "29.2",
+						feature: "29",
+						title: "Blocked",
+						state: "blocked",
+						blocked_on: "Q-8",
+					},
+				};
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+
+		const waiting = screen.getByLabelText("Waiting on");
+		expect(waiting.textContent).toBe("Waiting on a question to somebody else");
+		expect(within(waiting).queryByRole("link")).toBeNull();
+	});
+
 	it("leaves a line of text it waits on as text", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_get_task") {

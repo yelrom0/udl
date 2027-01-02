@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { isRefusal, messageOf } from "../json";
-import { type Inbox, inboxOf } from "../model";
+import { type Inbox, inboxOf, waitsForMe } from "../model";
 import { setQuestionCount } from "../navCount";
 import { coalesced, onChanges } from "./once";
 
@@ -89,7 +89,7 @@ export function inboxStore(
 				// inbox is the page a person reads first, and it re-reads on 28.5's question
 				// events, so the badge moves as questions are asked and answered — and there is
 				// none while nothing waits.)
-				const open = inbox.questions.filter((one) => one.state === "open").length;
+				const open = inbox.questions.filter(waitsForMe).length;
 				setQuestionCount(ctx, project !== "" ? project : inbox.project, open);
 			}
 		},

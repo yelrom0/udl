@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asArray, asObject, asText, messageOf } from "../json";
-import { type Question, questionOf, waitsForPeople } from "../model";
+import { type Question, questionOf, waitsForMe } from "../model";
 import { setQuestionCount } from "../navCount";
 import type { Loaded } from "./inbox";
 import { coalesced, onChanges } from "./once";
@@ -50,7 +50,7 @@ export function questionsStore(
 				// (The drawer's question count (29.7's follow-up): what is still being asked. Set
 				// here as well as on the inbox, so it is live on whichever of the two pages is
 				// open — and none while nothing waits.)
-				const open = questions.filter(waitsForPeople).length;
+				const open = questions.filter(waitsForMe).length;
 				setQuestionCount(ctx, project !== "" ? project : asText(body.project), open);
 			}
 		},

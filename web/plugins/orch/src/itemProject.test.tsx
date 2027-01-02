@@ -177,7 +177,10 @@ const IN_GARDEN: Record<string, unknown> = {
 	orch_get_task: {
 		task: { key: "1.1", title: "Dig", state: "blocked", needs: ["1.2"], blocked_on: "Q-1" },
 		feature: { key: "1", project: "garden", title: "Beds" },
-		questions: [{ key: "Q-2", title: "How deep?" }],
+		questions: [
+			{ key: "Q-1", title: "Which spade?" },
+			{ key: "Q-2", title: "How deep?" },
+		],
 	},
 	orch_list_tasks: { tasks: [{ key: "1.3", title: "Plant", needs: ["1.1"] }] },
 	orch_search: { project: "garden", tasks: [{ key: "1.1", title: "Dig", feature: "1" }] },

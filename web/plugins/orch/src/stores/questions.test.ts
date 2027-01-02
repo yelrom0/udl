@@ -14,6 +14,7 @@ function question(key: string, over: JsonObject = {}): JsonObject {
 		text: "",
 		asked_by: "deepseek-b",
 		to: "humans",
+		for_me: true,
 		state: "open",
 		task: "27.3",
 		options: [],
@@ -44,10 +45,13 @@ describe("the questions store (29.7)", () => {
 		stop();
 	});
 
-	it("counts in the menu what people are asked, as the bell does, not what agents are", async () => {
+	it("counts in the menu what its reader is asked, as the bell does, not what others are", async () => {
 		const fake = fakeCtx(() => ({
 			project: "udl",
-			questions: [question("Q-1"), question("Q-13", { to: "claude", blocking: true })],
+			questions: [
+				question("Q-1"),
+				question("Q-13", { to: "claude", for_me: false, blocking: true }),
+			],
 		}));
 
 		const { store, stop } = questionsStore(fake.ctx);

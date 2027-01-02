@@ -21,6 +21,7 @@ from support.orch import orch_registry
 from udl.config import APISettings
 from udl.core.operations import Operation
 from udl.core.service import UDLService
+from udl.db.models import JsonObject
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -95,6 +96,16 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
         yield service
 
 
+def _but_asked(name: str, answer: BaseModel) -> JsonObject:
+    """What `answer` says, without the questions and to-dos of the lists that have each only for
+    whom it is for (45.55, `test_addressing.py`): these are for anyone, so for no agent."""
+    found = answer.model_dump(mode="json")
+    if name in {"list_actions", "list_questions", "inbox", "waiting"}:
+        asked = {"actions", "questions", "lines"}
+        return {key: value for key, value in found.items() if key not in asked}
+    return found
+
+
 def _count(value: JsonValue) -> int:
     if isinstance(value, list):
         return len(value) + sum(_count(one) for one in value)
@@ -164,7 +175,7 @@ async def test_every_reading_operation_an_agent_role_may_call_shows_the_owners_c
             if result is None:
                 continue
             requests[op.name] = request
-            owner_counts[op.name] = _count(result.model_dump(mode="json"))
+            owner_counts[op.name] = _count(_but_asked(op.name, result))
     finally:
         current_principal.reset(owner_token)
 
@@ -176,7 +187,7 @@ async def test_every_reading_operation_an_agent_role_may_call_shows_the_owners_c
                 result = await service.call(f"orch_{name}", request)
             except DoesNotExist, NotAllowed:
                 continue
-            assert _count(result.model_dump(mode="json")) == owner_counts[name], (
+            assert _count(_but_asked(name, result)) == owner_counts[name], (
                 role,
                 powers,
                 name,

@@ -784,14 +784,26 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`user:<handle>`), or None for whoever picks it up.",
+            "description": "Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a\ngroup (`group:<name>`), or None for whoever picks it up.",
             "title": "Assignee"
+          },
+          "for_me": {
+            "default": false,
+            "description": "Whether it is for the one who asked for it (directly, by a role, or in a group).",
+            "title": "For Me",
+            "type": "boolean"
           },
           "key": {
             "description": "Its key within the project (`A-<n>`).",
             "maxLength": 40,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
             "title": "Key",
+            "type": "string"
+          },
+          "made_by": {
+            "default": "",
+            "description": "Who made it: an agent's name, or `user:<handle>` (empty: udl itself).",
+            "title": "Made By",
             "type": "string"
           },
           "notes": {
@@ -818,6 +830,12 @@
             ],
             "description": "What came of it: the result of finishing it, or why it was dropped.",
             "title": "Result"
+          },
+          "returned": {
+            "default": false,
+            "description": "Whether whoever it was for is not here any more, so that it is everybody's again.",
+            "title": "Returned",
+            "type": "boolean"
           },
           "state": {
             "$ref": "#/components/schemas/ActionState",
@@ -2273,6 +2291,18 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role\n(`role:<name>`) or a group (`group:<name>`); only they see it. None: an agent's question\ngoes to its manager when that one may answer, and any other to `humans`.",
+            "title": "To"
           }
         },
         "required": [
@@ -3388,6 +3418,18 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
             "title": "Task",
             "type": "string"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is asked of, as `orch_ask` takes it.",
+            "title": "To"
           }
         },
         "required": [
@@ -11826,7 +11868,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only the actions of this person (`user:<handle>`).",
+            "description": "Only the actions for exactly this person, agent, role or group.",
             "title": "Assignee"
           },
           "project": {
@@ -11861,6 +11903,16 @@
               }
             ],
             "description": "Only the actions due at this time (None: now, after and later)."
+          },
+          "who": {
+            "default": "all",
+            "description": "`me`: only what is for the one who asks. `all`: what they made too, and for an owner or\nadmin of the workspace what is for anybody.",
+            "enum": [
+              "me",
+              "all"
+            ],
+            "title": "Who",
+            "type": "string"
           }
         },
         "title": "ListActionsRequest",
@@ -12041,8 +12093,18 @@
                 "type": "null"
               }
             ],
-            "description": "Only the questions asked of this: an agent's name, or `humans`.",
+            "description": "Only the questions asked of exactly this: `humans`, a person, an agent, a role or a\ngroup.",
             "title": "To"
+          },
+          "who": {
+            "default": "all",
+            "description": "`me`: only what is asked of the one who reads. `all`: what they asked too, a manager\nwhat its agents asked, and an owner or admin of the workspace every question.",
+            "enum": [
+              "me",
+              "all"
+            ],
+            "title": "Who",
+            "type": "string"
           }
         },
         "title": "ListQuestionsRequest",
@@ -16335,7 +16397,7 @@
       },
       "Question": {
         "additionalProperties": false,
-        "description": "Something an agent cannot answer itself (28.1): what it asked, of whom, and what came of\nit.\n\n`to` is an agent's name (its manager, when that manager may answer) or `humans`; `blocking`\nsays whether the task it was asked in waits for the answer. Its thread is its `Message`s.",
+        "description": "Something an agent cannot answer itself (28.1): what it asked, of whom, and what came of\nit.\n\n`to` is who it is asked of (`humans`: everybody who may answer); `blocking`\nsays whether the task it was asked in waits for the answer. Its thread is its `Message`s.",
         "properties": {
           "answer": {
             "anyOf": [
@@ -16380,6 +16442,12 @@
             "title": "Escalated",
             "type": "boolean"
           },
+          "for_me": {
+            "default": false,
+            "description": "Whether it is asked of the one who reads it (directly, by a role, or in a group).",
+            "title": "For Me",
+            "type": "boolean"
+          },
           "key": {
             "description": "Its key within the project (`Q-<n>`).",
             "maxLength": 40,
@@ -16411,6 +16479,12 @@
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
+          },
+          "returned": {
+            "default": false,
+            "description": "Whether whoever it was asked of is not here any more, so that it is everybody's again.",
+            "title": "Returned",
+            "type": "boolean"
           },
           "state": {
             "$ref": "#/components/schemas/QuestionState",
@@ -16446,7 +16520,7 @@
           },
           "to": {
             "default": "humans",
-            "description": "Who it is asked of: an agent's name (its manager), or `humans`.",
+            "description": "Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role\n(`role:<name>`) or a group (`group:<name>`).",
             "title": "To",
             "type": "string"
           }
@@ -20689,7 +20763,7 @@
                 "type": "null"
               }
             ],
-            "description": "The person it is for (`user:<handle>`).",
+            "description": "Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a\ngroup (`group:<name>`). None: everybody who may write.",
             "title": "Assignee"
           },
           "project": {
@@ -37265,7 +37339,7 @@
     },
     "/plugins/orch/answer": {
       "post": {
-        "description": "Answer a question: the answer is written as a `decision` note on every task and\nfeature it names, and a task it blocked is queued again at the front.\n\nAn agent answers only what was asked of it (a manager its reports' questions); a person\nanswers any.",
+        "description": "Answer a question: the answer is written as a `decision` note on every task and\nfeature it names, and a task it blocked is queued again at the front.\n\nWhoever it is asked of may answer it, and whoever may answer questions and sees it; an\nagent answers only what was asked of it (a manager its reports' questions).",
         "operationId": "orch_answer",
         "requestBody": {
           "content": {
@@ -37362,7 +37436,7 @@
     },
     "/plugins/orch/ask": {
       "post": {
-        "description": "Ask something only the manager or a person can answer: it goes to the agent's manager\nwhen that manager may answer, and to the humans when it may not.\n\nA blocking question moves the task to `blocked`, so the agent's loop takes its next\nqueued one (27.7); a non-blocking one leaves it working.",
+        "description": "Ask something you cannot answer yourself: of whoever `to` names (a person, an agent, a\nrole or a group: only they see it), else of the agent's manager when that manager may\nanswer, and of the humans when it may not.\n\nA blocking question moves the task to `blocked`, so the agent's loop takes its next\nqueued one (27.7); a non-blocking one leaves it working.",
         "operationId": "orch_ask",
         "requestBody": {
           "content": {
@@ -37451,7 +37525,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Ask something only the manager or a person can answer: it goes to the agent's manager",
+        "summary": "Ask something you cannot answer yourself: of whoever `to` names (a person, an agent, a",
         "tags": [
           "orch"
         ]
@@ -39690,7 +39764,7 @@
     },
     "/plugins/orch/finish_action": {
       "post": {
-        "description": "Finish something only a person could do: the result is written as a note on the task\nit is about, and that task, when it is a person's, is `merged`.",
+        "description": "Finish something that was to be done: the result is written as a note on the task it\nis about, and that task, when it is a person's, is `merged`. Whoever it is for may, and\nwhoever may write and sees it.",
         "operationId": "orch_finish_action",
         "requestBody": {
           "content": {
@@ -39779,7 +39853,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Finish something only a person could do: the result is written as a note on the task",
+        "summary": "Finish something that was to be done: the result is written as a note on the task it",
         "tags": [
           "orch"
         ]
