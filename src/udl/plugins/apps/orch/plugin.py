@@ -268,7 +268,6 @@ from udl.plugins.apps.orch.models import (
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
-    ManagerVerdict,
     MarkAnswersSeenRequest,
     Mention,
     Mentionable,
@@ -616,6 +615,13 @@ class OrchContext(Protocol):
         ...
 
 
+_LIST_MAX_AGE: Final = 60
+"""How old a pull may be in a list, in seconds (45.56): what the watcher or udl itself changed is
+read again at once, and what a merge is decided on is always asked of GitHub."""
+
+_KEYS_AT_ONCE: Final = 1_000
+"""How many tasks are asked for by name in one query; more than that, and all are read."""
+
 _REF_CACHE_SECONDS: Final = 300.0
 """How long a GitHub answer for a reference is kept (45.22)."""
 
@@ -841,6 +847,24 @@ def _says(task: stored.Task, words: list[str]) -> bool:
     """Whether every word is in the task's key or title, case-insensitively."""
     haystack = f"{task.key} {task.title}".casefold()
     return all(word in haystack for word in words)
+
+
+@dataclass(frozen=True)
+class _Known:
+    """What judging a pull needs of its project, read once however many pulls are judged
+    (45.56: read for each pull again, it grew with the pulls times the tasks)."""
+
+    project: stored.Project
+    """The project itself (its review bot, its merger)."""
+    states: Mapping[str, str]
+    """Every task's state, by key."""
+    accounts: Mapping[str, str]
+    """The connected account of each GitHub repository the project has, by owner/repo in lower
+    case."""
+    slugs: Mapping[str, str]
+    """The slug of the GitHub app behind each of the project's repos, by the repo's name here."""
+    managers: Mapping[str, str]
+    """The manager whose OK a pull needs, by the agent whose pull it is."""
 
 
 @dataclass(frozen=True)
@@ -5144,8 +5168,10 @@ class Orch(AppPlugin[OrchSettings]):
         for project, keys in wanted.items():
             if not keys:
                 continue
-            tasks = await self.records.list(stored.Task, RecordQuery(where={"project": project}))
-            for task in tasks:
+            query = RecordQuery(where={"project": project})
+            if len(keys) <= _KEYS_AT_ONCE:
+                query = RecordQuery(where={"project": project}, among={"key": frozenset(keys)})
+            for task in await self.records.list(stored.Task, query):
                 if task.key in keys:
                     found[(project, task.key)] = _task_resource_of(task)
         return found
@@ -7756,17 +7782,37 @@ class Orch(AppPlugin[OrchSettings]):
             if key:
                 wanted[project].add(key)
         resources = await self._task_resources(wanted)
+        return await self._actions_of(project, all_actions, resources, read)
+
+    async def _actions_of(
+        self,
+        project: str,
+        every: Sequence[stored.HumanAction],
+        resources: dict[tuple[str, str], str],
+        read: ResourceFilter,
+    ) -> Actions:
+        """Those of `every` the caller may read, each with its notes (one read for them all)."""
         found = [
             one
-            for one in all_actions
+            for one in every
             if _readable_task(read, one.project, one.task or one.after, resources)
         ]
-        notes = stored.NoteRecords(self.records)
-        shaped: list[Action] = []
-        for one in found:
-            said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
-        return Actions(project=project, actions=shaped)
+        notes = await stored.NoteRecords(self.records).for_owners(
+            OwnerKind.ACTION, [one.id for one in found]
+        )
+        said = {
+            info.id: info
+            for info in await self._note_infos([note for some in notes.values() for note in some])
+        }
+        return Actions(
+            project=project,
+            actions=[
+                _action(one).model_copy(
+                    update={"notes": [said[note.id] for note in notes.get(one.id, [])]}
+                )
+                for one in found
+            ],
+        )
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
         """Finish something only a person could do: the result is written as a note on the task
@@ -8100,12 +8146,23 @@ class Orch(AppPlugin[OrchSettings]):
         with what followed each. It reads: nothing changes."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
+        tasks = await stored.TaskRecords(self.records).tasks(project)
+        return await self._merge_list(project, tasks, read, service=service)
+
+    async def _merge_list(
+        self,
+        project: str,
+        all_tasks: Sequence[stored.Task],
+        may: ResourceFilter,
+        *,
+        service: UDLService,
+    ) -> MergeList:
+        """`project`'s merge list, of its tasks the caller may read."""
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        all_tasks = await stored.TaskRecords(self.records).tasks(project)
         resources = {(one.project, one.key): _task_resource_of(one) for one in all_tasks}
-        tasks = [one for one in all_tasks if _readable_task(read, one.project, one.key, resources)]
+        tasks = [one for one in all_tasks if _readable_task(may, one.project, one.key, resources)]
         since = self.clock.now() - timedelta(days=merged.DAYS)
         # (One read per record kind for the whole list, not one per task (45.15), and the pulls
         # read all at once. A pull that cannot be read is that row's blocker, not the list's.)
@@ -8194,7 +8251,9 @@ class Orch(AppPlugin[OrchSettings]):
                     updated_at=self.clock.now(),
                 )
         project = await self._project_for_read(request.project, read)
-        merge = await self.merge_list(MergeListRequest(project=project), service=service)
+        # (Every task, read once for the three lists.)
+        tasks = await stored.TaskRecords(self.records).tasks(project)
+        merge = await self._merge_list(project, tasks, read, service=service)
         hub = service.hub_db
         from udl.people.grants import needs_permission_check
 
@@ -8225,9 +8284,7 @@ class Orch(AppPlugin[OrchSettings]):
         open_questions = await stored.QuestionRecords(self.records).questions(
             project, state=QuestionState.OPEN, to="humans"
         )
-        inbox_resources = await self._task_resources(
-            {project: {one.task for one in open_questions if one.task}}
-        )
+        inbox_resources = {(project, one.key): _task_resource_of(one) for one in tasks}
         questions = [
             _question(one)
             for one in sorted(
@@ -8239,7 +8296,12 @@ class Orch(AppPlugin[OrchSettings]):
                 key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )
         ]
-        to_do = await self.list_actions(ListActionsRequest(project=project))
+        to_do = await self._actions_of(
+            project,
+            await acted.ActionRecords(self.records).actions(project, state=ActionState.OPEN),
+            inbox_resources,
+            read,
+        )
         stored_agents = await stored.AgentRecords(self.records).agents()
         agents = await self._agent_lines(self.service, visibility, stored_agents)
         now = self.clock.now()
@@ -8718,6 +8780,10 @@ class Orch(AppPlugin[OrchSettings]):
         reviews: dict[str, list[stored.Review]] = {}
         for review in await stored.ReviewRecords(self.records).for_project(project.name):
             reviews.setdefault(review.task, []).append(review)
+        open_ones = [one for one in shown if one.state not in (MERGED, DONE) and one.key in links]
+        known = None
+        if service is not None and open_ones:
+            known = await self._known(project, tasks, of=open_ones)
         guard_files: dict[str, list[str]] = {}
         for job in await stored.GateJobRecords(self.records).jobs(project=project.name):
             if job.purpose is GatePurpose.PUSH and job.task not in guard_files:
@@ -8730,6 +8796,7 @@ class Orch(AppPlugin[OrchSettings]):
                         project,
                         one,
                         tasks,
+                        known=known,
                         links=links.get(one.key, []),
                         notes=notes.get(one.id, []),
                         reviews=reviews.get(one.key, []),
@@ -8747,6 +8814,7 @@ class Orch(AppPlugin[OrchSettings]):
         task: stored.Task,
         tasks: Sequence[stored.Task],
         *,
+        known: _Known | None,
         links: Sequence[stored.Link],
         notes: Sequence[stored.Note],
         reviews: Sequence[stored.Review],
@@ -8754,7 +8822,8 @@ class Orch(AppPlugin[OrchSettings]):
     ) -> MergeRow | None:
         """`task` as a merge list reads it, or None when it has no pull to show (one that is open,
         cancelled, or taken for another agent). `service` is None to read no GitHub (a merged
-        task's row needs none). Its links, notes and reviews are handed in, read once for all."""
+        task's row needs none). What is known of the project, and the task's links, notes and
+        reviews, are handed in, read once for all."""
         if task.state in (OPEN, CANCELLED, MOVED):
             return None
         link = stored.choose_pull(links)
@@ -8765,15 +8834,19 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         repo, number = ref
         blockers: list[str] = []
-        if task.state not in (MERGED, DONE) and service is not None:
+        if task.state not in (MERGED, DONE) and service is not None and known is not None:
             try:
-                request: dict[str, object] = {"repo": repo, "number": number}
-                account = await self._repo_account(service, project.name, repo)
+                request: dict[str, object] = {
+                    "repo": repo,
+                    "number": number,
+                    "max_age": _LIST_MAX_AGE,
+                }
+                account = known.accounts.get(repo.lower())
                 if account is not None:
                     request["account"] = account
                 detail = await service.call("github_get_pull", request)
                 pull = Pull.model_validate(detail.model_dump())
-                blockers = (await self._assess(task, pull, project.name)).blockers
+                blockers = self._judged(task, pull, known, reviews).blockers
             except (DoesNotExist, PluginError, UDLError, ValidationError) as error:
                 # (That row's blocker: one pull udl cannot read does not hide the others.)
                 blockers = [f"its pull could not be read: {error}"]
@@ -9259,34 +9332,76 @@ class Orch(AppPlugin[OrchSettings]):
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = {
-            one.key: one.state for one in await stored.TaskRecords(self.records).tasks(project)
-        }
-        manager, approval = await self._reviewed(project, task, pull.head_sha)
+        known = await self._known(
+            found, await stored.TaskRecords(self.records).tasks(project), of=[task]
+        )
+        reviews = await stored.ReviewRecords(self.records).for_task(project, task.key)
+        return self._judged(task, pull, known, reviews)
+
+    def _judged(
+        self, task: stored.Task, pull: Pull, known: _Known, reviews: Sequence[stored.Review]
+    ) -> Readiness:
+        """`readiness()` for `task`, by what is known of its project and its pull's reviews
+        (newest first)."""
+        manager = known.managers.get(task.assignee or "")
+        said = next((one for one in reviews if one.head == pull.head_sha), None)
         return assess(
             pull,
-            bot=found.review_bot,
+            bot=known.project.review_bot,
             task=task,
-            tasks=tasks,
+            tasks=known.states,
             manager=manager,
-            approval=approval,
-            app_slug=await self._app_slug(project, task),
+            # (Only this manager's review is its OK: one saved under another name — a report's
+            # own, say — is not the manager's verdict, 27.8.)
+            approval=said.verdict if said is not None and said.by == manager else None,
+            app_slug=known.slugs.get(task.repo or ""),
         )
 
-    async def _app_slug(self, project: str, task: stored.Task) -> str | None:
-        """The slug of the GitHub app account of `task`'s repo, when it has one."""
+    async def _known(
+        self, project: stored.Project, tasks: Sequence[stored.Task], *, of: Sequence[stored.Task]
+    ) -> _Known:
+        """What judging the pulls of the tasks `of` needs of `project`, whose tasks are `tasks`."""
+        accounts: dict[str, str] = {}
+        slugs: dict[str, str] = {}
         service = self.service
-        if service is None or task.repo is None:
-            return None
-        records = stored.RepoRecords(self.records)
-        repo = await records.repo(project, task.repo)
-        if repo is None:
-            return None
-        account_ref = await records.account_for(project, repo.github, service=service)
-        if account_ref is None:
-            return None
+        if service is not None:
+            records = stored.RepoRecords(self.records)
+            for repo in await records.repos(project.name):
+                github = repo.github.lower()
+                if github not in accounts:
+                    ref = await records.account_of(repo, service=service)
+                    if ref is None:
+                        continue
+                    accounts[github] = ref
+                slug = await self._app_slug(service, accounts[github])
+                if slug is not None:
+                    slugs[repo.name] = slug
+        managers: dict[str, str] = {}
+        assignees = {one.assignee for one in of if one.assignee}
+        workers = {one for one in assignees if not names.is_person(one)}
+        if workers:
+            agents = await stored.AgentRecords(self.records).agents()
+            reviews: dict[str, bool] = {}
+            for worker in workers:
+                # (The nearest agent above it that has the `review` power, 27.8.)
+                for above in managers_of(agents, worker):
+                    if above.name not in reviews:
+                        reviews[above.name] = (await self._powers_of(above)).review
+                    if reviews[above.name]:
+                        managers[worker] = above.name
+                        break
+        return _Known(
+            project=project,
+            states={one.key: one.state for one in tasks},
+            accounts=accounts,
+            slugs=slugs,
+            managers=managers,
+        )
+
+    async def _app_slug(self, service: UDLService, ref: str) -> str | None:
+        """The slug of the GitHub app the account `ref` is, when it is one."""
         try:
-            account = await service.accounts.get(account_ref)
+            account = await service.accounts.get(ref)
         except DoesNotExist:
             return None
         slug = account.options.get("app_slug")
@@ -9300,24 +9415,6 @@ class Orch(AppPlugin[OrchSettings]):
         if self.service is None:
             return agent.powers()
         return await powers_of(self.service, agent)
-
-    async def _reviewed(
-        self, project: str, task: stored.Task, head: str
-    ) -> tuple[str | None, ManagerVerdict | None]:
-        """The manager whose OK `task` needs for `head`, and what it said (None when it has not
-        looked): the nearest agent above the task's assignee that has the `review` power (27.8)."""
-        if not task.assignee or names.is_person(task.assignee):
-            return None, None
-        agents = stored.AgentRecords(self.records)
-        above = managers_of(await agents.agents(), task.assignee)
-        for one in above:
-            if not (await self._powers_of(one)).review:
-                continue
-            found = await stored.ReviewRecords(self.records).for_head(project, task.key, head)
-            # (Only this manager's review is its OK: one saved under another name — a report's
-            # own, say — is not the manager's verdict, 27.8.)
-            return one.name, found.verdict if found is not None and found.by == one.name else None
-        return None, None
 
     async def _plans_in(self, project: str, feature: str) -> None:
         """Refuse a change to a feature's tasks when none of the caller's reports works on it

@@ -168,7 +168,10 @@ async def test_two_accounts_use_the_repo_s_own_account(
     if closed.state != READY:
         await tasks.move(closed, READY, by=Who(kind="system", role="ready"))
 
-    # suggestion row (merge list)
+    # suggestion row (merge list: what was read a moment ago will do for it, 45.56)
+    github = await service.integrations.get("github")
+    assert isinstance(github, GitHubIntegration)
+    github.kept.forget("github:work", REPO, 7)
     fake.sent.clear()
     await service.call("orch_merge_list", {"project": "udl"})
     assert asked_with(fake) == {f"Bearer {WORK}"}
@@ -351,24 +354,23 @@ async def test_app_slug_handles_missing_pieces(
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
     records = AppRecords(service.db)
-    task = await TaskRecords(records).task("udl", "F-1.1")
-    assert task is not None
+    project = await ProjectRecords(records).project("udl")
+    assert project is not None
 
-    assert (
-        await app._app_slug("udl", task.model_copy(update={"repo": None}))  # pyright: ignore[reportPrivateUsage]
-        is None
-    )
-    assert (
-        await app._app_slug("udl", task.model_copy(update={"repo": "missing"}))  # pyright: ignore[reportPrivateUsage]
-        is None
-    )
+    async def slugs() -> dict[str, str]:
+        """The slug of each repo's app, as a pull is judged by it."""
+        known = await app._known(project, [], of=[])  # pyright: ignore[reportPrivateUsage]
+        return dict(known.slugs)
+
+    assert await slugs() == {}, "its account is not connected"
 
     await _connect_app(service, fake)
+    assert list(await slugs()) == ["widgets"]
     account = await service.accounts.get("github:work")
     await service.accounts.save(
         account.model_copy(update={"options": {**account.options, "app_slug": 123}})
     )
-    assert await app._app_slug("udl", task) is None  # pyright: ignore[reportPrivateUsage]
+    assert await slugs() == {}, "what is kept there is no slug"
 
     monkeypatch.setattr(app, "service", None)
-    assert await app._app_slug("udl", task) is None  # pyright: ignore[reportPrivateUsage]
+    assert await slugs() == {}

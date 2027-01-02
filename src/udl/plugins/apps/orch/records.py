@@ -1603,14 +1603,16 @@ class RepoRecords:
     async def account_for(self, project: str, github: str, *, service: UDLService) -> str | None:
         """The account of `project`'s repo whose GitHub is `github` (owner/repo, ignoring case),
         when that account is connected; otherwise None."""
-        from udl.integrations.accounts import AccountRef
-
         wanted = github.lower()
         repo = next(
             (one for one in await self.repos(project) if one.github.lower() == wanted), None
         )
-        if repo is None:
-            return None
+        return None if repo is None else await self.account_of(repo, service=service)
+
+    async def account_of(self, repo: Repo, *, service: UDLService) -> str | None:
+        """The account of `repo`, when it is connected; otherwise None."""
+        from udl.integrations.accounts import AccountRef
+
         ref = AccountRef.parse(repo.account)
         found = await service.accounts.find(ref.integration, ref.name)
         if found is None or found.connected_at is None:

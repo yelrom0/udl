@@ -14,6 +14,7 @@ repository again only when GitHub says it changed
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 # Package Imports
 import pytest
@@ -24,8 +25,10 @@ from support.clock import FakeClock
 from support.generated import hints
 from support.github import BASE, LOGIN, TOKEN, FakeGitHub, check_run_body
 from support.integrations import MemoryState, RecordingSink, StubHandle
-from udl.errors import ConfigError, NotAllowed, ReauthRequired
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, ReauthRequired
 from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
+from udl.plugins.integrations.github.client import GitHubClient
+from udl.plugins.integrations.github.kept import MAX_AGE
 from udl.plugins.integrations.github.models import GhCheckRun, GhCommit
 from udl.plugins.integrations.github.plugin import (
     CommentRequest,
@@ -233,6 +236,152 @@ async def test_a_pull_is_read_with_its_reviews(github: GitHubIntegration, fake: 
     assert [(one.state, one.author, one.body, one.submitted_at) for one in found.reviews] == [
         ("CHANGES_REQUESTED", "human", "Please fix", submitted)
     ]
+
+
+async def test_what_a_pull_needs_is_asked_for_at_once(
+    github: GitHubIntegration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything but the pull itself waits for everything else here: one after the other, the
+    first would wait forever."""
+    asked = ("get_commit", "list_check_runs", "list_comments", "list_review_comments")
+    together = asyncio.Barrier(len(asked) + 1)
+    for name in (*asked, "list_reviews"):
+        real = getattr(GitHubClient, name)
+
+        async def waiting(
+            client: GitHubClient, *args: object, real: Callable[..., Any] = real
+        ) -> object:
+            await together.wait()
+            return await real(client, *args)
+
+        monkeypatch.setattr(GitHubClient, name, waiting)
+
+    async with asyncio.timeout(10):
+        found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.number == 7
+
+
+async def test_what_could_not_be_read_of_a_pull_is_udl_s_own_error(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    fake.fail[f"GET /repos/{REPO}/issues/7/comments"] = 403
+
+    with pytest.raises(NotAllowed):
+        await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+
+# A pull that was read a moment ago (45.56): a list of pulls takes that, a merge never does.
+
+
+def lately(number: int = 7) -> GetPullRequest:
+    """A pull as a list asks for it: one read within the last minute will do."""
+    return GetPullRequest(repo=REPO, number=number, max_age=60)
+
+
+async def test_a_list_takes_a_pull_that_was_read_within_the_minute(
+    github: GitHubIntegration, fake: FakeGitHub, clock: FakeClock
+) -> None:
+    first = await github.get_pull(handle(), lately())
+    fake.calls.clear()
+    await clock.advance(timedelta(seconds=59))
+
+    assert await github.get_pull(handle(), lately()) == first
+    assert fake.calls == []
+
+    await clock.advance(timedelta(seconds=2))
+    await github.get_pull(handle(), lately())
+    assert f"GET /repos/{REPO}/pulls/7" in fake.calls
+
+
+async def test_a_pull_is_asked_for_afresh_unless_told_otherwise(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    """(What a merge is decided on is what GitHub says now.)"""
+    await github.get_pull(handle(), lately())
+    fake.push("def5678")
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.head_sha == "def5678"
+    fake.calls.clear()
+    assert (await github.get_pull(handle(), lately())).head_sha == "def5678"
+    assert fake.calls == [], "a fresh answer is kept too"
+
+
+async def test_two_lists_at_once_read_a_pull_once(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    await asyncio.gather(*(github.get_pull(handle(), lately()) for _ in range(5)))
+
+    assert fake.calls.count(f"GET /repos/{REPO}/pulls/7") == 1
+
+
+async def test_another_pull_or_account_has_its_own(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    await github.get_pull(handle(), lately())
+    fake.calls.clear()
+
+    assert (await github.get_pull(handle(), lately(8))).number == 8
+    other = handle()
+    other.account = other.account.model_copy(update={"name": "home"})
+    await github.get_pull(other, lately())
+
+    assert fake.calls.count(f"GET /repos/{REPO}/pulls/8") == 1
+    assert fake.calls.count(f"GET /repos/{REPO}/pulls/7") == 1
+
+
+async def test_a_pull_that_could_not_be_read_is_asked_for_again(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    with pytest.raises(DoesNotExist):
+        await github.get_pull(handle(), lately(99))
+    fake.open_pull(number=99, head="feat/late")
+
+    assert (await github.get_pull(handle(), lately(99))).number == 99
+
+
+@pytest.mark.parametrize("what", ["comment", "rerun", "merge", "open"])
+async def test_what_udl_does_to_a_pull_is_seen_at_once(
+    github: GitHubIntegration, fake: FakeGitHub, what: str
+) -> None:
+    fake.set_checks("abc1234", failing_run())
+    await github.get_pull(handle(), lately())
+    if what == "comment":
+        await github.comment(handle(), CommentRequest(repo=REPO, number=7, body="Thanks"))
+    elif what == "rerun":
+        await github.rerun_checks(handle(), RerunRequest(repo=REPO, number=7))
+    elif what == "merge":
+        await github.merge_pull(
+            handle(),
+            MergePullRequest(repo=REPO, number=7, sha="abc1234", confirm="acme/widgets#7"),
+        )
+    else:
+        await github.open_pull(
+            handle(), OpenPullRequest(repo=REPO, title="Anew", head="feat/widgets", base="main")
+        )
+    fake.calls.clear()
+
+    await github.get_pull(handle(), lately())
+
+    assert f"GET /repos/{REPO}/pulls/7" in fake.calls
+
+
+async def test_a_pull_that_changes_while_it_is_read_is_not_kept(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    """(The answer may be from before the change, so the next one to ask reads it again.)"""
+    fake.delay = 0.01
+    reading = asyncio.create_task(github.get_pull(handle(), lately()))
+    await asyncio.sleep(0.005)
+    await github.comment(handle(), CommentRequest(repo=REPO, number=7, body="Thanks"))
+    await reading
+    fake.calls.clear()
+
+    await github.get_pull(handle(), lately())
+
+    assert f"GET /repos/{REPO}/pulls/7" in fake.calls
 
 
 async def test_an_issue_is_read(github: GitHubIntegration, fake: FakeGitHub) -> None:
@@ -666,6 +815,42 @@ async def test_a_rerun_s_verdict_is_published(
     ]
     assert verdicts == [("failure", ["pytest"]), ("success", [])]
     assert len(fake.reruns) == 1
+
+
+@pytest.mark.parametrize("what", ["push", "comment", "check"])
+async def test_what_the_watcher_sees_is_no_longer_kept(
+    github: GitHubIntegration, fake: FakeGitHub, clock: FakeClock, what: str
+) -> None:
+    """The one pull that changed is read again, and the other isn't."""
+    fake.set_checks("abc1234", check_run_body("pytest", None))
+    state = MemoryState(GitHubIntegration.state_model)
+    task = watching(github, handle(), RecordingSink(GitHubIntegration), state)
+    try:
+        await until(lambda: bool(state.saved), clock)
+        for number in (7, 8):
+            await github.get_pull(
+                handle(), GetPullRequest(repo=REPO, number=number, max_age=MAX_AGE)
+            )
+        looks = len(state.saved)
+        if what == "push":
+            fake.push("def5678")
+        elif what == "comment":
+            fake.comment("Please fix it")
+        else:
+            fake.finish_check("abc1234", "success")
+        await until(lambda: len(state.saved) > looks, clock)
+        fake.calls.clear()
+
+        for number in (7, 8):
+            await github.get_pull(
+                handle(), GetPullRequest(repo=REPO, number=number, max_age=MAX_AGE)
+            )
+    finally:
+        task.cancel()
+        await asyncio.wait([task])
+
+    assert f"GET /repos/{REPO}/pulls/7" in fake.calls
+    assert f"GET /repos/{REPO}/pulls/8" not in fake.calls
 
 
 async def test_a_pull_nothing_happened_to_costs_no_rate_limit(
