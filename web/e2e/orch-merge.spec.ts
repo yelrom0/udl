@@ -133,6 +133,25 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 			{ timeout: 60_000 },
 		)
 		.toBe(true);
+	// (Both themes run against one server: the first theme merges this pull below.)
+	const before = (await call(page, "get_task", { key: "29.8" })) as {
+		task?: { state?: string };
+	};
+	const merged = before.task?.state === "done" || before.task?.state === "merged";
+	if (!merged) {
+		// (45.61: the bot says something on a line, in a repository that wants that settled first.
+		// It is said before the push, because a list may show a pull as it was up to a minute ago,
+		// until udl sees it change.)
+		const spoken = await page.request.post(`${controls}/github/thread`, {
+			data: {
+				path: "src/app.py",
+				line: 42,
+				text: "This loses the last row.",
+				login: "claude[bot]",
+			},
+		});
+		expect(spoken.ok(), `the thread answered ${spoken.status()}`).toBe(true);
+	}
 	// (A person pushing to the pull is what makes udl look at it again, and the link's head is
 	// what the merge is at.)
 	const pushed = await page.request.post(`${controls}/github`, { data: { sha: "abc1235" } });
@@ -164,12 +183,9 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 		)
 		.toBe("abc1235");
 
-	// (Both themes run against one server: the first theme merged this pull, and the second
-	// finds the task done — the merge itself is proved once, and the note both times.)
-	const before = (await call(page, "get_task", { key: "29.8" })) as {
-		task?: { state?: string };
-	};
-	if (before.task?.state === "done" || before.task?.state === "merged") {
+	// (The second theme finds the task done: the merge itself is proved once, and the note both
+	// times.)
+	if (merged) {
 		const next = (await call(page, "get_task", { key: "29.9" })) as {
 			notes?: { note_kind: string; text: string }[];
 		};
@@ -181,12 +197,6 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 		).toBe(true);
 		return;
 	}
-
-	// (45.61: the bot says something on a line, in a repository that wants that settled first.)
-	const spoken = await page.request.post(`${controls}/github/thread`, {
-		data: { path: "src/app.py", line: 42, text: "This loses the last row.", login: "claude[bot]" },
-	});
-	expect(spoken.ok(), `the thread answered ${spoken.status()}`).toBe(true);
 
 	await gotoWorkspace(page, "/ui/p/orch/merge");
 	const row = page

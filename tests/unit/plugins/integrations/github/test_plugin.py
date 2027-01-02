@@ -724,10 +724,13 @@ async def test_a_thread_nobody_answered_is_closed_with_an_answer_only(
     assert (said.body, said.in_reply_to_id) == ("Fixed in abc1234", opened.id)
 
 
+@pytest.mark.parametrize(("author", "answered_by"), [("claude[bot]", LOGIN), (LOGIN, "")])
 async def test_an_answer_is_written_once_when_closing_is_tried_again(
-    github: GitHubIntegration, fake: FakeGitHub
+    github: GitHubIntegration, fake: FakeGitHub, author: str, answered_by: str
 ) -> None:
-    opened = fake.review_comment("This leaks", login="claude[bot]")
+    """(Also in a thread that udl's own account opened: an answer is somebody else's, and what
+    its author adds isn't one.)"""
+    opened = fake.review_comment("This leaks", login=author)
     asked = closing(fake.thread_id(opened), "Fixed in abc1234")
     fake.threads_stay = True
     with pytest.raises(NotAllowed):
@@ -736,7 +739,7 @@ async def test_an_answer_is_written_once_when_closing_is_tried_again(
 
     closed = await github.close_thread(handle(), asked)
 
-    assert (closed.closed, closed.answer) == (True, "Fixed in abc1234")
+    assert (closed.closed, closed.answered_by) == (True, answered_by)
     answers = [note.body for note in fake.review_comments["acme/widgets#7"][1:]]
     assert answers == ["Fixed in abc1234"]
 

@@ -1561,14 +1561,16 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 hint="Say in `reply` what became of it: it is written there, then it is closed.",
             )
         try:
-            # (An answer that is there already is from a try whose closing failed.)
-            if reply and reply != (thread.answer or "").strip():
+            # (When it is the last thing said there, it is from a try whose closing failed.)
+            if reply and reply != found.comments[-1].body.strip():
                 said = await client.answer_review_comment(
                     repo, request.number, found.comments[0].id, reply
                 )
-                thread = thread.model_copy(
-                    update={"answered_by": said.user.login, "answer": said.body}
-                )
+                # (What its own author adds is not an answer, as in `ReviewThread.of`.)
+                if said.user.login != thread.author:
+                    thread = thread.model_copy(
+                        update={"answered_by": said.user.login, "answer": said.body}
+                    )
             await client.close_thread(repo, thread.id)
         finally:
             self.kept.forget(account.ref, repo, request.number)
