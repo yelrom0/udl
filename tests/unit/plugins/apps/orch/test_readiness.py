@@ -217,6 +217,93 @@ def test_a_word_like_a_status_further_on_is_not_one(line: str) -> None:
     assert not clean(verdict)
 
 
+def _checked(heading: str, *lines: str, verdict: str = "all clear") -> str:
+    """A first review with one list under `heading`, and the bot's last line."""
+    return "\n".join(
+        ["## Review: 45.57", "", heading, "", *lines, "", f"**Verdict: {verdict}**"],
+    )
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "**What I checked**",
+        "### What I checked",
+        "**What I checked:**",
+        "## Checked",
+        "**Verified**",
+        "### Positive observations",
+        "### 3. Positive observations",
+        "**Positives**",
+        "### What works well",
+        "## Strengths",
+    ],
+)
+def test_a_list_of_what_the_bot_checked_is_no_list_of_items(heading: str) -> None:
+    """A bold label under such a heading names a part of the change, not a finding (45.72)."""
+    found = parse_review(
+        _checked(
+            heading,
+            "- **Who hears what (`events.py`).** `private` kinds skip the hub admin's bypass.",
+            "- **Web.**",
+            "  - `#chat-<uuid>` is matched strictly.",
+            "1. **`_chats_waiting`.** It is computed before the early return.",
+        )
+    )
+    assert found.items == []
+    assert clean(found)
+
+
+def test_the_same_list_counts_when_the_bot_wants_changes_or_gives_no_verdict() -> None:
+    line = "- **Web.** The address is matched strictly."
+    asked = parse_review(_checked("**What I checked**", line, verdict="changes needed"))
+    assert [item.text for item in asked.items] == ["Web."]
+    assert not clean(asked)
+    silent = parse_review(f"**What I checked**\n\n{line}\n")
+    assert not clean(silent)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- **Nit:** the name says less than it could.",
+        "- **Nit (optional), `events.py`:** the name says less than it could.",
+        "- **Minor issue.** The list is read twice.",
+        "- **Possible bug:** the list is read twice.",
+        "- **Suggestion:** read the list once.",
+        "- **Optional:** read the list once.",
+        "- **The lock is held: NOT FIXED.**",
+        "- **NEW ISSUE:** the lock is held.",
+        "- **The lock is held** **PARTIALLY FIXED**",
+    ],
+)
+def test_a_finding_among_what_the_bot_checked_stays_open(line: str) -> None:
+    found = parse_review(_checked("**What I checked**", "- **Web.** Fine.", line))
+    assert len(found.items) == 1
+    assert not clean(found)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["### Issues", "**Issues checked**", "### What I checked and would change", "### Notes", ""],
+)
+def test_an_all_clear_never_overrides_a_list_under_another_heading(heading: str) -> None:
+    found = parse_review(_checked(heading, "- **The lock is held.** It should not be."))
+    assert [item.text for item in found.items] == ["The lock is held."]
+    assert not clean(found)
+
+
+def test_what_was_checked_ends_at_the_next_heading() -> None:
+    body = _checked(
+        "**What I checked**",
+        "- **Web.** Fine.",
+        "",
+        "### Issues",
+        "- **The lock is held.** It should not be.",
+    )
+    assert [item.text for item in parse_review(body).items] == ["The lock is held."]
+
+
 def test_a_status_udl_does_not_know_is_open() -> None:
     body = """| # | Item | Status |
 | - | ---- | ------ |

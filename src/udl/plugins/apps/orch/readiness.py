@@ -113,6 +113,20 @@ _STATUS_FIRST: Final = re.compile(rf"^({_WORDS})\s*(?:\([^)]*\))?\s*:\s*(.*)$", 
 _STATUS_AFTER: Final = re.compile(rf"^(.*?):\s*({_WORDS})\b", re.IGNORECASE)
 """`<what the item is>: <STATUS>`, how an earlier-items list writes one."""
 
+_HEADING: Final = re.compile(r"^\s*(?:#{1,6}\s+(.+?)|\*\*((?:(?!\*\*).)+)\*\*:?)\s*$")
+"""A heading: a `#` line, or a line that is one bold part as a whole."""
+_NO_FINDINGS: Final = re.compile(
+    r"(?:\d+[.)]\s*)?(?:what (?:i|was) (?:checked|verified)|what works(?: well)?|checked|verified"
+    r"|positives?|positive (?:observations|points)|strengths)\s*[:.]?",
+    re.IGNORECASE,
+)
+"""A heading whose list says what the bot checked, or what it liked (45.72)."""
+_FINDING: Final = re.compile(
+    r"\b(?:nits?|issues?|bugs?|problems?|suggestions?|optional|concerns?|blockers?)\b",
+    re.IGNORECASE,
+)
+"""A label that names a finding, wherever it stands."""
+
 _SHOWN: Final = 400
 """How much of what a review thread says a list shows."""
 _OLD: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -226,7 +240,7 @@ def parse_review(body: str) -> ReviewVerdict:
     and an unknown assessment never overrides an open item."""
     lines = body.splitlines()
     return ReviewVerdict(
-        items=_table_items(lines) or _listed_items(lines),
+        items=_table_items(lines) or _listed_items(lines, all_clear=_ends_clear(lines)),
         assessment=_assessment(lines),
         reviewed_sha=_reviewed_sha(lines),
     )
@@ -521,17 +535,31 @@ def _cells(line: str) -> list[str]:
     return [cell.replace("\\|", "|").strip() for cell in stripped.split("|")]
 
 
-def _listed_items(lines: list[str]) -> list[ReviewItem]:
+def _ends_clear(lines: list[str]) -> bool:
+    """Whether the bot's last line is its `**Verdict: all clear**`."""
+    last = next((line for line in reversed(lines) if line.strip()), "")
+    found = _VERDICT.match(last)
+    return found is not None and found[1].lower() == "all clear"
+
+
+def _listed_items(lines: list[str], *, all_clear: bool = False) -> list[ReviewItem]:
     """The items of a numbered or bulleted list, each written `<the item>: <STATUS>` (an
     earlier item) or `<STATUS>: <the item>` (a new issue), in bold or not, or
     `**<the item>** **<STATUS>**`.
 
     A bold label with no status in it (`- **Nit:** ...`) is an item too: the bot listed it, and
-    only an item it calls fixed is one udl may forget."""
+    only an item it calls fixed is one udl may forget. The one exception is a list under a
+    heading such as "What I checked" in a review that ends in `all_clear`: its labels name parts
+    of the change, unless one says that it is a finding (45.72)."""
     items: list[ReviewItem] = []
+    only_checked = False
     for line in lines:
         found = _LIST_ITEM.match(line)
         if found is None:
+            heading = _HEADING.match(line)
+            if heading is not None:
+                title = (heading[1] or heading[2]).replace("**", "").strip()
+                only_checked = all_clear and _NO_FINDINGS.fullmatch(title) is not None
             continue
         number, rest = found[1] or "", found[2].strip()
         beside = _STATUS_BESIDE.match(rest)
@@ -549,7 +577,7 @@ def _listed_items(lines: list[str]) -> list[ReviewItem]:
             items.append(ReviewItem(number=number, text=after[1].strip(), status=_status(after[2])))
             continue
         label = _BOLD.match(rest)
-        if label is not None:
+        if label is not None and (not only_checked or _FINDING.search(label[1])):
             items.append(ReviewItem(number=number, text=label[1].strip().rstrip(":").strip()))
     return items
 
