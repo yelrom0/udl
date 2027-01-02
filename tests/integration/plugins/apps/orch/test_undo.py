@@ -351,7 +351,7 @@ async def test_an_agent_takes_back_only_answers_to_what_was_asked_of_it(
     with as_agent(MANAGER):
         await answer(service, key, "api")
 
-    with as_agent(other), pytest.raises(NotAllowed, match=f"it is asked of '{MANAGER}'"):
+    with as_agent(other), pytest.raises(DoesNotExist):
         await undo_answer(service, key)
     with as_agent(AGENT, AgentRole.IMPLEMENTER), pytest.raises(NotAllowed):
         await undo_answer(service, key)

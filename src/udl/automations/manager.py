@@ -161,6 +161,7 @@ class Automations:
             since=request.since,
             until=request.until,
         )
+        found = await self.service.event_types.visible(self.service, found)
         return EventList(events=[EventInfo.of(record) for record in found])
 
     async def get_event(self, request: EventRequest) -> EventDetail:
@@ -199,7 +200,7 @@ class Automations:
 
     async def _event(self, event_id: UUID) -> EventRecord:
         found = await self.service.db.get_record(EventRecord, event_id)
-        if found is None:
+        if found is None or not await self.service.event_types.visible(self.service, [found]):
             raise DoesNotExist(
                 f"No event {event_id}",
                 hint="`udl events list` lists them (events older than "

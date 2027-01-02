@@ -2,6 +2,7 @@ import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { setCurrentAbout } from "../chatLink";
+import { forWhom } from "../forWhom";
 import { Card } from "../inbox/cards";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
@@ -81,10 +82,13 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 				<h2 className="text-xl font-semibold">{question.title}</h2>
 				<RepoLink ctx={ctx} project={project} />
 				<p className="text-xs opacity-70">
-					{`asked by ${question.asked_by === "" ? "udl" : question.asked_by}${
-						question.to === "" ? "" : ` · to ${question.to}`
-					}`}
+					{`asked by ${question.asked_by === "" ? "udl" : question.asked_by}${` · ${forWhom(question.to, question)}`}`}
 				</p>
+				{open && !question.for_me && (
+					<p className="text-sm">
+						{`This is ${forWhom(question.to, question)}. An answer from you is given in their place.`}
+					</p>
+				)}
 			</header>
 
 			{question.text !== "" && <Markdown ctx={ctx} project={project} text={question.text} />}

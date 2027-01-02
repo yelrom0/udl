@@ -3328,7 +3328,7 @@ async def _check_permission(
         owner_refusal,
         permitted,
     )
-    from udl.people.permissions import required_permission
+    from udl.people.permissions import evaluate_read, reads_anywhere, required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
     from udl.people.principals import current_principal
 
@@ -3387,6 +3387,20 @@ async def _check_permission(
         own_ok = True
         if ceiling is not None:
             ceiling_ok = allowed_anywhere(ceiling, permission)
+    if not (own_ok and ceiling_ok) and op.hints.theirs is not None:
+        # (What is addressed to the caller is theirs to answer or to finish: reading it will
+        # do. Before the request is read, it may still turn out to be theirs.)
+        theirs = (
+            reads_anywhere(statements, ceiling)
+            if request is None
+            else all(
+                evaluate_read(statements, one).allowed
+                and (ceiling is None or evaluate_read(ceiling, one).allowed)
+                for one in checked
+            )
+            and await op.hints.theirs(service, request)
+        )
+        own_ok, ceiling_ok = own_ok or theirs, ceiling_ok or theirs
     allowed = own_ok and ceiling_ok
     if not allowed:
         from udl.people.permissions import area_of
@@ -3395,8 +3409,6 @@ async def _check_permission(
         # (A named thing the caller cannot even read is not there, as far as they can tell;
         # one they may read but not change is a plain refusal, 57.3.)
         specific = [one for one in checked if one not in (ANYWHERE, WORKSPACE, "*")]
-
-        from udl.people.permissions import evaluate_read
 
         def readable(one: str) -> bool:
             if read_permission == "orch.read":

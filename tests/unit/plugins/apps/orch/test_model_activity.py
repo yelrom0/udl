@@ -30,6 +30,8 @@ from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
     CustomRole,
+    Group,
+    GroupMember,
     Membership,
     ProjectRole,
     Role,
@@ -778,11 +780,14 @@ async def test_comment_rows_follow_the_item_s_own_reading_rule(tmp_path: Path) -
             Task(project="mine", feature="1", key="1.1", title="Task 1.1", state=OPEN)
         )
         question = await records.save(
-            Question(project="mine", key="Q-1", title="Ask 1.1", task="1.1")
+            Question(project="mine", key="Q-1", title="Ask 1.1", task="1.1", to="group:readers")
         )
         action = await records.save(
-            HumanAction(project="mine", key="A-1", title="Do 1.1", task="1.1")
+            HumanAction(
+                project="mine", key="A-1", title="Do 1.1", task="1.1", assignee="group:readers"
+            )
         )
+        await hub.upsert_record(Group(workspace="acme", name="readers"))
         feature = await FeatureRecords(records).feature("mine", "1")
         assert feature is not None
         for index, (owner_kind, owner, owner_key) in enumerate(
@@ -836,6 +841,9 @@ async def test_comment_rows_follow_the_item_s_own_reading_rule(tmp_path: Path) -
             )
             users[handle] = user
             await hub.upsert_record(Membership(user=handle, workspace="acme", role=Role.GUEST))
+            await hub.upsert_record(
+                GroupMember(workspace="acme", group="readers", member=f"user:{handle}")
+            )
             await hub.upsert_record(
                 CustomRole(workspace="acme", name=handle, statements=list(statements))
             )

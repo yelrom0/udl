@@ -152,9 +152,24 @@ async def test_an_action_that_is_not_after_names_no_task(actions: ActionRecords)
         await set_action(actions, project="udl", title="Now", after="F-1.1")
 
 
-async def test_an_action_is_a_person_s(actions: ActionRecords) -> None:
-    with pytest.raises(NotAllowed, match="is a person's"):
-        await set_action(actions, project="udl", title="Now", assignee="ernie-c")
+@pytest.mark.parametrize(
+    ("assignee", "stored"),
+    [
+        ("ernie-c", "ernie-c"),
+        ("agent:ernie-c", "ernie-c"),
+        ("user:kim", "user:kim"),
+        ("role:cook", "role:cook"),
+        ("group:floor", "group:floor"),
+        ("humans", None),
+        (None, None),
+    ],
+)
+async def test_an_action_is_for_a_person_an_agent_a_role_a_group_or_anyone(
+    actions: ActionRecords, assignee: str | None, stored: str | None
+) -> None:
+    found = await set_action(actions, project="udl", title="Now", assignee=assignee)
+
+    assert found.assignee == stored
 
 
 # ---------------------------------------------------------------------------------------------

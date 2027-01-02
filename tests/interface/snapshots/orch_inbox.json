@@ -17,6 +17,8 @@
       "project": "udl",
       "asked_by": "",
       "to": "humans",
+      "for_me": true,
+      "returned": false,
       "title": "Which theme?",
       "text": "The shadcn example or the template's?",
       "options": [],
@@ -40,6 +42,9 @@
       "task": "26.4",
       "agent": null,
       "assignee": null,
+      "made_by": "user:owner",
+      "for_me": true,
+      "returned": false,
       "state": "open",
       "result": null,
       "notes": []

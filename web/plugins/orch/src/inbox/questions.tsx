@@ -1,3 +1,4 @@
+import { forWhom } from "../forWhom";
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { Question } from "../model";
@@ -37,14 +38,12 @@ function Head({ question }: { readonly question: Question }) {
 	);
 }
 
-/** Who asked it, and what it is about. */
+/** Who asked it and of whom, and what it is about. */
 function About({ question }: { readonly question: Question }) {
-	if (question.asked_by === "" && question.task === null) {
-		return null;
-	}
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			{question.asked_by !== "" && <span>{`asked by ${question.asked_by}`}</span>}
+			<span>{forWhom(question.to, question)}</span>
 			{question.task !== null && (
 				<KeyLink kind="task" label={question.task} project={question.project} />
 			)}

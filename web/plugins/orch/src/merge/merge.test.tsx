@@ -898,6 +898,33 @@ function scrolls(): string[] {
 	return scrolled;
 }
 
+describe("who a to-do is for (45.55)", () => {
+	it("says it in each row, and that whoever it was for isn't here any more", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "udl" }] };
+			}
+			if (name === "orch_inbox") {
+				return pageInbox([
+					{ ...ACTION, assignee: "user:kim", for_me: true },
+					{ ...ACTION, key: "A-2", assignee: "group:floor", for_me: true },
+					{ ...ACTION, key: "A-3", assignee: null, for_me: true },
+					{ ...ACTION, key: "A-4", assignee: "role:cook", for_me: true, returned: true },
+				]);
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+		await screen.findAllByText("Look at the pull");
+
+		const row = (key: string) => within(document.getElementById(key) as HTMLElement);
+		expect(row("A-1").getByText("for you")).toBeTruthy();
+		expect(row("A-2").getByText("for group floor")).toBeTruthy();
+		expect(row("A-3").getByText("for anyone")).toBeTruthy();
+		expect(row("A-4").getByText("for anyone: role cook isn't here any more")).toBeTruthy();
+	});
+});
+
 describe("To action, coming in at a to-do (#A-1) (45.20)", () => {
 	it("scrolls to it when the answer is already there", async () => {
 		const scrolled = scrolls();
@@ -1013,7 +1040,9 @@ const ACTION = {
 	after: null,
 	task: "29.3",
 	agent: null,
-	assignee: "human",
+	assignee: "",
+	for_me: true,
+	returned: false,
 	notes: [],
 };
 

@@ -124,7 +124,11 @@ const Question = shape({
 	title: text,
 	text,
 	asked_by: text,
+	/** Who it is asked of, and whether that is the one who reads it (45.55). */
 	to: text,
+	for_me: flag,
+	/** Whoever it was asked of is gone: it is everybody's again. */
+	returned: flag,
 	state: text,
 	task: textOrNull,
 	options: list(text),
@@ -220,7 +224,11 @@ const Action = shape({
 	after: textOrNull,
 	task: textOrNull,
 	agent: textOrNull,
+	/** Who it is for (empty: anyone), and whether that is the one who reads it (45.55). */
 	assignee: text,
+	for_me: flag,
+	/** Whoever it was for is gone: it is everybody's again. */
+	returned: flag,
 	notes: list(Note),
 });
 export type Action = Read<typeof Action>;
@@ -1062,10 +1070,10 @@ export function asSize(value: JsonValue | undefined): Size | null {
 	return Size.parse(value);
 }
 
-/** Whether a question waits for a person. An agent asks its manager first, and that one waits for
- * another agent: the bell and the inbox leave it out (`orch_waiting`, `orch_inbox`). */
-export function waitsForPeople(question: Question): boolean {
-	return question.state === "open" && question.to === "humans";
+/** Whether a question waits for the one who reads it, as the bell counts it (`orch_waiting`): it
+ * is asked of them, of a role or group they are in, or of anyone (45.55). */
+export function waitsForMe(question: Question): boolean {
+	return question.state === "open" && question.for_me;
 }
 
 /** Every state a task is in (26.3's Concepts table), in the order a person reads them. */

@@ -19,6 +19,8 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import READY, OwnerKind, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
     Link,
     Question,
     QuestionRecords,
@@ -99,6 +101,7 @@ async def test_waiting_leaves_out_questions_not_asked_of_people_or_answered(
         )
         records = AppRecords(service.db)
         questions = QuestionRecords(records)
+        await AgentRecords(records).save_agent(Agent(name="doer", title="Doer", runner="fake"))
         await questions.save_question(
             Question(project="alpha", key="Q-2", title="To an agent", to="doer")
         )

@@ -36,6 +36,7 @@ from udl.db.records import Record
 from udl.errors import DoesNotExist, InUse, NotAllowed
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import transitions
+from udl.plugins.apps.orch.addressing import HUMANS, normalize
 from udl.plugins.apps.orch.corrections import in_a_line, with_why
 from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
@@ -77,7 +78,6 @@ if TYPE_CHECKING:
     from udl.core.service import UDLService
 
 __all__ = [
-    "HUMANS",
     "QUESTIONS",
     "answer",
     "ask",
@@ -93,9 +93,6 @@ log = logging.getLogger(__name__)
 
 QUESTIONS = "Q-"
 """What a question's key is counted from (`Q-1`, `Q-2` …)."""
-
-HUMANS = "humans"
-"""What a question is asked of when no agent may answer it."""
 
 _Named = tuple[OwnerKind, Task | Feature]
 """A task or a feature a question names, with which of the two it is."""
@@ -113,12 +110,14 @@ async def ask(
     tasks: Sequence[str] = (),
     features: Sequence[str] = (),
     asked_by: str = "",
+    to: str | None = None,
     clock: Clock | None = None,
     service: UDLService | None = None,
 ) -> Question:
-    """Ask `title` in `task`, of the asker's manager when that manager may answer and of the
-    humans otherwise. A blocking question moves `task` to `blocked`, in the same write — and its
-    move is in the task's history, on the app's clock (27.10: the blocked hours are not work).
+    """Ask `title` in `task`, of `to` (an address, orch.addressing) when one is given; else of the
+    asker's manager when that manager may answer, and of the humans otherwise. A blocking question
+    moves `task` to `blocked`, in the same write — and its move is in the task's history, on the
+    app's clock (27.10: the blocked hours are not work).
 
     Raises DoesNotExist when the project, the task, or one of the tasks or features it names is
     not there, and NotAllowed when the task is one the table does not let go to `blocked` (a
@@ -139,13 +138,14 @@ async def ask(
             ),
         )
     named = await _named(questions, project=project, tasks=tasks, features=features)
-    to = await route(questions, asked_by=asked_by, service=service)
+    if to is None:
+        to = await route(questions, asked_by=asked_by, service=service)
     number = await Counters(questions.records).claim(project, QUESTIONS)
     asked = Question(
         project=project,
         key=f"{QUESTIONS}{number}",
         asked_by=asked_by,
-        to=to,
+        to=normalize(to),
         title=title,
         text=text,
         options=list(options),
@@ -201,6 +201,7 @@ async def block(
     task: str,
     reason: str,
     asked_by: str = "",
+    to: str | None = None,
     clock: Clock | None = None,
     service: UDLService | None = None,
 ) -> Question:
@@ -213,6 +214,7 @@ async def block(
         text=reason,
         blocking=True,
         asked_by=asked_by,
+        to=to,
         clock=clock,
         service=service,
     )
@@ -384,10 +386,9 @@ async def escalate(
             f"{key!r} is already the humans'",
             hint="There is nowhere above the humans: say why in a reply, or close it.",
         )
-    agents = AgentRecords(questions.records)
-    asked_of = await agents.agent(found.to)
-    if asked_of is None:
-        raise DoesNotExist(f"There is no agent called {found.to!r} to pass {key!r} up from")
+    # (Above an agent is its manager; above a person, a role or a group is everybody, and so it
+    # is when the agent is gone.)
+    asked_of = await AgentRecords(questions.records).agent(found.to)
     up = await _up_from(questions, asked_of, service=service)
     said = why or f"Passed up to {up}."
     author = (by.who if by is not None else "") or "udl"

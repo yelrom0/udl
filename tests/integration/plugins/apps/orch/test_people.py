@@ -22,7 +22,7 @@ from support.orch import orch_registry
 from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed, UDLError, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -529,9 +529,12 @@ async def test_each_person_has_their_own_inbox(
         assert isinstance(mine, Inbox)
         assert [one.key for one in mine.actions] == ["A-2"]
         assert mine.questions == []
+        # (A question to anyone is for those who may answer it, and Alice's to-do is Alice's:
+        # "all" is what Bob may see, 45.55.)
         everything = await service.call("orch_inbox", {"who": "all"})
         assert isinstance(everything, Inbox)
-        assert [one.key for one in everything.questions] == ["Q-1"]
+        assert everything.questions == []
+        assert [one.key for one in everything.actions] == ["A-2"]
     finally:
         current_principal.reset(bob)
 
@@ -678,6 +681,18 @@ async def test_the_default_inbox_is_me_for_a_person_and_all_for_an_agent(
     await AgentRecords(records).save_agent(
         Agent(name="watcher", title="Watcher", runner="fake", role=AgentRole.REVIEWER)
     )
+    await records.save(
+        HumanAction(project="udl", key="A-3", title="The watcher's", assignee="watcher")
+    )
+    await records.save(
+        HumanAction(
+            project="udl",
+            key="A-4",
+            title="Bob's, from the watcher",
+            assignee="user:bob",
+            made_by="watcher",
+        )
+    )
 
     alice = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
     try:
@@ -693,7 +708,8 @@ async def test_the_default_inbox_is_me_for_a_person_and_all_for_an_agent(
     try:
         everything = await service.call("orch_inbox", {})
         assert isinstance(everything, Inbox)
-        assert [one.key for one in everything.actions] == ["A-1", "A-2"]
+        # (An agent's "all" is what is for it and what it asked of others, 45.55.)
+        assert [one.key for one in everything.actions] == ["A-3", "A-4"]
     finally:
         current_principal.reset(agent)
 
@@ -851,30 +867,32 @@ async def test_a_failed_token_deletion_leaves_the_owner_unchanged(
     assert await tokens_for(service).principal_for(TOKEN) is not None
 
 
-async def test_the_inbox_asks_whether_an_assignee_is_active_once_per_handle(
+async def test_the_inbox_reads_once_who_of_its_assignees_is_still_here(
     hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service, hub = hub_service
     await add_user(hub, "carl", role=Role.MEMBER)
     records = AppRecords(service.db)
-    for key in ("A-1", "A-2"):
-        await records.save(HumanAction(project="udl", key=key, title=key, assignee="user:ghost"))
-    calls: list[str] = []
-    original = name_rewrite.is_active_member
+    for key, ghost in (("A-1", "user:ghost"), ("A-2", "user:ghost"), ("A-3", "user:spirit")):
+        await records.save(HumanAction(project="udl", key=key, title=key, assignee=ghost))
+    asked: list[frozenset[object]] = []
+    listing = hub.list_records
 
-    async def counted(hub_db: DBManager, workspace: str, handle: str) -> bool:
-        calls.append(handle)
-        return await original(hub_db, workspace, handle)
+    async def counted[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+        if kind is User and "handle" in query.among:
+            asked.append(frozenset(query.among["handle"]))
+        return await listing(kind, query)
 
-    monkeypatch.setattr(name_rewrite, "is_active_member", counted)
+    monkeypatch.setattr(hub, "list_records", counted)
     carl = current_principal.set(Principal(kind=PrincipalKind.USER, name="carl"))
     try:
         found = await service.call("orch_inbox", {"who": "me"})
     finally:
         current_principal.reset(carl)
     assert isinstance(found, Inbox)
-    assert [one.key for one in found.actions] == ["A-1", "A-2"]
-    assert calls == ["ghost"]
+    assert [one.key for one in found.actions] == ["A-1", "A-2", "A-3"]
+    assert all(one.for_me and one.returned for one in found.actions)
+    assert asked == [frozenset({"ghost", "spirit"})]
 
 
 async def test_a_hub_without_an_api_key_issues_an_agent_token_through_the_operation(
@@ -1057,7 +1075,7 @@ async def test_waiting_matches_the_inbox_for_an_agent_held_under_its_owners_ceil
 async def test_waiting_reads_only_open_records_and_the_tasks_they_name(
     hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from udl.db.records import Record
+
     from udl.plugins.apps.orch.models import DONE, ActionState
 
     service, _hub = hub_service
@@ -1419,7 +1437,6 @@ async def test_waiting_matches_the_inbox_for_an_agent_whose_models_are_all_out(
 async def test_waiting_reads_the_same_number_of_times_with_two_and_with_twenty_projects(
     hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from udl.db.records import Record
 
     service, _hub = hub_service
     records = AppRecords(service.db)

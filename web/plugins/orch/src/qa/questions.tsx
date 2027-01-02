@@ -1,3 +1,4 @@
+import { whom } from "../forWhom";
 import { Card } from "../inbox/cards";
 import { Pinned, type QuestionProps, QuestionRow, threadOf } from "../inbox/questions";
 import { KeyLink } from "../keyLink";
@@ -34,15 +35,16 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 	);
 }
 
-/** What one agent asks another (its manager): it waits for that agent, so it is not pinned, not
- * counted, and has no answer buttons. Its thread is a click away. Nothing when there is none. */
-export function BetweenAgents({ questions }: { readonly questions: readonly Question[] }) {
+/** What others are asked, an agent by another or a person (45.55): it does not wait for the one who
+ * reads it, so it is not pinned, not counted, and has no answer buttons. Its thread is a click
+ * away. Nothing when there is none. */
+export function OfOthers({ questions }: { readonly questions: readonly Question[] }) {
 	if (questions.length === 0) {
 		return null;
 	}
 	return (
-		<Card count={questions.length} title="Between agents">
-			<p className="text-sm opacity-70">These wait for an agent, not for you.</p>
+		<Card count={questions.length} title="Asked of others">
+			<p className="text-sm opacity-70">These wait for somebody else, not for you.</p>
 			<ul className="flex flex-col">
 				{questions.map((question) => (
 					<li
@@ -62,7 +64,7 @@ export function BetweenAgents({ questions }: { readonly questions: readonly Ques
 							{question.title}
 						</a>
 						<span className="text-xs opacity-70">
-							{`${question.asked_by || "An agent"} waits for an answer from ${question.to}`}
+							{`${question.asked_by || "An agent"} waits for an answer from ${whom(question.to)}`}
 						</span>
 					</li>
 				))}

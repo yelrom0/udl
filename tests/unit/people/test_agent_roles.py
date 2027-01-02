@@ -126,13 +126,21 @@ def test_an_agent_never_has_an_admin_permission() -> None:
 
 
 def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> None:
-    """(57.4: nothing changes in what today's agents may do.)"""
+    """(57.4: nothing changes in what today's agents may do, but for what is asked of them by
+    name, which every agent may see to since 45.55.)"""
     from udl.core.operations import OperationRegistry
     from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
     from udl.plugins.apps.orch.tokens import agent_allowed
     from udl.plugins.registry import PluginRegistry
 
     ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
+    asked_of_them = {
+        "orch_answer",
+        "orch_undo_answer",
+        "orch_list_actions",
+        "orch_finish_action",
+        "orch_undo_action",
+    }
     powers_cases = [None, ManagerPowers()]
     for power in ("assign", "answer", "review", "plan", "agents"):
         powers_cases.append(ManagerPowers(**{power: True}))
@@ -162,6 +170,7 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
                 new_agent_ops = set(POWERS["agent-makes-agents"])
                 old = (
                     op.name in old_set
+                    or op.name in asked_of_them
                     or (role is AgentRole.MANAGER and op.name in switched)
                     or (role is AgentRole.MANAGER and op.name in new_agent_ops)
                     or (

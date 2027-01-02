@@ -48,11 +48,16 @@ def handle(name: str) -> str | None:
 
 
 def agent_name(name: str) -> str:
-    """`name` unchanged when it can name an agent; refuses a person's spelling."""
+    """`name` unchanged when it can name an agent; refuses a person's spelling, and what says
+    who a question is for (45.55)."""
     if is_person(name):
         raise ValueError(
             f"An agent cannot be called {name!r}: names starting with {PREFIX!r} or "
             f"{LEGACY_PREFIX!r} are people's"
+        )
+    if name == "humans" or name.startswith(("agent:", "role:", "group:")):
+        raise ValueError(
+            f"An agent cannot be called {name!r}: a question or a to-do is addressed that way"
         )
     return name
 

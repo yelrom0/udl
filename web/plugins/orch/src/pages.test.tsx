@@ -151,6 +151,7 @@ describe("every route the manifest contributes", () => {
 				text: "",
 				asked_by: "deepseek-b",
 				to: "humans",
+				for_me: true,
 				state: "open",
 				task: null,
 				options: [],

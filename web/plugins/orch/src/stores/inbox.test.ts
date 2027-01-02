@@ -22,6 +22,7 @@ const INBOX = {
 			key: "Q-8",
 			text: "Should a task keep its worktree?",
 			to: "humans",
+			for_me: true,
 			state: "open",
 			options: [],
 		},
@@ -51,6 +52,18 @@ describe("the inbox store", () => {
 		expect(store.getState().error).toBeNull();
 		// (And the drawer's question count (29.7's follow-up): what is still open.)
 		expect(fake.navCounts).toContainEqual({ route: "questions", count: INBOX.questions.length });
+		stop();
+	});
+
+	it("counts only what its reader is asked, with everybody's drawn too (45.55)", async () => {
+		const [asked] = INBOX.questions;
+		const others = { ...asked, key: "Q-9", to: "user:kim", for_me: false };
+		const fake = fakeCtx(() => ({ ...INBOX, questions: [...INBOX.questions, others] }));
+
+		const { stop } = inboxStore(fake.ctx, "all");
+		await settle();
+
+		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 1 });
 		stop();
 	});
 

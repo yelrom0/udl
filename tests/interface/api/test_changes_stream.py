@@ -371,6 +371,38 @@ async def test_somebody_without_the_right_hears_nothing_through_the_stream(
     assert heard == []
 
 
+async def test_an_event_of_a_question_is_heard_by_whom_it_is_asked_of_alone(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    """(45.55: both may read the project and its events; the question is Kim's.)"""
+    app, hub = hub_app
+    kim, lee = [
+        await _make_watcher(
+            hub,
+            handle,
+            permissions=(("events.read", "workspace"), ("orch.read", "project:P")),
+            role_name=f"{handle}-listens",
+        )
+        for handle in ("kim", "lee")
+    ]
+    service = await app.state.workspace_services.get("default")
+    await service.db.upsert_record(Project(name="P", title="Project"))
+    await service.db.upsert_record(Task(project="P", feature="F", key="T", title="Task"))
+
+    async def happen() -> None:
+        await service.call(
+            "orch_ask", {"project": "P", "task": "T", "title": "Which?", "to": "user:kim"}
+        )
+        await service.call("emit_event", {"type": "custom.bell", "data": {}})
+
+    def types(heard: list[dict[str, Any]]) -> set[str]:
+        return {one["data"]["type"] for one in heard if one["event"] == "event"}
+
+    kims, lees = await listen_many(app, [kim, lee], happen)
+    assert types(kims) == {"orch.question.asked", "custom.bell"}
+    assert types(lees) == {"custom.bell"}
+
+
 async def test_a_person_hears_their_own_session_and_token_only(
     hub_app: tuple[FastAPI, Any],
 ) -> None:

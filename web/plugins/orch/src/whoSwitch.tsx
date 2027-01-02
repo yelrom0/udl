@@ -1,4 +1,4 @@
-/** Mine or everybody's (45.42): the same two buttons on the inbox and on To action. */
+/** Mine or everybody's (45.42): the same two buttons on the inbox, To action and Q&A. */
 
 import type { Who } from "./hooks";
 

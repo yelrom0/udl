@@ -427,6 +427,11 @@ class OperationHints(BaseModel):
     filters_itself: bool = False
     """The operation's own answer shows only what `readable` lets through, so a caller allowed
     somewhere in the workspace may call it (57.3)."""
+    theirs: Callable[[PermissionService, BaseModel], Awaitable[bool]] | None = Field(
+        default=None, exclude=True
+    )
+    """Whether a request is about something addressed to the caller, such as the answer to a
+    question asked of them (45.55): then reading it is enough, whatever `permission` says."""
     resource: Callable[[BaseModel], str | Sequence[str] | Touches] | None = Field(
         default=None, exclude=True
     )

@@ -24,7 +24,7 @@ subscription can say `not sent_by_udl` and never answer itself.
 import fnmatch
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -45,6 +45,7 @@ from udl.errors import ConfigError, ErrorCode, ErrorInfo, PluginError
 from udl.fetch.challenges import ChallengeKind
 
 if TYPE_CHECKING:
+    from udl.core.contracts import PermissionService
     from udl.plugins.registry import PluginRegistry
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,10 @@ _WILDCARDS: Final = frozenset("*?[")
 # ---------------------------------------------------------------------------------------------
 
 
+type SeenBy = Callable[[PermissionService, Sequence[JsonObject]], Awaitable[Sequence[bool]]]
+"""Which of some events, by their data, the caller may see: one answer for each, in order."""
+
+
 @dataclass(frozen=True)
 class EventType[D: BaseModel]:
     """A kind of event, and the model of its data."""
@@ -70,6 +75,7 @@ class EventType[D: BaseModel]:
     example: D  # what filters and templates are checked against when they are saved
     subject: Callable[[D], str]  # one line: "Mail from bank@example.com: Your statement"
     source: str = "udl"  # what publishes it: "udl", or the plugin that adds it
+    seen_by: SeenBy | None = None  # None: whoever may read events
 
     @property
     def is_custom(self) -> bool:
@@ -226,6 +232,22 @@ class EventTypes:
                 "is called custom.<name>.",
             )
         return found
+
+    async def visible(
+        self, service: PermissionService, events: Sequence[EventRecord]
+    ) -> list[EventRecord]:
+        """Those of `events` the caller may see: what an event is about can be for some of those
+        who may read events only (45.55)."""
+        asked: dict[SeenBy, list[EventRecord]] = {}
+        for event in events:
+            found = self.find(event.type)
+            if found is not None and found.seen_by is not None:
+                asked.setdefault(found.seen_by, []).append(event)
+        hidden: set[UUID] = set()
+        for seen_by, theirs in asked.items():
+            said = await seen_by(service, [one.data for one in theirs])
+            hidden |= {one.id for one, seen in zip(theirs, said, strict=True) if not seen}
+        return [one for one in events if one.id not in hidden]
 
     def matching(self, glob: str) -> list[EventType[Any]]:
         """The registered types `glob` matches (fnmatch), by name (custom.* types are not

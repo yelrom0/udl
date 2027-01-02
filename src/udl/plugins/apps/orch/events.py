@@ -17,6 +17,7 @@ session that reads one is told so by its own prompt.
 """
 
 # System Imports
+from collections.abc import Sequence
 from typing import Final
 
 # Package Imports
@@ -24,6 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 # Local Imports
 from udl.automations.events import EventType
+from udl.core.contracts import PermissionService
+from udl.db.models import JsonObject
 
 __all__ = [
     "ACTION_DROPPED",
@@ -424,6 +427,16 @@ TASK_BLOCKED: Final = EventType(
 )
 """What orch publishes when a task moves to `blocked` (28.5)."""
 
+
+async def for_whom_it_is(
+    service: PermissionService, events: Sequence[JsonObject]
+) -> Sequence[bool]:
+    """Which events of a question or a to-do the caller may see: those of an item they see."""
+    from udl.plugins.apps.orch.addressing import sees_items_of  # (it reads what publishes these)
+
+    return await sees_items_of(service, events)
+
+
 QUESTION_ASKED: Final = EventType(
     name="orch.question.asked",
     data=QuestionAsked,
@@ -441,6 +454,7 @@ QUESTION_ASKED: Final = EventType(
         + (" (blocking)" if event.blocking else "")
     ),
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a question is asked (28.1, 28.5)."""
 
@@ -453,6 +467,7 @@ QUESTION_ANSWERED: Final = EventType(
     ),
     subject=lambda event: f"Question {event.question} answered by {event.by}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a question is answered (28.1, 28.5)."""
 
@@ -463,6 +478,7 @@ QUESTION_CLOSED: Final = EventType(
     example=QuestionClosed(project="udl", question="Q-1", by="user:claude"),
     subject=lambda event: f"Question {event.question} closed by {event.by or 'someone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a question is closed (28.1, 45.17)."""
 
@@ -473,6 +489,7 @@ QUESTION_REOPENED: Final = EventType(
     example=QuestionReopened(project="udl", question="Q-1", task="28.5", by="user:claude"),
     subject=lambda event: f"Question {event.question} opened again by {event.by or 'someone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when an answer is taken back (45.45)."""
 
@@ -483,6 +500,7 @@ ACTION_FINISHED: Final = EventType(
     example=ActionFinished(project="udl", action="A-1", by="user:claude"),
     subject=lambda event: f"Action {event.action} finished by {event.by or 'someone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a person's action is finished (28.2, 45.17)."""
 
@@ -493,6 +511,7 @@ ACTION_DROPPED: Final = EventType(
     example=ActionDropped(project="udl", action="A-1", by="user:claude"),
     subject=lambda event: f"Action {event.action} dropped by {event.by or 'someone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a person's action is dropped (28.2, 45.17)."""
 
@@ -503,6 +522,7 @@ ACTION_REOPENED: Final = EventType(
     example=ActionReopened(project="udl", action="A-1", by="user:claude"),
     subject=lambda event: f"Action {event.action} opened again by {event.by or 'someone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a finished action is opened again (45.45)."""
 
@@ -529,6 +549,7 @@ ACTION_NEEDED: Final = EventType(
     ),
     subject=lambda event: f"Action {event.action} is {event.when}: {event.assignee or 'anyone'}",
     source="orch",
+    seen_by=for_whom_it_is,
 )
 """What orch publishes when a person's action is planned, or becomes due (28.2, 28.5)."""
 

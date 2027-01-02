@@ -12,6 +12,7 @@
 import { TextBox, type TextBoxHandle } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useId, useRef, useState } from "react";
+import { forWhom } from "../forWhom";
 import { KeyLink } from "../keyLink";
 import { withKey, withoutKey } from "../keys";
 import { Markdown } from "../markdown";
@@ -109,6 +110,7 @@ function Row({
 						{action.title}
 					</a>
 				)}
+				<span className="text-xs opacity-70">{forWhom(action.assignee, action)}</span>
 				{action.after !== null && (
 					<span className="text-xs opacity-70">
 						after <KeyLink kind="task" label={action.after} project={project} />

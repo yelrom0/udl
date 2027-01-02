@@ -633,12 +633,12 @@ async def test_a_question_has_nowhere_higher_to_go_than_the_humans(
 async def test_an_agent_may_not_answer_another_s_question(
     service: UDLService,
 ) -> None:
-    """(An answer is the holder's: a manager answering what was asked of another is refused.)"""
+    """(An answer is the holder's: what was asked of another isn't there for a manager, 45.55.)"""
     await ask(service)  # (asked of the humans, by AGENT)
     other = await another_manager(service)
     token = as_agent_named(other.name)
     try:
-        with pytest.raises(NotAllowed, match="not yours to answer"):
+        with pytest.raises(DoesNotExist, match="no question called 'Q-1'"):
             await service.call(
                 "orch_answer", {"project": "udl", "key": "Q-1", "answer": "The `api` one."}
             )
@@ -655,12 +655,12 @@ async def test_an_agent_may_not_close_or_pass_up_another_s_question(
 
     token = as_agent_named(other.name)
     try:
-        with pytest.raises(NotAllowed, match="not yours"):
+        with pytest.raises(DoesNotExist):
             await service.call(
                 "orch_close_question",
                 {"project": "udl", "key": asked_about.key, "outcome": "Never mind."},
             )
-        with pytest.raises(NotAllowed, match="not yours"):
+        with pytest.raises(DoesNotExist):
             await service.call("orch_escalate", {"project": "udl", "key": asked_about.key})
     finally:
         current_principal.reset(token)
@@ -674,7 +674,7 @@ async def test_a_thread_is_only_the_two_sides(service: UDLService, as_agent: Non
     stranger = Caller(kind=PrincipalKind.AGENT, name="ernie-d", role="implementer")
     token = current_principal.set(stranger)
     try:
-        with pytest.raises(NotAllowed, match="not yours"):
+        with pytest.raises(DoesNotExist):
             await service.call(
                 "orch_reply", {"project": "udl", "key": asked_about.key, "text": "A thought."}
             )

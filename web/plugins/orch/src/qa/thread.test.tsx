@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
@@ -19,6 +19,7 @@ function found(over: JsonObject = {}): JsonObject {
 			text: "A task moved from deepseek-a to deepseek-b keeps its branch and its worktree.",
 			asked_by: "deepseek-b",
 			to: "humans",
+			for_me: true,
 			state: "open",
 			task: "27.3",
 			options: ["Keep it", "Make a new one"],
@@ -48,6 +49,7 @@ function answeredWith(over: JsonObject): JsonObject {
 			text: "",
 			asked_by: "deepseek-b",
 			to: "humans",
+			for_me: true,
 			task: null,
 			options: [],
 			blocking: false,
@@ -93,6 +95,26 @@ describe("a question's thread (29.7)", () => {
 		expect(screen.getByText("It keeps its branch and its worktree.")).toBeTruthy();
 	});
 
+	it("says who it is asked of, and that an answer would be in their place (45.55)", async () => {
+		const asked = (over: JsonObject) =>
+			draw(() => answeredWith({ state: "open", options: ["Red"], ...over }));
+
+		await asked({ to: "group:floor", for_me: true });
+		expect(screen.getByText("asked by deepseek-b · for group floor")).toBeTruthy();
+		expect(screen.queryByText(/in their place/)).toBeNull();
+		cleanup();
+
+		await asked({ to: "user:kim", for_me: false });
+		expect(screen.getByText("asked by deepseek-b · for kim")).toBeTruthy();
+		expect(
+			screen.getByText("This is for kim. An answer from you is given in their place."),
+		).toBeTruthy();
+		cleanup();
+
+		await asked({ to: "user:kim", for_me: false, state: "closed", outcome: "Not needed." });
+		expect(screen.queryByText(/in their place/)).toBeNull();
+	});
+
 	it("leaves the question's own text out of the thread and its count", async () => {
 		await draw(() =>
 			found({
@@ -103,6 +125,7 @@ describe("a question's thread (29.7)", () => {
 					text: "Which colour?",
 					asked_by: "deepseek-b",
 					to: "humans",
+					for_me: true,
 					state: "open",
 					task: null,
 					options: [],
@@ -145,6 +168,7 @@ describe("a question's thread (29.7)", () => {
 					text: "",
 					asked_by: "deepseek-b",
 					to: "humans",
+					for_me: true,
 					state: "answered",
 					task: null,
 					options: [],
@@ -274,6 +298,7 @@ describe("a question's thread (29.7)", () => {
 								text: "",
 								asked_by: "deepseek-b",
 								to: "humans",
+								for_me: true,
 								state: "closed",
 								task: null,
 								options: [],
@@ -321,6 +346,7 @@ describe("a question's thread (29.7)", () => {
 					text: "Say what it should be.",
 					asked_by: "deepseek-b",
 					to: "humans",
+					for_me: true,
 					state: "open",
 					task: null,
 					options: [],
@@ -476,6 +502,7 @@ describe("a question's thread (29.7)", () => {
 					text: "",
 					asked_by: "deepseek-b",
 					to: "humans",
+					for_me: true,
 					state: "open",
 					task: "27.3",
 					options: [],

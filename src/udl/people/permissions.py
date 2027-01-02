@@ -49,6 +49,7 @@ __all__ = [
     "evaluate_read",
     "may_connect",
     "project_statements",
+    "reads_anywhere",
     "required_permission",
     "role_table_lines",
     "validate_role_statements",
@@ -420,6 +421,19 @@ def evaluate_for(
 def evaluate_read(statements: Sequence[Statement], resource: str) -> Decision:
     """Evaluate the `orch.read` filter check, taking any agent narrow permission too."""
     return evaluate_any(statements, ("orch.read", *READ_NARROW), resource)
+
+
+def reads_anywhere(
+    statements: Sequence[Statement], ceiling: Sequence[Statement] | None = None
+) -> bool:
+    """Whether `statements` (and the ceiling, when there is one) allow the `orch.read` filter
+    check on anything at all, taking any agent narrow permission too."""
+    from udl.people.grants import allowed_anywhere
+
+    return any(allowed_anywhere(statements, one) for one in ("orch.read", *READ_NARROW)) and (
+        ceiling is None
+        or any(allowed_anywhere(ceiling, one) for one in ("orch.read", *READ_NARROW))
+    )
 
 
 _STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)
