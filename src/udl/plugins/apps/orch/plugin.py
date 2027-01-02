@@ -7541,7 +7541,7 @@ class Orch(AppPlugin[OrchSettings]):
                 now=self.clock.now(),
                 secrets=ctx.service.secrets,
             )
-        await put_right_task_repos(ctx.records)
+            await put_right_task_repos(ctx.records)
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
         owners = self._keep_automation_owners(ctx)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
