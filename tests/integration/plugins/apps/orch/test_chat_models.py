@@ -329,6 +329,56 @@ async def test_what_is_off_or_slow_is_named_and_holds_up_nothing(
     ]
 
 
+async def test_a_machine_that_is_off_is_not_waited_for_again_within_the_minute(
+    service: UDLService, world: World, clock: FakeClock
+) -> None:
+    await a_host(service, "laptop")
+    world.health[("laptop", "plan")] = SIGNED_IN
+    world.off = {"laptop": None}
+    assert (await listed(service)).problems == ["laptop didn't answer within 0.3 seconds"]
+
+    world.off = {}
+    world.asked.clear()
+    assert (await listed(service)).problems == ["laptop didn't answer within 0.3 seconds"]
+    assert world.asked == []
+
+    assert [one.host for one in (await listed(service, again=True)).groups] == ["laptop"]
+
+
+async def test_a_program_gets_one_limit_for_all_it_is_asked(
+    service: UDLService, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slowly(self: Program) -> RunnerHealth:
+        await asyncio.sleep(0.2)
+        return SIGNED_IN
+
+    async def never(self: Program) -> list[RunnerModel]:
+        await asyncio.sleep(0.2)
+        return [RunnerModel(id="late", name="late")]
+
+    monkeypatch.setattr(Plan, "health", slowly)
+    monkeypatch.setattr(Plan, "models", never)
+
+    (only,) = (await listed(service)).groups
+
+    assert [model for _, model in rows(only)] == [""]
+
+
+async def test_a_service_that_hangs_on_where_it_runs_is_named_too(
+    service: UDLService, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(_name: str) -> bool:
+        await asyncio.Event().wait()
+        return False
+
+    await a_service(service, "main", ["a/one"])
+    monkeypatch.setattr(service.ai, "local_for", never)
+
+    found = await asyncio.wait_for(listed(service), 2)
+
+    assert found.problems == ["main didn't answer within 0.3 seconds"]
+
+
 async def test_another_machine_needs_udl_s_address(
     service: UDLService, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

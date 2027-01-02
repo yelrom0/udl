@@ -8,7 +8,7 @@ the programs a person is signed in to with their subscription on each machine (C
 Codex), then the models of each AI service udl is connected to (OpenRouter), then the other
 programs.
 
-Every machine and every service is asked at the same time, and none for longer than a few
+Every machine and every service is asked at the same time, and nobody waits longer than ten
 seconds: one that is off or slow is named with its reason, and the rest can be chosen. What they
 said is kept for a short while, since a service has hundreds of models and a machine is asked over
 SSH.
@@ -57,9 +57,10 @@ __all__ = [
 ]
 
 PROGRAM_WITHIN: float = 5.0
-"""How many seconds a machine, and each program on it, gets to answer: a person is waiting."""
+"""How many seconds a machine gets to answer, and then each program on it for all it is asked: a
+person is waiting."""
 SERVICE_WITHIN: float = 10.0
-"""How many seconds an AI service gets to give its models."""
+"""How many seconds an AI service gets for its models and where they run."""
 _PROGRAMS_KEPT: Final = timedelta(minutes=1)
 """How long what a machine said is kept: somebody signs in, or installs a program, now and then."""
 _SERVICES_KEPT: Final = timedelta(minutes=10)
@@ -229,7 +230,9 @@ class ChatModels:
                 f"{host.name} {host.updated_at.isoformat()} {self._hub_url() or ''}",
                 lambda: self._on(host),
                 again=again,
-                # (Somebody who isn't signed in is about to be, and then looks here.)
+                # (Somebody who isn't signed in is about to be, and then looks here. A machine that
+                # is off is kept too, or everybody who opens the list would wait for it again:
+                # "Look again" asks it at once.)
                 keep=lambda said: not any(one.sign_in for one in said.answer or ()),
             )
 
@@ -267,8 +270,10 @@ class ChatModels:
             log.info("%s on %s cannot be made for a chat: %s", name, host, failure)
             return _Said()
         title = runner.title or name
+        until = asyncio.get_running_loop().time() + PROGRAM_WITHIN
         try:
-            health = await asyncio.wait_for(runner.account(), PROGRAM_WITHIN)
+            async with asyncio.timeout_at(until):
+                health = await runner.account()
         except _ASK_FAILED as failure:
             return _Said(problems=(_why(f"{title} on {host}", failure, PROGRAM_WITHIN),))
         if not health.installed:
@@ -310,33 +315,31 @@ class ChatModels:
                         ChatChoice(name=f"{title}'s own choice", costs_money=costs),
                         *(
                             ChatChoice(name=one.name or one.id, model=one.id, costs_money=costs)
-                            for one in await self._models(runner)
+                            for one in await self._models(runner, until)
                         ),
                     ]
                 }
             )
         )
 
-    async def _models(self, runner: AnAgentRunner) -> list[RunnerModel]:
-        """The models `runner` can answer with (none when it can't say: its own choice is left).
-        Codex gives the ones its account may use, which its settings don't know."""
+    async def _models(self, runner: AnAgentRunner, until: float) -> list[RunnerModel]:
+        """The models `runner` can answer with, as far as it says them before `until` (none: its
+        own choice is left). Codex gives the ones its account may use, which its settings don't
+        know: until it does, theirs are shown."""
+        known: list[RunnerModel] = []
         try:
-            options: RunnerOptions = runner.options
-            # (By its settings, not its name: a plugin can put a program of its own in its place.)
-            if isinstance(options, CodexOptions):
-                driver = CodexChat(
-                    cli=options.cli, shell=runner.shell, ask=_nothing, within=_LISTING
-                )
-                found = await asyncio.wait_for(driver.models(), PROGRAM_WITHIN)
-                if found:
-                    return found
-        except _ASK_FAILED as failure:
-            log.info("Codex on %s did not list its models: %s", runner.shell.host.name, failure)
-        try:
-            return await asyncio.wait_for(runner.models(), PROGRAM_WITHIN)
+            async with asyncio.timeout_at(until):
+                known = await runner.models()
+                options: RunnerOptions = runner.options
+                # (By its settings, not its name: a plugin can put a program of its own there.)
+                if isinstance(options, CodexOptions):
+                    driver = CodexChat(
+                        cli=options.cli, shell=runner.shell, ask=_nothing, within=_LISTING
+                    )
+                    return await driver.models() or known
         except _ASK_FAILED as failure:
             log.info("%s on %s: no models: %s", runner.name, runner.shell.host.name, failure)
-            return []
+        return known
 
     # -- the services --------------------------------------------------------------------------
 
@@ -396,18 +399,14 @@ class ChatModels:
         """The models of the connection called `name`, and whether they run on this machine."""
         ai = self._service.ai
         try:
-            listed = await asyncio.wait_for(
-                ai.models(ListAIModelsRequest(provider=name)), SERVICE_WITHIN
-            )
+            async with asyncio.timeout(SERVICE_WITHIN):
+                listed = await ai.models(ListAIModelsRequest(provider=name))
+                local = await ai.local_for(name)
         except _ASK_FAILED as failure:
             return _Said(problems=(_why(name, failure, SERVICE_WITHIN),))
         if listed.problems:
             return _Said(problems=tuple(listed.problems))
-        return _Said(
-            _Service(
-                models=tuple(one.name for one in listed.models), local=await ai.local_for(name)
-            )
-        )
+        return _Said(_Service(models=tuple(one.name for one in listed.models), local=local))
 
 
 _LISTING: Final = timedelta(minutes=1)
