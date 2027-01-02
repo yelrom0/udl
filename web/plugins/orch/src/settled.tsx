@@ -4,7 +4,8 @@
  * ---------------
  *
  * A row that was just settled (45.45): an answered question, a finished to-do. It stays where it
- * is, lights up, says what came of it and offers Undo; then it fades and the rows below move up.
+ * is, lights up, says what came of it and offers Undo; then it fades and the rows below move up,
+ * at once with its Done (45.68).
  * The page's list loses the row as soon as it is read again, so the page keeps it here until its
  * time is over.
  */
@@ -22,7 +23,7 @@ const FADES_MS = 400;
 export interface Settled<T> {
 	/** What the list had there. */
 	readonly item: T;
-	/** What came of it (`Answered: Yes`, `Done`). */
+	/** What came of it (`Answered: Yes`, `Finished`). */
 	readonly said: string;
 	/** The keys that stood above it, the nearest first: where it goes back to. */
 	readonly above: readonly string[];
@@ -101,6 +102,18 @@ export interface SettledRowProps {
 	onUndo(): void;
 }
 
+/** What in a row can have the focus. */
+const FOCUSABLE = "a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled)";
+
+/** Take the focus from `row`, which goes away, to the row after it, else the one before it, else
+ * the page: it would be lost with the button that had it. */
+function handOver(row: HTMLElement | null): void {
+	const near = [row?.nextElementSibling, row?.previousElementSibling]
+		.map((one) => one?.querySelector<HTMLElement>(FOCUSABLE))
+		.find((one) => one !== null && one !== undefined);
+	(near ?? document.getElementById("main"))?.focus();
+}
+
 /**
  * The row itself. Its time stands still while the pointer moves over it or the keyboard is on it,
  * so nobody loses the button while reaching for it. (Moves, not merely lies there: after a click
@@ -119,6 +132,9 @@ export function SettledRow({
 	const [pointed, setPointed] = useState(false);
 	const [focused, setFocused] = useState(false);
 	const [leaving, setLeaving] = useState(false);
+	/** Whether somebody pressed Done: then nothing holds it any more. */
+	const [finished, setFinished] = useState(false);
+	const row = useRef<HTMLDivElement>(null);
 	const left = useRef(STAYS_MS);
 	const undo = useRef<HTMLButtonElement>(null);
 	const gone = useRef(onGone);
@@ -138,6 +154,20 @@ export function SettledRow({
 		}
 	}, [busy]);
 	useEffect(() => {
+		if (!finished) {
+			return;
+		}
+		const fading = setTimeout(() => {
+			gone.current();
+		}, FADES_MS);
+		return () => {
+			clearTimeout(fading);
+		};
+	}, [finished]);
+	useEffect(() => {
+		if (finished) {
+			return;
+		}
 		if (held) {
 			setLeaving(false);
 			return;
@@ -155,12 +185,12 @@ export function SettledRow({
 			clearTimeout(fading);
 			left.current = Math.max(left.current - (Date.now() - since), LEFT_AT_LEAST_MS);
 		};
-	}, [held]);
+	}, [held, finished]);
 
 	return (
 		<Tag
 			className="udl-settled"
-			data-leaving={leaving || undefined}
+			data-leaving={leaving || finished || undefined}
 			id={id}
 			onBlur={() => {
 				setFocused(false);
@@ -175,18 +205,37 @@ export function SettledRow({
 				setPointed(true);
 			}}
 		>
-			<div>
+			<div ref={row}>
 				<div className="udl-lit my-1 flex flex-wrap items-center gap-2 rounded-box border border-base-content/20 border-l-4 border-l-success px-3 py-2 text-sm">
+					<span className="min-w-0 font-medium wrap-anywhere">
+						<span aria-hidden="true" className="mr-1 text-success">
+							✓
+						</span>
+						{said}
+					</span>
 					{children}
-					<span className="font-medium">{said}</span>
 					<button
 						className="btn btn-sm btn-outline"
-						disabled={busy}
+						disabled={busy || finished}
 						onClick={onUndo}
 						ref={undo}
 						type="button"
 					>
 						{busy ? "Undoing…" : "Undo"}
+					</button>
+					<button
+						className="btn btn-sm"
+						disabled={busy || finished}
+						onClick={(event) => {
+							// (A click that no pointer made is the keyboard's.)
+							if (event.detail === 0) {
+								handOver(row.current?.parentElement ?? null);
+							}
+							setFinished(true);
+						}}
+						type="button"
+					>
+						Done
 					</button>
 				</div>
 			</div>

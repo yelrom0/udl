@@ -9,9 +9,9 @@
  * where it stood, with Undo (45.45).
  */
 
-import { TextBox } from "@udl/ui";
+import { TextBox, type TextBoxHandle } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { KeyLink } from "../keyLink";
 import { withKey, withoutKey } from "../keys";
 import { Markdown } from "../markdown";
@@ -65,6 +65,10 @@ function Row({
 	readonly undoing: boolean;
 }) {
 	const [result, setResult] = useState("");
+	/** Whether Done was pressed with nothing written (45.68). */
+	const [asked, setAsked] = useState(false);
+	const askedId = useId();
+	const box = useRef<TextBoxHandle>(null);
 	const byKeyboard = useRef(false);
 	const commentSource = useCommentSource(ctx, project);
 
@@ -127,7 +131,12 @@ function Row({
 				className="flex flex-wrap items-end gap-2"
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (result.trim() === "" || finishing) {
+					if (finishing) {
+						return;
+					}
+					if (result.trim() === "") {
+						setAsked(true);
+						box.current?.focus();
 						return;
 					}
 					onDone(action, result.trim(), byKeyboard.current);
@@ -136,16 +145,27 @@ function Row({
 				<label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
 					Result
 					<TextBox
+						aria-describedby={asked ? askedId : undefined}
+						aria-invalid={asked || undefined}
 						aria-label={`Result for ${action.key}`}
 						className="textarea textarea-bordered w-full"
-						onText={setResult}
+						onText={(text) => {
+							setResult(text);
+							setAsked(false);
+						}}
+						ref={box}
 						rows={2}
 						value={result}
 					/>
+					{asked && (
+						<span className="text-error" id={askedId}>
+							Write what came of it first.
+						</span>
+					)}
 				</label>
 				<button
 					className="btn btn-sm"
-					disabled={finishing || result.trim() === ""}
+					disabled={finishing}
 					onClick={(event) => {
 						// (A click that no pointer made is the keyboard's.)
 						byKeyboard.current = event.detail === 0;
@@ -264,7 +284,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 			if (moved()) {
 				return;
 			}
-			settling.add(key, { item: action, said: "Done", above, byKeyboard });
+			settling.add(key, { item: action, said: "Finished", above, byKeyboard });
 			setTold(`${key} is done. Undo is available.`);
 			await refresh();
 		} catch (failure) {

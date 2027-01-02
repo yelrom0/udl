@@ -133,7 +133,7 @@ test("a finished to-do is opened again with what was typed (45.45)", async ({ pa
 	const row = page.locator(`#${key}`);
 	await row.getByLabel(`Result for ${key}`).fill("Sent them.");
 	await row.getByRole("button", { name: "Done" }).click();
-	await expect(row.getByText("Done", { exact: true })).toBeVisible();
+	await expect(row.getByText("Finished")).toBeVisible();
 	await expect(row.getByLabel(`Result for ${key}`)).toHaveCount(0);
 	await fitsAPhone(page, row);
 	await shoot(page, testInfo, "done");
@@ -146,6 +146,43 @@ test("a finished to-do is opened again with what was typed (45.45)", async ({ pa
 		`Correction: ${key} isn't done after all. Its result was: "Sent them."`,
 	);
 	await call(page, "drop_action", { key });
+});
+
+test("Done takes the card away at once, and the focus with the keyboard stays on the page (45.68)", async ({
+	page,
+}, testInfo) => {
+	const about = await task(page, testInfo, "clear");
+	const upper = keyOf(await call(page, "set_action", { task: about, title: "One", when: "now" }));
+	const lower = keyOf(await call(page, "set_action", { task: about, title: "Two", when: "now" }));
+
+	await gotoWorkspace(page, "/ui/p/orch/actions");
+	for (const [key, byKeyboard] of [
+		[upper, false],
+		[lower, true],
+	] as const) {
+		const row = page.locator(`#${key}`);
+		// (Without a result Done asks for one, and the cursor is where it goes.)
+		await row.getByRole("button", { name: "Done" }).click();
+		await expect(row.getByText("Write what came of it first.")).toBeVisible();
+		await expect(row.getByLabel(`Result for ${key}`)).toBeFocused();
+		await page.keyboard.type("It is in.");
+		await row.getByRole("button", { name: "Done" }).click();
+		await expect(row.getByText("Finished")).toBeVisible();
+
+		const done = row.getByRole("button", { name: "Done" });
+		if (byKeyboard) {
+			await done.focus();
+			await page.keyboard.press("Enter");
+		} else {
+			await shoot(page, testInfo, "clearing");
+			await done.click();
+		}
+		// (Well before the ten seconds it would have stood there.)
+		await expect(row).toHaveCount(0, { timeout: 3_000 });
+		if (byKeyboard) {
+			expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+		}
+	}
 });
 
 test("a row that nobody touches goes by itself, and the rows below move up (45.45)", async ({

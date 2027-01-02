@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inPlace, keysAbove, type Settled, SettledRow, useSettled } from "./settled";
@@ -186,6 +186,114 @@ describe("the row that was settled (45.45)", () => {
 		expect(undo).not.toHaveBeenCalled();
 		pass(60_000);
 		expect(row().hasAttribute("data-leaving")).toBe(false);
+	});
+
+	it("goes at once with Done, also while the pointer is on it (45.68)", () => {
+		const { gone, undo } = draw({ said: "Finished" });
+		fireEvent.pointerMove(row());
+
+		fireEvent.click(screen.getByRole("button", { name: "Done" }), { detail: 1 });
+
+		expect(row().hasAttribute("data-leaving")).toBe(true);
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Undo" }).disabled).toBe(true);
+		fireEvent.pointerMove(row());
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		pass(399);
+		expect(gone).not.toHaveBeenCalled();
+		pass(1);
+		expect(gone).toHaveBeenCalledTimes(1);
+		expect(undo).not.toHaveBeenCalled();
+	});
+
+	it("takes no Done while Undo is on its way (45.68)", () => {
+		const { gone } = draw({ busy: true });
+
+		const done = screen.getByRole<HTMLButtonElement>("button", { name: "Done" });
+		expect(done.disabled).toBe(true);
+		fireEvent.click(done);
+		pass(60_000);
+		expect(gone).not.toHaveBeenCalled();
+	});
+
+	it("says what came of it in front, as text and not as a button (45.68)", () => {
+		draw({ said: "Answered: Yes" });
+
+		expect(row().textContent).toMatch(/^✓\s*Answered: YesPress the button/);
+		expect(screen.queryByRole("button", { name: /Answered/ })).toBeNull();
+	});
+
+	describe("Done by keyboard (45.68)", () => {
+		function several(keys: readonly string[], above = true) {
+			const main = document.createElement("main");
+			main.id = "main";
+			main.tabIndex = -1;
+			document.body.append(main);
+			render(
+				<ul>
+					{above && (
+						<li>
+							<button type="button">above</button>
+						</li>
+					)}
+					{keys.map((key) => (
+						<SettledRow
+							busy={false}
+							byKeyboard={false}
+							id={key}
+							key={key}
+							onGone={() => {}}
+							onUndo={() => {}}
+							said="Finished"
+						>
+							{key}
+						</SettledRow>
+					))}
+				</ul>,
+				{ container: main },
+			);
+			return main;
+		}
+		const done = (key: string): HTMLElement =>
+			within(document.getElementById(key) as HTMLElement).getByRole("button", { name: "Done" });
+
+		it("takes the focus to the next row", () => {
+			several(["A-1", "A-2"]);
+			act(() => done("A-1").focus());
+
+			fireEvent.click(done("A-1"), { detail: 0 });
+
+			expect(document.activeElement).toBe(
+				within(document.getElementById("A-2") as HTMLElement).getByRole("button", {
+					name: "Undo",
+				}),
+			);
+		});
+
+		it("takes it to the row above when none follows", () => {
+			several(["A-1"]);
+			act(() => done("A-1").focus());
+
+			fireEvent.click(done("A-1"), { detail: 0 });
+
+			expect(document.activeElement).toBe(screen.getByText("above"));
+		});
+
+		it("takes it to the page when it was the only row", () => {
+			const main = several(["A-1"], false);
+			act(() => done("A-1").focus());
+
+			fireEvent.click(done("A-1"), { detail: 0 });
+
+			expect(document.activeElement).toBe(main);
+		});
+
+		it("leaves it alone after a click", () => {
+			several(["A-1", "A-2"]);
+
+			fireEvent.click(done("A-1"), { detail: 1 });
+
+			expect(document.activeElement).toBe(document.body);
+		});
 	});
 
 	it("is a card of its own for a blocking question", () => {

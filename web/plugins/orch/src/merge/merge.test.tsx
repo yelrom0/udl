@@ -502,7 +502,7 @@ describe("To action (29.8)", () => {
 		await waitFor(() => {
 			expect(screen.queryByLabelText("Result for A-1")).toBeNull();
 		});
-		expect(document.getElementById("A-1")?.textContent).toContain("Done");
+		expect(document.getElementById("A-1")?.textContent).toContain("Finished");
 		expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
 		expect(told()).toContain("A-1 is done. Undo is available.");
 		release();
@@ -682,13 +682,42 @@ describe("To action (29.8)", () => {
 		expect(screen.getAllByRole("button", { name: "Finishing…" })).toHaveLength(1);
 	});
 
-	it("takes nothing when the result box is empty", () => {
+	it("asks for what came of it when the result box is empty, and puts the cursor there (45.68)", async () => {
 		const fake = draw();
-
 		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+		const box = screen.getByLabelText("Result for A-1");
 
-		const done = screen.getByRole("button", { name: "Done" }) as HTMLButtonElement;
-		expect(done.disabled).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+		const asked = screen.getByText("Write what came of it first.");
+		expect(document.activeElement).toBe(box);
+		expect(box.getAttribute("aria-invalid")).toBe("true");
+		expect(box.getAttribute("aria-describedby")).toBe(asked.id);
+		expect(fake.calls.filter((one) => one.name === "orch_finish_action")).toEqual([]);
+
+		fireEvent.change(box, { target: { value: "Reviewed it" } });
+		expect(screen.queryByText("Write what came of it first.")).toBeNull();
+		expect(box.hasAttribute("aria-describedby")).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		await screen.findByRole("button", { name: "Undo" });
+	});
+
+	it("takes a finished to-do away at once with Done on its card (45.68)", async () => {
+		const fake = draw();
+		const view = render(
+			<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />,
+		);
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "It is in" } });
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		await screen.findByRole("button", { name: "Undo" });
+		view.rerender(<Actions actions={[]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+		expect(document.getElementById("A-1")?.textContent).toContain("Finished");
+
+		fireEvent.click(screen.getByRole("button", { name: "Done" }), { detail: 1 });
+
+		await waitFor(() => expect(document.getElementById("A-1")).toBeNull());
+		expect(screen.getByText("Nothing needs a person.")).toBeTruthy();
+		expect(fake.calls.filter((one) => one.name === "orch_finish_action")).toHaveLength(1);
 	});
 
 	it("says what finishing one was refused with", async () => {
