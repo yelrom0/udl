@@ -2803,7 +2803,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             request=MarkAccessNoticesSeenRequest,
             response=AccessNoticesSeen,
             summary="Mark changes to your access as seen",
-            description="Mark every unseen notice on the caller's own account as seen.",
+            description="Mark your unseen notices as seen: all of them, or those up to `until`.",
             method=HubOperations.mark_access_notices_seen,
             api=APISpec("POST", "/hub/notices/seen", status=200),
             hints=OperationHints(idempotent=True),

@@ -32391,7 +32391,7 @@
     },
     "/hub/notices/seen": {
       "post": {
-        "description": "Mark every unseen notice on the caller's own account as seen.",
+        "description": "Mark your unseen notices as seen: all of them, or those up to `until`.",
         "operationId": "mark_access_notices_seen",
         "requestBody": {
           "content": {

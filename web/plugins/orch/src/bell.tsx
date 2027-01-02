@@ -11,7 +11,6 @@ import { HeaderPopout } from "@udl/ui";
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { type ReactNode, useEffect } from "react";
-
 import { setQuestionCounts } from "./navCount";
 import { selectedProject } from "./stores/project";
 import {
