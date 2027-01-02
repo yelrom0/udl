@@ -491,6 +491,58 @@ describe("<CommentChat>", () => {
 		});
 	});
 
+	it("keeps the question of a failed chat when another model is chosen", async () => {
+		const failed = {
+			id: "c-old",
+			state: "failed",
+			last_error: "[Errno 2] No such file or directory: 'claude'",
+			events: [{ kind: "said", text: "Explain the above" }],
+		};
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat(failed)] };
+			if (name === "orch_chat_start") return chat({ id: "c-new" });
+			return chat(failed);
+		});
+		await screen.findByRole("alert");
+		fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
+			target: { value: "gpt" },
+		});
+
+		const question = screen.getByRole("textbox", { name: "Question" });
+		expect(question).toHaveProperty("value", "Explain the above");
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_start")?.request).toMatchObject({
+				provider: "openai",
+				model: "gpt-5",
+			});
+		});
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_send")?.request).toMatchObject({
+				chat: "c-new",
+				text: "Explain the above",
+			});
+		});
+	});
+
+	it("does not put a question over what is being written", async () => {
+		const failed = {
+			state: "failed",
+			last_error: "boom",
+			events: [{ kind: "said", text: "Explain the above" }],
+		};
+		props((name) => (name === "orch_chat_list" ? { items: [chat(failed)] } : chat(failed)));
+		await screen.findByRole("alert");
+		const question = screen.getByRole("textbox", { name: "Question" });
+		fireEvent.change(question, { target: { value: "Something else" } });
+		fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
+			target: { value: "gpt" },
+		});
+
+		expect(question).toHaveProperty("value", "Something else");
+	});
+
 	it("stops quietly when unmounted while the source, list or chat is still loading", async () => {
 		const deferred = <T,>() => {
 			let resolve!: (value: T) => void;

@@ -37,7 +37,7 @@ from udl.automations.models import EventList
 from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, UDLError
+from udl.errors import NotAllowed, PluginFailed, UDLError
 from udl.hosts.models import SetHostRequest
 from udl.hosts.shell import Host, HostShell, HostTransport
 from udl.interfaces.security import CHAT_PREFIX, AgentTokens, authenticate
@@ -63,6 +63,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.tokens import OrchTokens, tokens_for
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
+from udl.plugins.runners import manage
 from udl.plugins.runners.base import AgentEvent, SessionRef, TextDelta, TurnEnded, TurnReason
 from udl.plugins.runners.manage import Harnesses
 from udl.plugins.secrets.base import SecretRef
@@ -106,6 +107,10 @@ class AbsentRunner(ChatRunner):
         host = self.shell.host.name
         if host == "asleep":
             raise TimeoutError
+        if host == "hanging":
+            await asyncio.Event().wait()
+        if host == "unreachable":
+            raise PluginFailed("The host did not say: ssh: no route to host")
         return "absent-cli" if host in WITHOUT else None
 
 
@@ -283,6 +288,34 @@ async def test_a_chat_with_a_program_that_is_not_installed_is_refused(
     assert refused.value.message == "absent-cli isn't installed on udl's own machine"
     assert refused.value.hint == hint
     assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+@pytest.mark.parametrize("host", ["asleep", "hanging", "unreachable"])
+async def test_a_chat_on_a_machine_that_is_off_says_that_it_cannot_be_reached(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """(45.64) Not "isn't installed", which would send the person to install it."""
+    monkeypatch.setattr(manage, "HAS_WITHIN", 0.05)
+    await add_host(service, host)
+    app = await orch_of(service)
+    monkeypatch.setattr(
+        app, "settings", app.settings.model_copy(update={"hub_url": "https://udl.example/mcp"})
+    )
+    token = as_owner()
+    try:
+        with pytest.raises(PluginFailed) as refused:
+            await service.call(
+                "orch_chat_start",
+                {"runner": "absent", "host": host, "directory": "/work", "text": "hello"},
+            )
+    finally:
+        current_principal.reset(token)
+
+    assert refused.value.message == f"udl can't reach {host}"
+    assert refused.value.hint == "Check that it is switched on, or choose another machine."
     chats: object = await service.call("orch_chat_list", {})
     assert isinstance(chats, ChatList)
     assert chats.items == [], "no chat is left behind"

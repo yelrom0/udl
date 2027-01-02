@@ -327,6 +327,11 @@ export function CommentChat({
 	const pickModel = (name: string): void => {
 		setModelName(name);
 		keepModel(name);
+		if (chat?.state === "failed") {
+			// (Its question goes back into the box: the chat it was asked in goes away.)
+			const asked = lastSaid(chat.events);
+			setQuestion((old) => (old.trim() === "" ? asked : old));
+		}
 		// (A chat's model is fixed at its start: another model is another chat.)
 		chatId.current = "";
 		keepChat(item, "");
