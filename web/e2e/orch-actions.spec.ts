@@ -112,10 +112,15 @@ test("a to-do can be read, copied and finished from the header's To action (45.2
 	await expect(page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
 	finished = true;
 
-	const done = (await call(page, "list_actions", {
-		project: "udl",
-		state: "done",
-	})) as { actions?: { key: string; result?: string | null }[] };
-	const found = (done.actions ?? []).find((one) => one.key === key);
-	expect(found?.result).toBe("Done by hand");
+	// (The page takes the to-do away before udl has stored it, so its result may come a moment
+	// later.)
+	await expect
+		.poll(async () => {
+			const done = (await call(page, "list_actions", {
+				project: "udl",
+				state: "done",
+			})) as { actions?: { key: string; result?: string | null }[] };
+			return (done.actions ?? []).find((one) => one.key === key)?.result;
+		})
+		.toBe("Done by hand");
 });
