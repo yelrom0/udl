@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Final
 
 # Package Imports
+import jsonschema
 import pytest
 from mcp import Client
 from mcp_types import CallToolResult, TextContent
@@ -132,6 +133,54 @@ async def test_a_tool_s_schema_allows_what_its_response_sends(tmp_path: Path) ->
             missing = props - allowed.get(where, set())
             assert not missing, f"{name}: {where or 'the response'} sends {sorted(missing)}"
 
+
+async def test_an_answer_may_get_a_new_field_while_a_client_is_connected(tmp_path: Path) -> None:
+    """A client reads the tools once, when it connects, and checks every later answer against
+    what it read then. So no tool's schema forbids a field it doesn't name, at any level of it
+    (45.62: a field that `orch_readiness` got broke it for everybody connected)."""
+    harness = Harness(tmp_path, api=APISettings(allowed_output_roots=[tmp_path]))
+    harness.registry = orch_registry()
+    async with held(client_for(harness)) as client:
+        tools = (await client.list_tools()).tools
+
+    closed = {
+        f"{tool.name}{where}" for tool in tools for where in _closed(tool.output_schema or {})
+    }
+
+    assert "orch_readiness" in {tool.name for tool in tools}
+    assert not closed
+
+
+async def test_an_answer_of_a_newer_udl_fits_what_a_client_read_before(client: Client) -> None:
+    [tool] = [tool for tool in (await client.list_tools()).tools if tool.name == "list_databases"]
+    answer = await call(client, "list_databases")
+    assert answer["databases"]
+    schema = tool.output_schema or {}
+    jsonschema.validate(answer, schema)
+
+    answer["new_field"] = 1
+    answer["databases"][0]["new_field"] = {"also": "new"}
+    jsonschema.validate(answer, schema)
+
+    # (What it does name is still checked.)
+    answer["databases"] = "none"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(answer, schema)
+
+
+def _closed(node: object, where: str = "") -> list[str]:
+    """Where a schema forbids the fields it doesn't name."""
+    if isinstance(node, list):
+        return [at for one in _LIST.validate_python(node) for at in _closed(one, where)]
+    if not isinstance(node, dict):
+        return []
+    found = [where] if _OBJECT.validate_python(node).get("additionalProperties") is False else []
+    for name, inner in _OBJECT.validate_python(node).items():
+        found += _closed(inner, f"{where}/{name}")
+    return found
+
+
+_LIST: Final = TypeAdapter[list[object]](list[object])
 
 # A JSON object, as a schema's document or one of its definitions is.
 _OBJECT: Final = TypeAdapter[dict[str, object]](dict[str, object])
