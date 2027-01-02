@@ -34,15 +34,28 @@ from udl.core.operations import Caller as Interface
 from udl.core.operations import OperationHints, current_caller, project_resource
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
-from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, PluginFailed
+from udl.errors import (
+    ConfigError,
+    DatabaseError,
+    DoesNotExist,
+    NotAllowed,
+    PluginError,
+    PluginFailed,
+    UDLError,
+)
 from udl.hosts import Host
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
-from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
+from udl.plugins.apps.base import AppContext, AppEvents, AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch.models import (
+    BLOCKED,
+    CANCELLED,
     DONE,
     IN_PROGRESS,
     MERGED,
+    MOVED,
+    OPEN,
+    QUEUED,
     READY,
     Actions,
     ActionWhen,
@@ -60,8 +73,10 @@ from udl.plugins.apps.orch.models import (
     PromotionList,
     PromotionRequest,
     PullState,
+    Readiness,
     ReadyRequest,
     SetActionRequest,
+    TaskInfo,
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -781,6 +796,74 @@ async def test_an_assistant_is_held_to_every_rule_of_a_merge(service: UDLService
     assert app.merged == []
 
 
+async def in_state(service: UDLService, key: str, state: str) -> None:
+    """The task `key` moved to `state` by a person (who may move a task anywhere)."""
+    tasks = TaskRecords(AppRecords(service.db))
+    found = await tasks.task("udl", key)
+    assert found is not None
+    await tasks.move(found, state, by=Principal(kind="human", name="yelrom0"))
+
+
+@pytest.mark.parametrize("state", [OPEN, QUEUED, IN_PROGRESS])
+async def test_a_pull_that_may_be_merged_makes_its_task_ready(
+    service: UDLService, state: str
+) -> None:
+    """45.60: GitHub merged it, and udl then said that the task could not move to merged."""
+    await in_state(service, "F-1.1", state)
+
+    found = await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert found.state == MERGED
+    assert [one.number for one in (await github_of(service)).merged] == [1]
+    info = await service.call("orch_get_task", {"key": "F-1.1"})
+    assert isinstance(info, TaskInfo)
+    said = [one.text for one in info.notes]
+    assert any(text.startswith(f"{IN_PROGRESS} → {READY}") for text in said)
+    assert any(text.startswith(f"{READY} → {MERGED}") for text in said)
+
+
+@pytest.mark.parametrize("state", [BLOCKED, CANCELLED, MOVED])
+async def test_a_task_that_cannot_be_merged_stops_the_merge_before_github(
+    service: UDLService, state: str
+) -> None:
+    await in_state(service, "F-1.1", state)
+
+    with pytest.raises(NotAllowed, match=f"'F-1.1' is {state}, so its pull is not merged") as e:
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert "orch_move_task" in (e.value.hint or "")
+    assert (await github_of(service)).merged == []
+
+
+async def test_a_refused_merge_leaves_the_task_where_it_was(service: UDLService) -> None:
+    await in_state(service, "F-1.1", IN_PROGRESS)
+    (await github_of(service)).pull(1, mergeable=False, mergeable_state="dirty")
+
+    with pytest.raises(NotAllowed, match="it does not merge cleanly"):
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    assert found.state == IN_PROGRESS
+
+
+async def test_a_plan_that_cannot_follow_a_merge_says_the_pull_is_merged(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing(*_: object, **__: object) -> list[Task]:
+        raise DatabaseError("The 'workspace' database failed: disk full")
+
+    monkeypatch.setattr("udl.plugins.apps.orch.plugin.after_merge", failing)
+
+    with pytest.raises(UDLError, match="yelrom0/udl#1 is merged on GitHub") as e:
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    assert HEAD[:7] in str(e.value)
+    assert "disk full" in str(e.value)
+    assert "orch_move_task" in (e.value.hint or "")
+    assert [one.number for one in (await github_of(service)).merged] == [1]
+
+
 async def test_a_merge_that_github_refuses_leaves_the_caller_as_it_was(
     service: UDLService,
 ) -> None:
@@ -1207,6 +1290,42 @@ async def merged_events(service: UDLService) -> list[EventRecord]:
     return await service.db.list_records(
         EventRecord, RecordQuery(where={"type": "orch.task.merged"})
     )
+
+
+async def test_a_task_kept_with_its_github_name_can_be_merged_after_a_start(
+    working: UDLService,
+) -> None:
+    """45.59: `repo` took any text, and the merge then failed on it as a broken record."""
+    tasks = TaskRecords(AppRecords(working.db))
+    await tasks.save_task((await the_task(working)).model_copy(update={"repo": "yelrom0/udl"}))
+    app = await working.apps.get("orch")
+    assert isinstance(app, Orch)
+    ctx = AppContext(
+        app=app,
+        service=working,
+        records=AppRecords(working.db),
+        events=AppEvents(working.bus, "orch", Orch.event_types()),
+        secrets=working.secrets,
+        clock=app.clock,
+        settings=app.settings,
+        stop=asyncio.Event(),
+    )
+
+    serving = asyncio.ensure_future(app.serve(ctx))
+    try:
+        for _ in range(500):
+            if (await the_task(working)).repo == "udl":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        ctx.stop.set()
+        await serving
+
+    ready = await working.call("orch_readiness", {"key": "F-1.1"})
+    assert isinstance(ready, Readiness)
+    assert ready.ready
+    found = await merged(working, key="F-1.1", confirm="yelrom0/udl#1")
+    assert found.state == DONE
 
 
 async def test_a_merge_takes_the_worktree_and_the_branch_away(

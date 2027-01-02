@@ -192,6 +192,7 @@ from udl.plugins.apps.orch.links import (
 from udl.plugins.apps.orch.managers import in_subtree, managers_of
 from udl.plugins.apps.orch.merge import TASK_MERGED, TaskMerged, after_close, after_merge, order
 from udl.plugins.apps.orch.models import (
+    BLOCKED,
     CANCELLED,
     DONE,
     IN_PROGRESS,
@@ -409,6 +410,7 @@ from udl.plugins.apps.orch.sessions import (
     USAGE_OUT,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
+from udl.plugins.apps.orch.task_repos import put_right_task_repos, task_repo
 from udl.plugins.apps.orch.tokens import (
     IssueTokenRequest,
     IssueTokenResponse,
@@ -5856,6 +5858,8 @@ class Orch(AppPlugin[OrchSettings]):
             # (A set in meaning, a list in storage, and the same list for the same tags: sorted,
             # without repeats, so two tasks tagged alike read alike.)
             given["tags"] = sorted(request.tags)
+        if request.repo is not None:
+            given["repo"] = await task_repo(self.records, project, request.repo)
         if found is None:
             feature = await self._feature_of(project, request)
             if request.title is None:
@@ -7537,6 +7541,7 @@ class Orch(AppPlugin[OrchSettings]):
                 now=self.clock.now(),
                 secrets=ctx.service.secrets,
             )
+        await put_right_task_repos(ctx.records)
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
         owners = self._keep_automation_owners(ctx)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
@@ -9031,6 +9036,19 @@ class Orch(AppPlugin[OrchSettings]):
                 f"Merging {expected} is confirmed by confirm={expected}",
                 hint=f"Say which pull it is: confirm={expected}.",
             )
+        # (Nothing is merged on GitHub that udl then can't call merged, 45.60: the pull may be
+        # merged by every rule there is, so a task that is only behind is ready.)
+        if task.state in (BLOCKED, CANCELLED, MOVED):
+            raise NotAllowed(
+                f"{request.key!r} is {task.state}, so its pull is not merged",
+                hint="Move it back to work first (`orch_move_task`), then merge.",
+            )
+        tasks = stored.TaskRecords(self.records, clock=self.clock)
+        by_udl = Principal(kind="system", name=_by_name(who))
+        if task.state in (OPEN, QUEUED):
+            task = await tasks.move(task, IN_PROGRESS, by=by_udl)
+        if task.state == IN_PROGRESS:
+            task = await tasks.move(task, READY, by=by_udl)
         return await self._merge_now(
             service,
             project=project,
@@ -9089,15 +9107,24 @@ class Orch(AppPlugin[OrchSettings]):
         finally:
             current_caller.reset(called)
             current_principal.reset(calling)
-        moved = await self._after_merge(
-            service,
-            project=project,
-            key=task.key,
-            by=by,
-            reviewed=reviewed,
-            promoted=promoted,
-            auto=auto,
-        )
+        try:
+            moved = await self._after_merge(
+                service,
+                project=project,
+                key=task.key,
+                by=by,
+                reviewed=reviewed,
+                promoted=promoted,
+                auto=auto,
+            )
+        except Exception as error:
+            # (The pull is merged whatever became of the plan, and a caller told only what
+            # failed here would read it as not merged, 45.60.)
+            raise UDLError(
+                f"{confirm} is merged on GitHub at {pull.head_sha[:7]}, but {task.key!r} could "
+                f"not follow: {error}",
+                hint="Don't merge it again: move the task to merged (`orch_move_task`).",
+            ) from error
         # (28.6: a merged task's worktree and branch are taken away, so the next merge is not
         # held up by a checkout of work that is already in `main`.)
         moved = await self._removed(service, moved, by=by)
