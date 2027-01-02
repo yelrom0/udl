@@ -62,9 +62,11 @@ from udl.plugins.ai.base import (
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import reading
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.address import mcp_url
 from udl.plugins.apps.orch.agents import AnAgentEvent, Said, SessionState, an_event
 from udl.plugins.apps.orch.codex_chat import Ask, CodexChat, CodexQuestion
 from udl.plugins.apps.orch.models import (
+    UNNAMED_CHAT,
     ChatAbout,
     ChatPermissionState,
     HostName,
@@ -179,7 +181,7 @@ class ChatInfo(_Model):
     """The folder it works in."""
     state: SessionState
     """Where it is: starting, running, idle, failed or ended."""
-    title: Title = "A chat"
+    title: Title = UNNAMED_CHAT
     """What it is about, in a line."""
     turns: NonNegativeInt = 0
     """How many turns it has had."""
@@ -234,7 +236,7 @@ class StartChatRequest(_Model):
     """The comment draft this turn is given (66.3)."""
     about: ChatAbout | None = None
     """What the chat belongs to (66.3): its item, note and quoted text."""
-    title: Title = "A chat"
+    title: Title = UNNAMED_CHAT
     """What it is about, in a line (the default: what the person says first)."""
 
     @model_validator(mode="after")
@@ -485,7 +487,7 @@ class Chats:
                     host=request.host,
                     directory="",
                     state=SessionState.IDLE,
-                    title=request.title or "A chat",
+                    title=request.title or UNNAMED_CHAT,
                 )
             )
             await self._live(
@@ -530,7 +532,7 @@ class Chats:
                 directory=directory,
                 temporary=temporary,
                 state=SessionState.STARTING,
-                title=request.title or "A chat",
+                title=request.title or UNNAMED_CHAT,
             )
         )
         token = await self._issue(chat)
@@ -663,12 +665,8 @@ class Chats:
                     hint="Set `hub_url` under [apps.orch] to udl's address, as that machine "
                     "reaches it.",
                 )
-            base = self._hub_url.rstrip("/")
-            return base if base.endswith("/mcp") else f"{base}/mcp"
-        api = self._service.settings.api
-        bound = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
-        address = f"[{bound}]" if ":" in bound and not bound.startswith("[") else bound
-        return f"http://{address}:{api.port}/mcp"
+            return mcp_url(self._service, self._hub_url)
+        return mcp_url(self._service)
 
     # -- a turn --------------------------------------------------------------------------------
 
@@ -713,7 +711,7 @@ class Chats:
             chat.model_copy(
                 update={
                     "state": SessionState.RUNNING,
-                    "title": (_title(text) if chat.title == "A chat" else chat.title),
+                    "title": (_title(text) if chat.title == UNNAMED_CHAT else chat.title),
                 }
             )
         )
@@ -1020,7 +1018,12 @@ class Chats:
         if current.state in (SessionState.ENDED, SessionState.FAILED):
             return PermissionAnswer(behavior="deny", message="That chat has ended."), None
         asked = await self._records.save(
-            stored.ChatPermission(chat=current.id, tool=request.tool_name, input=request.input)
+            stored.ChatPermission(
+                chat=current.id,
+                owner=current.owner,
+                tool=request.tool_name,
+                input=request.input,
+            )
         )
         await self._live(
             current,
@@ -1029,19 +1032,28 @@ class Chats:
         )
         answered = await self._wait_for(asked)
         if answered is None:
-            return (
-                PermissionAnswer(
-                    behavior="deny",
-                    message=(
-                        f"Nobody answered within {self._permission_minutes} minutes, so udl did "
-                        "not allow it."
-                    ),
-                ),
-                asked,
-            )
+            return await self._unanswered(asked)
         if answered.state is ChatPermissionState.ALLOWED:
             return PermissionAnswer(behavior="allow", updatedInput=request.input), answered
         return PermissionAnswer(behavior="deny", message=answered.message or "Denied."), answered
+
+    async def _unanswered(
+        self, asked: stored.ChatPermission
+    ) -> tuple[PermissionAnswer, stored.ChatPermission]:
+        """The denial of what nobody answered. It is kept as one (45.57): a permission that can
+        be answered no more is not shown as waiting."""
+        chat = await self._records.get(stored.Chat, asked.chat)
+        why = (
+            "That chat has ended."
+            if chat is None or chat.state in (SessionState.ENDED, SessionState.FAILED)
+            else f"Nobody answered within {self._permission_minutes} minutes, so udl did not "
+            "allow it."
+        )
+        if await self._records.get(stored.ChatPermission, asked.id) is not None:
+            asked = await self._records.save(
+                asked.model_copy(update={"state": ChatPermissionState.DENIED, "message": why})
+            )
+        return PermissionAnswer(behavior="deny", message=why), asked
 
     async def _wait_for(self, asked: stored.ChatPermission) -> stored.ChatPermission | None:
         """`asked` once it is answered, or None when nobody answers within the chat's time (a
@@ -1190,11 +1202,15 @@ class Chats:
     async def _live(
         self, chat: stored.Chat, event_type: str, data: Mapping[str, object], *, dedupe: str = ""
     ) -> None:
-        """Publish one of the chat's live events (one that cannot be is logged, never fatal)."""
+        """Publish one of the chat's live events, with whose chat it is: they alone hear it
+        (one that cannot be published is logged, never fatal)."""
         try:
             await self._events.emit(
                 event_type,
-                {str(name): _json(value) for name, value in data.items()},
+                {
+                    "owner": chat.owner,
+                    **{str(name): _json(value) for name, value in data.items()},
+                },
                 dedupe_key=f"{event_type}:{dedupe or uuid4()}",
             )
         except (PluginError, UDLError) as error:
@@ -1419,5 +1435,5 @@ def _json(value: object) -> JsonValue:
 
 def _title(text: str) -> str:
     """What a chat is about, from what the person said first: its first line, trimmed to fit."""
-    first = text.strip().splitlines()[0] if text.strip() else "A chat"
+    first = text.strip().splitlines()[0] if text.strip() else UNNAMED_CHAT
     return first[:120]

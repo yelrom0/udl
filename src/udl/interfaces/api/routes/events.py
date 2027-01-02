@@ -237,11 +237,12 @@ async def _may_hear(
     if kind is None:
         return False
     if kind.own:
-        if who is None or who.is_hub_admin:
+        if who is None or (who.is_hub_admin and not kind.private):
             return True
-        if who.user_id is None:
-            return False
-        return notice.resource == f"user:{who.user_id}"
+        # (A hub record names its person by id, one in a workspace by handle.)
+        if who.is_owner:
+            return notice.resource == "user:owner"
+        return who.is_user and notice.resource in {f"user:{who.user_id}", f"user:{who.name}"}
     now = asyncio.get_running_loop().time()
     key = (notice.workspace, kind.permission)
     if cache is not None:

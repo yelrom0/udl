@@ -19204,31 +19204,33 @@ export interface components {
         /**
          * WaitingLine
          * @description One thing that waits on the person, in a workspace (45.17): a question asked of people,
-         *     an action due, a pull ready to merge, or an unseen answer to a mention (66.2).
+         *     an action due, a pull ready to merge, an unseen answer to a mention (66.2), or a chat of
+         *     theirs that asks whether it may use a tool (45.57).
          */
         WaitingLine: {
             /**
              * Blocking
-             * @description Whether it blocks an agent (a blocking question).
+             * @description Whether it blocks an agent (a blocking question) or a chat (a permission).
              * @default false
              */
             blocking: boolean;
             /**
              * Key
-             * @description Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull).
+             * @description Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull), or the chat's
+             *     id.
              */
             key: string;
             /**
              * Kind
-             * @description Which list it is from: an open question, a To action item, a pull Ready to merge, or an
-             *     unseen mention answer.
+             * @description Which list it is from: an open question, a To action item, a pull Ready to merge, an
+             *     unseen mention answer, or a chat's permission.
              * @enum {string}
              */
-            kind: "question" | "action" | "merge" | "answer";
+            kind: "question" | "action" | "merge" | "answer" | "permission";
             /** @description What an answered mention's item is (66.2): a task, feature, question or action. */
             owner_kind?: components["schemas"]["OwnerKind"] | null;
-            /** @description The project it is in. */
-            project: components["schemas"]["Name"];
+            /** @description The project it is in (None: a chat that is about none). */
+            project?: components["schemas"]["Name"] | null;
             /**
              * Since
              * @description When it began to wait: asked, added, or moved to ready.

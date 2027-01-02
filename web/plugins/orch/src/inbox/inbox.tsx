@@ -2,7 +2,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
-import { ELSEWHERE, Elsewhere, useElsewhere } from "../elsewhere";
+import { ASKING, Asking, ELSEWHERE, Elsewhere, useAsking, useElsewhere } from "../elsewhere";
 import { useInbox, usePageProject, useReading, useWho } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { inboxOf, type MentionAnswer } from "../model";
@@ -16,8 +16,14 @@ import { MergeCard } from "./merge";
 import { useNow } from "./now";
 
 /** What the inbox is made of, in its order (29.14's contents list): only what it draws. */
-function entriesOf(elsewhere: boolean, agents: boolean, answers: boolean): readonly Entry[] {
+function entriesOf(
+	asking: boolean,
+	elsewhere: boolean,
+	agents: boolean,
+	answers: boolean,
+): readonly Entry[] {
 	return [
+		...(asking ? [entryOf("asking", ASKING)] : []),
 		...(elsewhere ? [entryOf("elsewhere", ELSEWHERE)] : []),
 		...(answers ? [entryOf("answers", "Answers")] : []),
 		...(agents ? [entryOf("agents", "Agents")] : []),
@@ -82,7 +88,8 @@ const EMPTY_INBOX = inboxOf({});
 
 /**
  * The inbox (29.3): the home route. What the bell counts is here (45.42): the answers to what a
- * person asked, and the pulls ready to merge, of this project and of the others; and a strip that
+ * person asked, and the pulls ready to merge, of this project and of the others; the person's
+ * chats that ask for permission, in every workspace (45.57); and a strip that
  * says what every agent is on. Questions and to-dos have icons and pages of their own, so they
  * are not listed a second time.
  */
@@ -94,6 +101,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const { inbox: readInbox, error } = useInbox(ctx, who, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const now = useNow();
+	const asking = useAsking();
 	const elsewhere = useElsewhere(page.project);
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
@@ -121,12 +129,14 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 			<WhoSwitch onChoose={setWho} shown={who ?? inbox.who} />
 			<Contents
 				entries={entriesOf(
+					asking.lines.length > 0,
 					elsewhere.lines.length > 0 || elsewhere.failed.length > 0,
 					inbox.agents.length > 0,
 					inbox.answers.length > 0,
 				)}
 				page="inbox"
 			/>
+			<Asking page="inbox" />
 			<Elsewhere page="inbox" project={page.project} />
 			<AnswersCard answers={inbox.answers} now={now} />
 			<AgentsStrip agents={inbox.agents} />

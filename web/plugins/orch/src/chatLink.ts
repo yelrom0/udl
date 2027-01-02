@@ -16,6 +16,7 @@ export const PLACE_EVENT = "udl:chat-place";
 export const RETURN_KEY = "udl-chat-return";
 export const RETURN_EVENT = "udl:chat-return";
 export const PICK_EVENT = "udl:chat-pick";
+export const OPEN_EVENT = "udl:chat-open";
 export const CURRENT_ABOUT_EVENT = "udl:current-about";
 
 export type ChatPlace = "box" | "panel" | "window";
@@ -261,6 +262,41 @@ export function subscribePick(onPick: (chat: string) => void): () => void {
 	return () => {
 		window.removeEventListener(PICK_EVENT, onCustom);
 	};
+}
+
+/** Ask this page to open `chat` in its side panel (45.57: a notification was clicked). */
+export function openChat(chat: string): void {
+	emit(OPEN_EVENT, { chat });
+}
+
+export function subscribeOpenChat(onOpen: (chat: string) => void): () => void {
+	const onCustom = (event: Event): void => {
+		const detail = (event as CustomEvent<{ chat?: string }>).detail;
+		if (typeof detail?.chat === "string") onOpen(detail.chat);
+	};
+	window.addEventListener(OPEN_EVENT, onCustom);
+	return () => {
+		window.removeEventListener(OPEN_EVENT, onCustom);
+	};
+}
+
+const CHAT_HASH = /^#chat-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+
+/** The end of an address that opens `chat` on the page it leads to. */
+export function chatHash(chat: string): string {
+	return `#chat-${chat}`;
+}
+
+/** The chat this page's address names, when it names one. The name goes from the address, so a
+ * reload doesn't open the chat again. */
+export function takeChatFromAddress(): string | null {
+	const chat = CHAT_HASH.exec(window.location.hash)?.[1];
+	if (chat === undefined) {
+		return null;
+	}
+	const { pathname, search } = window.location;
+	window.history.replaceState(window.history.state, "", `${pathname}${search}`);
+	return chat;
 }
 
 export interface AboutRef {

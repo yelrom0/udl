@@ -24,6 +24,7 @@ from support.orch import orch_registry
 from udl.automations.models import EventInfo, EventList
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
+from udl.db.models import utcnow
 from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
@@ -41,14 +42,17 @@ from udl.people.records import (
     User,
     UserStatus,
 )
-from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import addressing
-from udl.plugins.apps.orch.agents import AgentRole
+from udl.plugins.apps.orch import plugin as orch_plugin
+from udl.plugins.apps.orch.agents import AgentRole, SessionState
 from udl.plugins.apps.orch.models import (
     Action,
     Actions,
     ActionState,
     AQuestion,
+    ChatAbout,
+    ChatPermissionState,
     Inbox,
     MergePolicy,
     Question,
@@ -56,11 +60,15 @@ from udl.plugins.apps.orch.models import (
     QuestionState,
     References,
     Waiting,
+    WaitingLine,
 )
+from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.reading import item_detail
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
+    Chat,
+    ChatPermission,
     Feature,
     FeatureRecords,
     HumanAction,
@@ -739,3 +747,108 @@ async def test_every_other_event_is_heard_as_before(world: World) -> None:
     await world.call("olga", "emit_event", {"type": "custom.bell", "data": {"rang": True}})
 
     assert len(await _events(world, "gil", "custom.bell")) == 1
+
+
+# -- a chat that asks for permission (45.57) ------------------------------------------------------
+
+
+async def _chat_asks(
+    world: World, *, state: SessionState = SessionState.RUNNING
+) -> tuple[Chat, ChatPermission]:
+    """A chat of max's whose harness asks whether it may use Bash."""
+    chat = await world.service.db.upsert_record(
+        Chat(owner="user:max", runner="claude-code", state=state, title="The night report")
+    )
+    asked = await world.service.db.upsert_record(
+        ChatPermission(
+            chat=chat.id,
+            owner=chat.owner,
+            tool="Bash",
+            input={"command": "ls"},
+        )
+    )
+    return chat, asked
+
+
+async def _permissions(world: World, who: str) -> list[WaitingLine]:
+    found = await world.call(who, "orch_waiting", {})
+    assert isinstance(found, Waiting)
+    return [line for line in found.lines if line.kind == "permission"]
+
+
+async def test_a_chat_that_asks_waits_on_its_person_and_on_nobody_else(world: World) -> None:
+    chat, _ = await _chat_asks(world)
+    for who in (*PEOPLE, "server"):
+        assert len(await _permissions(world, who)) == (1 if who == "max" else 0), who
+    [line] = await _permissions(world, "max")
+    assert line.key == str(chat.id)
+    assert line.title == "A chat asks to use Bash: The night report"
+    assert line.project is None
+    assert line.blocking is True
+    assert line.since is not None
+
+
+async def test_the_owner_s_own_chat_waits_on_the_owner(world: World) -> None:
+    chat = await world.service.db.upsert_record(
+        Chat(owner="user:owner", runner="claude-code", state=SessionState.RUNNING)
+    )
+    await world.service.db.upsert_record(
+        ChatPermission(chat=chat.id, owner=chat.owner, tool="Edit")
+    )
+    [line] = await _permissions(world, "server")
+    assert line.title == "A chat asks to use Edit"  # (a chat nobody named says no name)
+    assert await _permissions(world, "olga") == []
+
+
+async def test_a_chat_about_an_item_waits_in_that_item_s_project(world: World) -> None:
+    chat, _ = await _chat_asks(world)
+    await world.service.db.upsert_record(
+        chat.model_copy(update={"about": ChatAbout(item="task:udl:26.1")})
+    )
+    [line] = await _permissions(world, "max")
+    assert line.project == "udl"
+
+
+async def test_a_chat_waits_on_somebody_who_may_read_no_project(world: World) -> None:
+    await _chat_asks(world)
+    for project in await world.service.db.list_records(Project, RecordQuery()):
+        await world.service.db.delete_record(Project, project.id)
+    assert len(await _permissions(world, "max")) == 1
+
+
+@pytest.mark.parametrize("answer", [ChatPermissionState.ALLOWED, ChatPermissionState.DENIED])
+async def test_an_answered_permission_waits_no_more(
+    world: World, answer: ChatPermissionState
+) -> None:
+    _, asked = await _chat_asks(world)
+    await world.service.db.upsert_record(asked.model_copy(update={"state": answer}))
+    assert await _permissions(world, "max") == []
+
+
+@pytest.mark.parametrize("state", [SessionState.ENDED, SessionState.FAILED])
+async def test_a_chat_that_is_over_waits_no_more(world: World, state: SessionState) -> None:
+    await _chat_asks(world, state=state)
+    assert await _permissions(world, "max") == []
+
+
+async def test_a_permission_nobody_can_answer_any_more_waits_no_more(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(udl was stopped while the harness waited: nothing closes what it had asked.)"""
+    await _chat_asks(world)
+    later = utcnow() + timedelta(minutes=11)
+    monkeypatch.setattr(orch_plugin, "utcnow", lambda: later)
+    assert await _permissions(world, "max") == []
+
+
+async def test_the_events_of_a_chat_are_heard_by_its_person_and_who_may_open_it(
+    world: World,
+) -> None:
+    events = AppEvents(world.service.bus, "orch", Orch.event_types())
+    for name in ("started", "event", "permission", "answered", "failed", "ended"):
+        await events.emit(
+            f"orch.chat.{name}", {"chat": "0b9a1f8e", "owner": "user:max"}, dedupe_key=name
+        )
+    for who in ("olga", "ada", "mia", "max", "gil", "server"):
+        heard = 6 if who in {"max", "server"} else 0
+        assert len(await _events(world, who, "orch.chat.*")) == heard, who

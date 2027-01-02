@@ -3,8 +3,10 @@
  * of other projects (45.41) draw the same lines, each into its own workspace and project.
  */
 
+import type { MouseEvent } from "react";
+import { openChat } from "./chatLink";
 import { chooseProjectIn } from "./stores/project";
-import { type WaitingLine, waitingHref } from "./waiting";
+import { openWorkspace, type WaitingLine, waitingHref } from "./waiting";
 
 /** Under a line: `workspace › project`, or only the project when there is one workspace. */
 function where(line: WaitingLine, workspaces: readonly string[]): string {
@@ -12,6 +14,16 @@ function where(line: WaitingLine, workspaces: readonly string[]): string {
 		return line.project;
 	}
 	return line.project === "" ? line.workspace : `${line.workspace} › ${line.project}`;
+}
+
+/** Whether a click opens the chat beside this page: one of this workspace, and not asked for in a
+ * tab of its own. */
+function opensHere(line: WaitingLine, event: MouseEvent): boolean {
+	return (
+		line.kind === "permission" &&
+		line.workspace === openWorkspace() &&
+		!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+	);
 }
 
 /** The lines: every one stays inside its list, a title takes two lines at most and breaks an
@@ -31,8 +43,14 @@ export function WaitingLines({
 					<li key={`${one.workspace}:${one.kind}:${one.project}:${one.key}`} className="min-w-0">
 						<a
 							href={waitingHref(one)}
-							onClick={() => {
-								chooseProjectIn(one.workspace, one.project);
+							onClick={(event) => {
+								if (one.project !== "") {
+									chooseProjectIn(one.workspace, one.project);
+								}
+								if (opensHere(one, event)) {
+									event.preventDefault();
+									openChat(one.key);
+								}
 							}}
 							className="flex min-w-0 max-w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-base-300"
 						>
@@ -40,7 +58,12 @@ export function WaitingLines({
 								className="line-clamp-2 min-w-0 max-w-full text-sm [overflow-wrap:anywhere]"
 								title={one.title}
 							>
-								<span className="font-mono">{one.key}</span> {one.title}
+								{one.kind !== "permission" && (
+									<>
+										<span className="font-mono">{one.key}</span>{" "}
+									</>
+								)}
+								{one.title}
 							</span>
 							<span className="block min-w-0 max-w-full truncate text-xs opacity-60" title={place}>
 								{place}

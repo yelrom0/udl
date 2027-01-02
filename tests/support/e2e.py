@@ -237,6 +237,10 @@ primary = true
 [hub.oauth]
 enabled = true
 registration = "open"
+
+# (The one workspace whose chats may run their harness on this machine, 45.57.)
+[hub.workspaces.workshop]
+local = true
 """
 
 

@@ -207,6 +207,7 @@ from udl.plugins.apps.orch.models import (
     QUEUED,
     READY,
     SPEC_MAX,
+    UNNAMED_CHAT,
     Action,
     Actions,
     ActionState,
@@ -221,6 +222,7 @@ from udl.plugins.apps.orch.models import (
     AskRequest,
     AssignTaskRequest,
     BlockRequest,
+    ChatPermissionState,
     CheckGuardImageRequest,
     CloseQuestionRequest,
     CloseThreadRequest,
@@ -8539,9 +8541,9 @@ class Orch(AppPlugin[OrchSettings]):
         projects = await self.records.list(stored.Project, RecordQuery())
         visibility = _visibility_from(read, projects)
         visible = {one.name for one in projects if read.may_see(res.project(one.name))}
+        lines = await self._chats_waiting()
         if not visible or (policy_checked and not read.statements):
-            return Waiting(lines=[], updated_at=now)
-        lines: list[WaitingLine] = []
+            return Waiting(lines=lines, updated_at=now)
         # (Open questions and open actions: the state is in the query, and only the projects the
         # caller may see are asked for. Whose they are is the rule's to say.)
         stored_questions = await self.records.list(
@@ -8735,6 +8737,38 @@ class Orch(AppPlugin[OrchSettings]):
             )
         )
         return Waiting(lines=lines, updated_at=now)
+
+    async def _chats_waiting(self) -> list[WaitingLine]:
+        """The caller's own chats whose harness waits to hear whether it may use a tool (45.57):
+        theirs alone, whatever else they may open."""
+        who = _behind(_caller())
+        if who is not None and not (who.is_owner or who.kind is principals.PrincipalKind.USER):
+            return []
+        mine = names.make(_name_of(who))
+        # (A harness waits this long. One that udl was stopped under never closed what it asked.)
+        since = utcnow() - timedelta(minutes=self.settings.chat_permission_minutes)
+        lines: list[WaitingLine] = []
+        for one in await self.records.list(
+            stored.ChatPermission, RecordQuery(where={"state": ChatPermissionState.PENDING})
+        ):
+            if one.owner != mine or one.created_at < since:
+                continue
+            chat = await self.records.get(stored.Chat, one.chat)
+            if chat is None or chat.state in (SessionState.ENDED, SessionState.FAILED):
+                continue
+            about = chat.about.item.split(":") if chat.about is not None else []
+            called = "" if chat.title == UNNAMED_CHAT else f": {chat.title}"
+            lines.append(
+                WaitingLine(
+                    kind="permission",
+                    key=str(chat.id),
+                    title=f"A chat asks to use {one.tool}{called}",
+                    project=":".join(about[1:-1]) or None,
+                    blocking=True,
+                    since=one.created_at,
+                )
+            )
+        return lines
 
     @property
     def gate_jobs(self) -> gates_jobs.GateJobs | None:
@@ -10494,16 +10528,21 @@ def _name_of(who: Caller | None) -> str:
 
 
 def _chat_visible(chat: stored.Chat, who: Caller | None) -> bool:
-    """Whether `who` may see `chat` in a list: udl's owner, a hub admin, the chat's own token or
-    the person it belongs to (as `chat_list` and `chat_for` decide)."""
+    """Whether `who` may see `chat` in a list (as `chat_list` and `chat_for` decide)."""
+    return opens_chat(chat.owner, str(chat.id), who)
+
+
+def opens_chat(owner: str, chat: str, who: Caller | None) -> bool:
+    """Whether `who` may open the chat `chat` of `owner`: udl's owner, a hub admin, the chat's own
+    token or the person it belongs to."""
     if who is None or who.is_owner or who.is_hub_admin:
         return True
-    if who.is_chat and who.chat == chat.id:
+    if who.is_chat and str(who.chat) == chat:
         return True
     person = _behind(who)
     if person is not None and person.kind is principals.PrincipalKind.USER:
         handle = _name_of(person)
-        if handle != "owner" and chat.owner == names.make(handle):
+        if handle != "owner" and owner == names.make(handle):
             return True
     return False
 

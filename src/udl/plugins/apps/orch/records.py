@@ -92,6 +92,7 @@ from udl.plugins.apps.orch.models import (
     MOVED,
     OPEN,
     QUEUED,
+    UNNAMED_CHAT,
     ActionState,
     ActionWhen,
     BranchName,
@@ -1379,7 +1380,7 @@ class Chat(Record):
     """Its harness's session, once it has started one."""
     state: SessionState = SessionState.STARTING
     """Where it is: starting, running, idle (it answered and waits), failed or ended."""
-    title: Title = "A chat"
+    title: Title = UNNAMED_CHAT
     """What it is about, in a line (what the person said first, until they say otherwise)."""
     turns: NonNegativeInt = 0
     """How many turns it has had."""
@@ -1435,6 +1436,8 @@ class ChatPermission(Record):
 
     chat: UUID
     """The chat it was asked in."""
+    owner: str = ""
+    """Whose chat it is (`user:<handle>`): who is told that it waits (45.57)."""
     tool: str
     """The tool the harness wants to use (`Bash`, `Edit`, …)."""
     input: JsonObject = Field(default_factory=dict)

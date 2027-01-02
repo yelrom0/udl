@@ -72,6 +72,7 @@ from udl.plugins.apps.orch import stacking as stack
 from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.actions import ActionRecords
+from udl.plugins.apps.orch.address import mcp_url
 from udl.plugins.apps.orch.addressing import Addressing
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AnAgentEvent, ManagerPowers, SessionState, an_event
@@ -1707,18 +1708,11 @@ class Dispatcher:
 
         The token is issued once per agent and kept: issuing one rotates it, so a second session
         of the same agent would otherwise take the first one's away."""
-        hub = self._settings.hub_url
-        if hub is None:
-            api = self._service.settings.api
-            # (a wildcard bind is not an address to call: a session on this machine calls the
-            # loopback, and one on another host is told `hub_url`)
-            host = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
-            hub = f"http://{_address(host)}:{api.port}/mcp"
         token = self._tokens.get(agent.name)
         if token is None:
             token = await self._token_of(agent.name)
             self._tokens[agent.name] = token
-        return McpEndpoint(url=hub, token=token)
+        return McpEndpoint(url=mcp_url(self._service, self._settings.hub_url), token=token)
 
     async def _token_of(self, agent: str) -> SecretStr:
         """The agent's MCP token: the one udl keeps in its secret store, or a new one when it has
@@ -2756,11 +2750,6 @@ async def publish(
         await events.emit(event_type, payload, dedupe_key=f"{event_type}:{dedupe}")
     except (PluginError, UDLError) as error:
         log.warning("publishing %s: %s", event_type, error)
-
-
-def _address(host: str) -> str:
-    """`host` as a URL's host: an IPv6 address goes in brackets (`http://[::1]:8000`)."""
-    return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
 def _plain(value: object) -> JsonValue:

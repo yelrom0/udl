@@ -5,6 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishChange } from "../plugins/changes";
 import { AccessNews } from "./AccessNews";
 import type { AccessNoticeInfo } from "./api";
 import { usePeople } from "./store";
@@ -71,6 +72,32 @@ afterEach(() => {
 });
 
 describe("the news about a person's access", () => {
+	it("shows news that come while the page is open, whichever workspace they are about", async () => {
+		const state = hub([]);
+		render(<AccessNews />);
+		await waitFor(() => expect(state.reads).toBe(1));
+		expect(screen.queryByRole("button")).toBeNull();
+
+		state.notices = [news("role_changed", { workspace: "acme" })];
+		act(() => {
+			publishChange({ workspace: "acme", kind: "access_notice", resource: "user:1" });
+		});
+
+		expect(
+			await screen.findByRole("button", { name: "News about your access, 1 unread" }),
+		).toBeTruthy();
+	});
+
+	it("reads nothing when nobody is signed in as a person", () => {
+		const state = hub([news("role_changed")]);
+		usePeople.setState({ viewer: "key" });
+		render(<AccessNews />);
+		act(() => {
+			publishChange({ workspace: "acme", kind: "access_notice", resource: "user:1" });
+		});
+		expect(state.reads).toBe(0);
+	});
+
 	it("says what it is about, with the number of unread entries", async () => {
 		hub([news("role_changed"), news("passkey_added"), news("member_added", { seen: true })]);
 		const { container } = render(<AccessNews />);

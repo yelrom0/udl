@@ -22,10 +22,32 @@ export function useElsewhere(project: string, kinds?: readonly string[]): Waitin
 		...waiting,
 		lines: waiting.lines.filter(
 			(one) =>
+				one.kind !== "permission" &&
 				(one.workspace !== here || one.project !== project) &&
 				(kinds === undefined ? isNotification(one.kind) : kinds.includes(one.kind)),
 		),
 	};
+}
+
+/** The name of the card of chats that wait for their person. */
+export const ASKING = "Chats that ask for permission";
+
+/** The person's chats that ask whether they may use a tool, in every workspace (45.57). */
+export function useAsking(): WaitingState {
+	const waiting = useWaitingEverywhere();
+	return { ...waiting, lines: waiting.lines.filter((one) => one.kind === "permission") };
+}
+
+export function Asking({ page }: { readonly page: string }) {
+	const { lines, workspaces } = useAsking();
+	if (lines.length === 0) {
+		return null;
+	}
+	return (
+		<Card count={lines.length} id="asking" page={page} title={ASKING}>
+			<WaitingLines lines={lines} workspaces={workspaces} />
+		</Card>
+	);
 }
 
 export function Elsewhere({

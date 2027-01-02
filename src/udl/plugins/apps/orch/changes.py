@@ -189,6 +189,10 @@ async def _usage_alert(_db: DBManager, record: Record) -> str:
     return resources.agent(getattr(record, "agent", ""))
 
 
+async def _chat_s_person(_db: DBManager, record: Record) -> str | None:
+    return getattr(record, "owner", "") or None  # (`user:<handle>`; none on an older record)
+
+
 def change_kinds() -> tuple[ChangeKind, ...]:
     """The orch record kinds a page draws."""
     return (
@@ -212,4 +216,12 @@ def change_kinds() -> tuple[ChangeKind, ...]:
         ChangeKind("orch_host_issue", "orch.read", _host_issue, plugin="orch"),
         ChangeKind("orch_model_outage", "orch.read", _model_outage, plugin="orch"),
         ChangeKind("orch_usage_alert", "orch.read", _usage_alert, plugin="orch"),
+        ChangeKind(
+            "orch_chat_permission",
+            "orch.read",
+            _chat_s_person,
+            plugin="orch",
+            own=True,
+            private=True,
+        ),
     )

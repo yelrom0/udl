@@ -360,6 +360,10 @@ once, Allow for this chat, Deny) appears in the chat, and udl answers it; udl ne
 skips the harness's permissions. A chat's token ends with the chat, and an untouched chat's token ends
 after `chat_idle` hours. In the web UI the chat is the sidebar on every page.
 
+A chat that asks also waits at your bell, in every workspace you have open: a click opens it beside
+the page. Only the person whose chat it is is told. What nobody answers within
+`chat_permission_minutes` is refused.
+
 ### Hosts
 
 Agents run on `local` and on hosts reached over SSH (see [Hosts](../README.md#hosts)). Each host's
@@ -573,8 +577,9 @@ udl web open                        # pair this machine's browser and open the d
 with their transcripts, the chat sidebar, and the progress page — the burn-up of merged points, the
 forecast, and the hours a point has really taken. Questions and to-dos have an icon in the header and
 a page of their own each (Q&A and To action). The bell and the inbox have the rest: pulls ready to
-merge, and answers to what you asked. The progress page's Tasks card counts every task
-the reader may see, by state, and `udl orch progress` prints the same in one line.
+merge, answers to what you asked, and your chats that ask for permission. The progress page's Tasks
+card counts every task the reader may see, by state, and `udl orch progress` prints the same in one
+line.
 
 A browser is paired once, with a one-time link: `udl web open` does it for this machine's browser
 with no API key typed (the link goes through a 0600 file, never the command line). For another
@@ -607,8 +612,8 @@ Every change is an event, so a subscription or an action can answer it:
 | `orch.action.needed`, `orch.action.finished`, `orch.action.dropped`, `orch.action.reopened`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do (and has done, dropped or opened again), and what udl noticed |
 | `orch.report.written` | A supervisor wrote a report (its id, project and author; not its text) |
 
-An event of a question or a to-do reaches, in the events list and the live stream, only those who may
-see the item itself. Subscriptions hear every event: they are the workspace's own.
+An event of a question, a to-do or a chat reaches, in the events list and the live stream, only those
+who may see the item itself. Subscriptions hear every event: they are the workspace's own.
 
 ```sh
 udl events list --type orch.task.ready   # what udl published, newest first

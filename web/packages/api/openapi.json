@@ -25493,28 +25493,29 @@
       },
       "WaitingLine": {
         "additionalProperties": false,
-        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, a pull ready to merge, or an unseen answer to a mention (66.2).",
+        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, a pull ready to merge, an unseen answer to a mention (66.2), or a chat of\ntheirs that asks whether it may use a tool (45.57).",
         "properties": {
           "blocking": {
             "default": false,
-            "description": "Whether it blocks an agent (a blocking question).",
+            "description": "Whether it blocks an agent (a blocking question) or a chat (a permission).",
             "title": "Blocking",
             "type": "boolean"
           },
           "key": {
-            "description": "Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull).",
+            "description": "Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull), or the chat's\nid.",
             "maxLength": 40,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
             "title": "Key",
             "type": "string"
           },
           "kind": {
-            "description": "Which list it is from: an open question, a To action item, a pull Ready to merge, or an\nunseen mention answer.",
+            "description": "Which list it is from: an open question, a To action item, a pull Ready to merge, an\nunseen mention answer, or a chat's permission.",
             "enum": [
               "question",
               "action",
               "merge",
-              "answer"
+              "answer",
+              "permission"
             ],
             "title": "Kind",
             "type": "string"
@@ -25531,8 +25532,15 @@
             "description": "What an answered mention's item is (66.2): a task, feature, question or action."
           },
           "project": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The project it is in."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is in (None: a chat that is about none)."
           },
           "since": {
             "anyOf": [
@@ -25571,8 +25579,7 @@
         "required": [
           "kind",
           "key",
-          "title",
-          "project"
+          "title"
         ],
         "title": "WaitingLine",
         "type": "object"
