@@ -144,6 +144,9 @@ async def test_a_question_asked_of_a_manager_is_not_a_person_s(
     """(The card's `for = humans`: a question a manager is asked waits on that agent, not on the
     person reading the inbox — only the asks of the humans are theirs.)"""
     async with with_things_to_do.service() as service:
+        await AgentRecords(AppRecords(service.db)).save_agent(
+            Agent(name="claude", title="claude", runner="fake", role=AgentRole.MANAGER)
+        )
         await QuestionRecords(AppRecords(service.db)).save_question(
             QuestionRecord(
                 key="Q-2",

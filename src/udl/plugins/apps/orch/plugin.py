@@ -1013,9 +1013,11 @@ async def _visible_projects_for(
 async def _question_is_theirs(service: PermissionService, request: BaseModel) -> bool:
     """Whether the question a request names is asked of the caller."""
     name = await _resolve_project(service, getattr(request, "project", None))
+    key = getattr(request, "key", "")
+    if not name or not key:
+        return False
     found = await AppRecords(service.db).list(
-        stored.Question,
-        RecordQuery(where={"project": name or "", "key": getattr(request, "key", "")}, limit=1),
+        stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
     )
     if not found:
         return False
@@ -1027,9 +1029,11 @@ async def _question_is_theirs(service: PermissionService, request: BaseModel) ->
 async def _action_is_theirs(service: PermissionService, request: BaseModel) -> bool:
     """Whether the to-do a request names is the caller's."""
     name = await _resolve_project(service, getattr(request, "project", None))
+    key = getattr(request, "key", "")
+    if not name or not key:
+        return False
     found = await AppRecords(service.db).list(
-        stored.HumanAction,
-        RecordQuery(where={"project": name or "", "key": getattr(request, "key", "")}, limit=1),
+        stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
     )
     if not found:
         return False
