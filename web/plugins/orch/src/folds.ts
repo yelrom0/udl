@@ -5,6 +5,7 @@
  * page open rather than failing it.
  */
 
+import { onlyTexts, record, stored } from "./read";
 import { scopedKey } from "./workspace";
 
 /** Where the folds are kept. */
@@ -24,21 +25,7 @@ const unsaved: Stored = {};
 
 function fromStore(): Stored {
 	try {
-		const text = localStorage.getItem(scopedKey(KEY));
-		if (text === null) {
-			return {};
-		}
-		const parsed: unknown = JSON.parse(text);
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-			return {};
-		}
-		const all: Stored = {};
-		for (const [page, ids] of Object.entries(parsed as Record<string, unknown>)) {
-			if (Array.isArray(ids)) {
-				all[page] = ids.filter((id): id is string => typeof id === "string");
-			}
-		}
-		return all;
+		return { ...stored(localStorage.getItem(scopedKey(KEY)), record(onlyTexts)) };
 	} catch {
 		return {};
 	}
