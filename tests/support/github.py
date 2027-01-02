@@ -586,13 +586,13 @@ class FakeGitHub:
         )
 
     def http(self) -> HttpClientFactory:
-        """udl's client factory, reaching this fake in-process (and nothing else)."""
+        """udl's client factory, reaching this fake in-process (and nothing else). It has no
+        address of its own, like the real one: a call that leaves GitHub's out fails here too."""
 
         @asynccontextmanager
         async def factory(*, tool: str) -> AsyncGenerator[httpx.AsyncClient]:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(_Delayed(self.app(), lambda: self.delay)),
-                base_url=BASE,
                 headers={"Accept": "application/vnd.github+json"},
             ) as client:
                 yield client

@@ -8704,6 +8704,14 @@
             "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
             "title": "Account"
           },
+          "max_age": {
+            "default": 0,
+            "description": "How old the answer may be, in seconds: a pull read that lately is given again, unless it\nchanged since (0: GitHub is asked now).",
+            "maximum": 300.0,
+            "minimum": 0.0,
+            "title": "Max Age",
+            "type": "integer"
+          },
           "number": {
             "description": "Its number.",
             "minimum": 1.0,
@@ -10633,6 +10641,12 @@
               }
             ],
             "description": "The project it is of (None: the only one, while udl has one)."
+          },
+          "pulls": {
+            "default": true,
+            "description": "Whether to read the pulls too. Without them (a page that shows none), GitHub is not asked,\nand the merge list is empty.",
+            "title": "Pulls",
+            "type": "boolean"
           },
           "who": {
             "anyOf": [

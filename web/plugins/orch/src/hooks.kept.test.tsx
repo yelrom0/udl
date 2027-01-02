@@ -1,7 +1,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
-import { useBoard } from "./hooks";
+import { useBoard, useQuestions } from "./hooks";
 import { clearKept, keptCount, setKeptWorkspace } from "./stores/kept";
 import { fakeCtx, settle } from "./testing/fake";
 
@@ -40,6 +40,25 @@ describe("pages kept while the tab is open", () => {
 		await settle();
 		expect(fake.calls.length).toBeGreaterThan(before);
 		second.unmount();
+	});
+
+	it("opens the visited questions at once, and reads behind them", async () => {
+		const asked = { key: "Q-1", project: "udl", title: "Which theme?", state: "open" };
+		const fake = fakeCtx(() => ({ project: "udl", questions: [asked] }));
+		const first = renderHook(() => useQuestions(fake.ctx, "udl"));
+		await waitFor(() => expect(first.result.current.questions).toHaveLength(1));
+		first.unmount();
+
+		const before = fake.calls.length;
+		const second = renderHook(() => useQuestions(fake.ctx, "udl"));
+		expect(second.result.current.questions?.map((one) => one.key)).toEqual(["Q-1"]);
+		await settle();
+		expect(fake.calls.length).toBe(before + 1);
+		second.unmount();
+
+		const other = renderHook(() => useQuestions(fake.ctx, "other"));
+		expect(other.result.current.questions).toBeNull();
+		other.unmount();
 	});
 
 	it("an event while away leaves the kept board and does not read it", async () => {

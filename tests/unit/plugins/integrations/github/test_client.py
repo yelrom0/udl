@@ -66,9 +66,7 @@ def api_of(answer: Answer) -> Any:
             except httpx.HTTPError as e:  # (as udl.http maps them, for a real client)
                 raise httpx_error(e, tool=tool) from e
 
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handle), base_url=BASE
-        ) as client:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             yield client
 
     return factory

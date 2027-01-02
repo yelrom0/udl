@@ -48,15 +48,28 @@ const KINDS: readonly string[] = [
 	"orch_usage_alert",
 ];
 
+/** What changes the to-dos alone (an agent without a model is one): nothing about a pull does. */
+const TO_DO_KINDS: readonly string[] = [
+	"orch_project",
+	"orch_task",
+	"orch_action",
+	"orch_question",
+	"orch_note",
+	"orch_agent",
+	"orch_model_outage",
+];
+
 /**
  * The inbox (28.4), read once when the store is made and again when one of the events above
- * moves it: one read at a time, so a burst is one read rather than one per event.
+ * moves it: one read at a time, so a burst is one read rather than one per event. With `pulls`
+ * false it is read without the merge list, which asks GitHub about each pull (45.56).
  */
 export function inboxStore(
 	ctx: UIContext,
 	who?: "me" | "all",
 	project = "",
 	start?: InboxState,
+	pulls = true,
 ): Loaded<InboxState> {
 	const store = createStore<InboxState>(
 		() => start ?? { inbox: null, error: null, refused: false },
@@ -67,6 +80,7 @@ export function inboxStore(
 			const value = await ctx.call("orch_inbox", {
 				...(who === undefined ? {} : { who }),
 				...(project === "" ? {} : { project }),
+				...(pulls ? {} : { pulls }),
 			});
 			if (!stopped) {
 				const inbox = inboxOf(value);
@@ -92,7 +106,7 @@ export function inboxStore(
 	);
 	const unsubscribe = onChanges(
 		ctx,
-		KINDS,
+		pulls ? KINDS : TO_DO_KINDS,
 		() => project || store.getState().inbox?.project || "",
 		() => {
 			void reads.ask();

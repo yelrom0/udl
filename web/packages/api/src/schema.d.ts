@@ -9712,6 +9712,13 @@ export interface components {
              */
             account?: string | null;
             /**
+             * Max Age
+             * @description How old the answer may be, in seconds: a pull read that lately is given again, unless it
+             *     changed since (0: GitHub is asked now).
+             * @default 0
+             */
+            max_age: number;
+            /**
              * Number
              * @description Its number.
              */
@@ -10818,6 +10825,13 @@ export interface components {
         InboxRequest: {
             /** @description The project it is of (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Pulls
+             * @description Whether to read the pulls too. Without them (a page that shows none), GitHub is not asked,
+             *     and the merge list is empty.
+             * @default true
+             */
+            pulls: boolean;
             /**
              * Who
              * @description Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for

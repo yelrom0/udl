@@ -93,6 +93,7 @@ from udl.plugins.integrations.github.events import (
     PullOpened,
     PullUpdated,
 )
+from udl.plugins.integrations.github.kept import MAX_AGE, KeptPulls
 from udl.plugins.integrations.github.models import (
     GhBranch,
     GhCheckRun,
@@ -358,6 +359,20 @@ async def _annotations(client: GitHubClient, repo: str, run: GhCheckRun) -> list
     except (UDLError, TimeoutError, OSError) as error:
         log.warning("%s check %s: annotations could not be read (%s)", repo, run.name, error)
         return []
+
+
+async def _checks_of(client: GitHubClient, repo: str, sha: str) -> list[CheckInfo]:
+    """The checks of a commit, the failed ones with what they say."""
+    checks = await client.list_check_runs(repo, sha)
+    annotations = await asyncio.gather(*(_annotations(client, repo, run) for run in checks))
+    return [
+        CheckInfo.of(run, annotations=found) for run, found in zip(checks, annotations, strict=True)
+    ]
+
+
+async def _commit_of(client: GitHubClient, repo: str, sha: str) -> GhCommit | None:
+    """A pull's head as a commit (None: the pull names none)."""
+    return await client.get_commit(repo, sha) if sha else None
 
 
 class CommentInfo(_Model):
@@ -637,6 +652,9 @@ class GetPullRequest(_Model):
     """The repository (owner/name), one of the account's."""
     number: int = Field(ge=1)
     """Its number."""
+    max_age: int = Field(default=0, ge=0, le=MAX_AGE)
+    """How old the answer may be, in seconds: a pull read that lately is given again, unless it
+    changed since (0: GitHub is asked now)."""
 
 
 class GetIssueRequest(_Model):
@@ -755,6 +773,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     def __init__(self, settings: GitHubSettings, *, http: HttpClientFactory, clock: Clock) -> None:
         super().__init__(settings, http=http, clock=clock)
         self.app_tokens: dict[tuple[int, str], AppTokens] = {}
+        self.kept: KeptPulls[PullDetail] = KeptPulls(clock)
 
     def forget_app(self, credentials: Credentials = None) -> None:
         """Drop the cached keys and tokens of this app (when its account is forgotten or
@@ -1022,11 +1041,16 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         while True:
             await pause(self.clock, self.settings.poll_every)
             for repo in account.options.repos:
-                found = await self._watch_repo(client, events, found, repo_name(repo))
+                found = await self._watch_repo(client, events, found, repo_name(repo), account.ref)
             await state.save(found)
 
     async def _watch_repo(
-        self, client: GitHubClient, events: EventSink, state: GitHubState, repo: str
+        self,
+        client: GitHubClient,
+        events: EventSink,
+        state: GitHubState,
+        repo: str,
+        account: str,
     ) -> GitHubState:
         """One look at `repo`: a 304 ends it at once, a pull GitHub did not say changed is left
         alone, and each open pull's checks and comments are asked about again — they change
@@ -1045,6 +1069,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             before = state.pulls.get(key)
             if before is not None and before.updated_at == pull.updated_at:
                 continue
+            self.kept.forget(account, repo, pull.number)
             state.pulls[key] = _cursor_for(before, pull)
             if first:
                 state.pulls[key] = await self._seen(client, repo, pull, state.pulls[key])
@@ -1065,6 +1090,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             )
             if checks is None and comments is None and review is None:
                 continue  # (three 304s: nothing changed, and they cost no rate limit)
+            self.kept.forget(account, repo, int(number))
             pull = await client.get_pull(repo, int(number))
             if pull.head.sha != before.head_sha:
                 continue  # (its head moved: the next look at the repository says what happened)
@@ -1234,15 +1260,33 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     ) -> PullDetail:
         """Read one pull request: where it is, whether it may be merged, its checks, and the
         comments on its conversation and on its diff."""
-        client = await self._client(account)
         repo = _wanted(account.options, request.repo)
-        pull = await client.get_pull(repo, request.number)
-        committed = await client.get_commit(repo, pull.head.sha) if pull.head.sha else None
-        checks = await client.list_check_runs(repo, pull.head.sha)
-        comments = await client.list_comments(repo, request.number)
-        review = await client.list_review_comments(repo, request.number)
-        reviews = await client.list_reviews(repo, request.number)
-        annotations = await asyncio.gather(*(_annotations(client, repo, run) for run in checks))
+        client = await self._client(account)
+        return await self.kept.read(
+            account.ref,
+            repo,
+            request.number,
+            lambda: self._pull_detail(client, repo, request.number),
+            max_age=request.max_age,
+        )
+
+    async def _pull_detail(self, client: GitHubClient, repo: str, number: int) -> PullDetail:
+        """A pull as GitHub has it now: the pull first (the rest is of its head, and a pull that
+        is not there is asked for once), then everything else at once. One after the other, that
+        was five waits for GitHub and more."""
+        pull = await client.get_pull(repo, number)
+        sha = pull.head.sha
+        try:
+            async with asyncio.TaskGroup() as asked:
+                committing = asked.create_task(_commit_of(client, repo, sha))
+                checking = asked.create_task(_checks_of(client, repo, sha))
+                commenting = asked.create_task(client.list_comments(repo, number))
+                noting = asked.create_task(client.list_review_comments(repo, number))
+                reviewing = asked.create_task(client.list_reviews(repo, number))
+        except ExceptionGroup as failed:
+            # (The others were stopped; what went wrong is the first's, as udl's own error.)
+            raise failed.exceptions[0] from None
+        committed = committing.result()
         return PullDetail(
             **PullInfo.of(repo, pull).model_dump(),
             body=pull.body,
@@ -1250,13 +1294,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             mergeable_state=pull.mergeable_state,
             head_committed_at=_committed_at(committed),
             head_unverified=_head_unverified(committed),
-            checks=[
-                CheckInfo.of(run, annotations=found)
-                for run, found in zip(checks, annotations, strict=True)
-            ],
-            comments=[CommentInfo.of(note) for note in comments],
-            review_comments=[ReviewCommentInfo.on_a_line(note) for note in review],
-            reviews=[ReviewInfo.of(one) for one in reviews],
+            checks=checking.result(),
+            comments=[CommentInfo.of(note) for note in commenting.result()],
+            review_comments=[ReviewCommentInfo.on_a_line(note) for note in noting.result()],
+            reviews=[ReviewInfo.of(one) for one in reviewing.result()],
         )
 
     @integration_operation(
@@ -1376,6 +1417,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 body=request.body,
                 draft=request.draft,
             )
+        self.kept.forget(account.ref, repo, found.number)
         return PullInfo.of(repo, found)
 
     @integration_operation(
@@ -1390,7 +1432,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         """Comment on a pull request's conversation."""
         client = await self._client(account)
         repo = _wanted(account.options, request.repo)
-        return CommentInfo.of(await client.add_comment(repo, request.number, request.body))
+        try:
+            return CommentInfo.of(await client.add_comment(repo, request.number, request.body))
+        finally:
+            self.kept.forget(account.ref, repo, request.number)
 
     @integration_operation(
         "rerun_checks",
@@ -1414,8 +1459,11 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 f"{repo}#{request.number} has no failed check to run again",
                 hint="Its checks passed, or none has finished yet.",
             )
-        for run_id in runs:
-            await client.rerun_failed_jobs(repo, run_id)
+        try:
+            for run_id in runs:
+                await client.rerun_failed_jobs(repo, run_id)
+        finally:
+            self.kept.forget(account.ref, repo, request.number)
         return Rerun(runs=runs, checks=[run.name for run in failed])
 
     @integration_operation(
@@ -1439,9 +1487,13 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 hint=f"Say which pull it is: confirm={expected}.",
             )
         client = await self._client(account)
-        found = await client.merge_pull(
-            repo, request.number, sha=request.sha, method=request.method
-        )
+        try:
+            found = await client.merge_pull(
+                repo, request.number, sha=request.sha, method=request.method
+            )
+        finally:
+            # (Also when GitHub refused: what was kept said it could be merged.)
+            self.kept.forget(account.ref, repo, request.number)
         return MergeResult(merged=found.merged, sha=found.sha, message=found.message)
 
     # -- GitHub --------------------------------------------------------------------------------

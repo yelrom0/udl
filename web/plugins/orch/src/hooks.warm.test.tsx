@@ -1,6 +1,14 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useAgents, useBoard, useInbox, useProgress, warmPage } from "./hooks";
+import {
+	useAgents,
+	useBoard,
+	useInbox,
+	useProgress,
+	useQuestions,
+	useToDo,
+	warmPage,
+} from "./hooks";
 import { clearKept, keptCount, setKeptWorkspace } from "./stores/kept";
 import { fakeCtx, settle } from "./testing/fake";
 
@@ -13,6 +21,7 @@ const ANSWERS: Record<string, unknown> = {
 	orch_merge_list: { project: "udl", auto_merge: false, ready: [], coming: [], held: [], done: [] },
 	orch_progress: { project: "udl", features: [], models: [] },
 	orch_inbox: { project: "udl" },
+	orch_list_questions: { project: "udl", questions: [] },
 };
 
 afterEach(() => {
@@ -28,7 +37,8 @@ const cases: { name: string; to: string; hook: Hook }[] = [
 	{ name: "progress", to: "/p/orch/progress", hook: (ctx) => useProgress(ctx, "udl", "6w") },
 	{ name: "inbox", to: "/p/orch/inbox", hook: (ctx) => useInbox(ctx, undefined, "udl") },
 	{ name: "merge", to: "/p/orch/merge", hook: (ctx) => useInbox(ctx, undefined, "udl") },
-	{ name: "actions", to: "/p/orch/actions", hook: (ctx) => useInbox(ctx, undefined, "udl") },
+	{ name: "actions", to: "/p/orch/actions", hook: (ctx) => useToDo(ctx, undefined, "udl") },
+	{ name: "questions", to: "/p/orch/questions", hook: (ctx) => useQuestions(ctx, "udl") },
 	{ name: "agents", to: "/p/orch/agents", hook: (ctx) => useAgents(ctx) },
 ];
 

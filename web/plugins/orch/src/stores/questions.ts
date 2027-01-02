@@ -26,8 +26,14 @@ const KINDS: readonly string[] = ["orch_question", "orch_message"];
  * Every question (29.7), read once when the store is made and again when one of the events above
  * arrives: one read at a time, so a burst is one read rather than one per event.
  */
-export function questionsStore(ctx: UIContext, project = ""): Loaded<QuestionsState> {
-	const store = createStore<QuestionsState>(() => ({ project: "", questions: null, error: null }));
+export function questionsStore(
+	ctx: UIContext,
+	project = "",
+	start?: QuestionsState,
+): Loaded<QuestionsState> {
+	const store = createStore<QuestionsState>(
+		() => start ?? { project: "", questions: null, error: null },
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {

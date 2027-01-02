@@ -155,6 +155,16 @@ function idleLoaded<T>(initial: T): Loaded<T> {
 	};
 }
 
+/** The key the to-dos are kept under. */
+function toDoKeptKey(who: Who | undefined, project: string): string {
+	return `todo:${who ?? ""}:${project}`;
+}
+
+/** The key the questions are kept under. */
+function questionsKeptKey(project: string): string {
+	return `questions:${project}`;
+}
+
 /** The kept key of the inbox, shared by the page and the hover that opens it first. */
 export function inboxKeptKey(who: "me" | "all" | undefined, project: string): string {
 	return `inbox:${who ?? ""}:${project}`;
@@ -198,6 +208,21 @@ export function useInbox(
 		[who, project, ready],
 	);
 	return useLoaded(ctx, make, NO_INBOX, ready ? inboxKeptKey(who, project) : "");
+}
+
+/** The to-dos (29.8): the inbox's answer without the pulls, which that page doesn't show. */
+export function useToDo(
+	ctx: UIContext,
+	who?: Who,
+	project = "",
+	ready = true,
+): Refreshable<InboxState> {
+	const make = useCallback(
+		(context: UIContext, start?: InboxState) =>
+			ready ? inboxStore(context, who, project, start, false) : idleLoaded(NO_INBOX),
+		[who, project, ready],
+	);
+	return useLoaded(ctx, make, NO_INBOX, ready ? toDoKeptKey(who, project) : "");
 }
 
 /** A feature's page before it is read. */
@@ -276,10 +301,11 @@ export function useQuestions(
 	ready = true,
 ): Refreshable<QuestionsState> {
 	const make = useCallback(
-		(inner: UIContext) => (ready ? questionsStore(inner, project) : idleLoaded(NO_QUESTIONS)),
+		(inner: UIContext, start?: QuestionsState) =>
+			ready ? questionsStore(inner, project, start) : idleLoaded(NO_QUESTIONS),
 		[project, ready],
 	);
-	return useLoaded(ctx, make, NO_QUESTIONS);
+	return useLoaded(ctx, make, NO_QUESTIONS, ready ? questionsKeptKey(project) : "");
 }
 
 /** The board's four lists (29.4). */
@@ -687,7 +713,15 @@ export function warmPage(ctx: UIContext, to: string, project: string): void {
 		warmKept(ctx, progressKeptKey(project, "6w"), NO_PROGRESS, (start) =>
 			progressStore(ctx, project, "6w", start),
 		);
-	} else if (path.endsWith("/inbox") || path.endsWith("/merge") || path.endsWith("/actions")) {
+	} else if (path.endsWith("/questions")) {
+		warmKept(ctx, questionsKeptKey(project), NO_QUESTIONS, (start) =>
+			questionsStore(ctx, project, start),
+		);
+	} else if (path.endsWith("/actions")) {
+		warmKept(ctx, toDoKeptKey(undefined, project), NO_INBOX, (start) =>
+			inboxStore(ctx, undefined, project, start, false),
+		);
+	} else if (path.endsWith("/inbox") || path.endsWith("/merge")) {
 		warmKept(ctx, inboxKeptKey(undefined, project), NO_INBOX, (start) =>
 			inboxStore(ctx, undefined, project, start),
 		);

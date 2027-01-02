@@ -12,7 +12,7 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef } from "react";
 import { pageCrumbs } from "../crumbs";
 import { Elsewhere } from "../elsewhere";
-import { useInbox, usePageProject, useReading, useWho } from "../hooks";
+import { useInbox, usePageProject, useReading, useToDo, useWho } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { findInRoot } from "../root";
@@ -105,7 +105,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "actions", search, true);
 	const [who, setWho] = useWho(page.project);
 	const ready = page.loaded && page.error === null && !page.none;
-	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
+	const { inbox: readInbox, error, refresh } = useToDo(ctx, who, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const shownError = page.none ? null : (page.error ?? error);
 	const reading = useReading(inbox === null && shownError === null);
