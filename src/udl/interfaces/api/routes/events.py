@@ -124,6 +124,10 @@ async def events_stream(
         async def events_and_runs() -> AsyncGenerator[ServerSentEvent]:
             async with aclosing(bus_found) as found:
                 async for notice in found:
+                    if notice.event is not None and not await service.event_types.visible(
+                        service, [notice.event]
+                    ):
+                        continue  # (about a question or a to-do that is somebody else's, 45.55)
                     yield _sent(notice)
 
         cache: dict[tuple[str, str], tuple[float, ResourceFilter]] = {}

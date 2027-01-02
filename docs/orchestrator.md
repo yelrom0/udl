@@ -607,6 +607,9 @@ Every change is an event, so a subscription or an action can answer it:
 | `orch.action.needed`, `orch.action.finished`, `orch.action.dropped`, `orch.action.reopened`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do (and has done, dropped or opened again), and what udl noticed |
 | `orch.report.written` | A supervisor wrote a report (its id, project and author; not its text) |
 
+An event of a question or a to-do reaches, in the events list and the live stream, only those who may
+see the item itself. Subscriptions hear every event: they are the workspace's own.
+
 ```sh
 udl events list --type orch.task.ready   # what udl published, newest first
 udl subs set notify --on orch.task.ready --action notify

@@ -21,6 +21,7 @@ from typing import Final
 
 # Local Imports
 from udl.core.contracts import PermissionService
+from udl.db.models import JsonObject, utcnow
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.people import resources as patterns
@@ -42,7 +43,16 @@ from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import resources as res
 
-__all__ = ["AGENT", "GROUP", "HUMANS", "ROLE", "Addressing", "normalize", "rule_for"]
+__all__ = [
+    "AGENT",
+    "GROUP",
+    "HUMANS",
+    "ROLE",
+    "Addressing",
+    "normalize",
+    "rule_for",
+    "sees_items_of",
+]
 
 HUMANS: Final = "humans"
 """Everybody who may answer (a question) or write (a to-do)."""
@@ -358,6 +368,37 @@ async def rule_for(
     found = Addressing(service, who, statements=statements, checked=checked, now=now)
     await found.setup()
     return found
+
+
+async def sees_items_of(service: PermissionService, events: Sequence[JsonObject]) -> Sequence[bool]:
+    """Which of `events`, each with the `project` and the key of a `question` or an `action`, are
+    about one the caller sees. One that is gone is for who sees them all."""
+    records = AppRecords(service.db)
+    asked = {(str(one.get("project")), str(one["question"])) for one in events if "question" in one}
+    to_do = {(str(one.get("project")), str(one["action"])) for one in events if "action" in one}
+
+    def those(items: set[tuple[str, str]]) -> RecordQuery:
+        return RecordQuery(
+            among={
+                "project": frozenset(project for project, _ in items),
+                "key": frozenset(key for _, key in items),
+            }
+        )
+
+    questions = await records.list(stored.Question, those(asked)) if asked else []
+    actions = await records.list(stored.HumanAction, those(to_do)) if to_do else []
+    rule = await rule_for(service, now=utcnow())
+    await rule.learn([*(one.to for one in questions), *(one.assignee for one in actions)])
+    seen = {("question", one.project, one.key) for one in questions if rule.sees_question(one)}
+    seen |= {("action", one.project, one.key) for one in actions if rule.sees_action(one)}
+    return [
+        rule.oversees
+        or any(
+            (kind, str(one.get("project")), str(one.get(kind))) in seen
+            for kind in ("question", "action")
+        )
+        for one in events
+    ]
 
 
 def _read(address: str | None) -> str:

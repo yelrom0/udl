@@ -21,6 +21,7 @@ import pytest
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
+from udl.automations.models import EventInfo, EventList
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery
@@ -680,3 +681,61 @@ async def test_what_is_waiting_takes_as_many_reads_for_a_thousand_as_for_one(
     assert isinstance(found, Waiting)
     assert len(found.lines) == 60 + 3  # (the groups', and humans, role:member, group:floor)
     assert len(counted) == few
+
+
+async def _events(world: World, who: str, of: str) -> list[EventInfo]:
+    found = await world.call(who, "list_events", {"type": of})
+    assert isinstance(found, EventList)
+    return found.events
+
+
+async def test_the_events_of_an_item_are_heard_by_whoever_may_see_it(world: World) -> None:
+    """(The events list is every member's, and an answer's words are in its event.)"""
+    asked = await world.call(
+        "olga",
+        "orch_ask",
+        {"project": "udl", "task": "26.1", "title": "Which floor?", "to": "user:max"},
+    )
+    assert isinstance(asked, Question)
+    await world.call(
+        "max", "orch_answer", {"project": "udl", "key": asked.key, "answer": "The second."}
+    )
+    made = await world.call(
+        "olga", "orch_set_action", {"project": "udl", "title": "Open it", "assignee": "group:floor"}
+    )
+    assert isinstance(made, Action)
+
+    for who, questions, actions in (
+        ("max", 2, 0),
+        ("gil", 0, 1),
+        ("mia", 0, 0),
+        ("ada", 2, 1),
+        ("olga", 2, 1),
+        ("server", 2, 1),
+    ):
+        assert len(await _events(world, who, "orch.question.*")) == questions, who
+        assert len(await _events(world, who, "orch.action.*")) == actions, who
+    [answered] = await _events(world, "max", "orch.question.answered")
+    assert answered.data["answer"] == "The second."
+    with pytest.raises(DoesNotExist, match="No event"):
+        await world.call("gil", "get_event", {"id": str(answered.id)})
+    assert await world.call("max", "get_event", {"id": str(answered.id)})
+
+
+async def test_a_question_that_is_gone_leaves_its_events_to_owner_and_admins(world: World) -> None:
+    await world.call(
+        "olga",
+        "orch_ask",
+        {"project": "udl", "task": "26.1", "title": "Which?", "to": "user:max"},
+    )
+    [asked] = await world.service.db.list_records(StoredQuestion, RecordQuery())
+    await world.service.db.delete_record(StoredQuestion, asked.id)
+
+    assert await _events(world, "max", "orch.question.*") == []
+    assert len(await _events(world, "ada", "orch.question.*")) == 1
+
+
+async def test_every_other_event_is_heard_as_before(world: World) -> None:
+    await world.call("olga", "emit_event", {"type": "custom.bell", "data": {"rang": True}})
+
+    assert len(await _events(world, "gil", "custom.bell")) == 1
