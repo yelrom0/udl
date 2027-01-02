@@ -32,6 +32,7 @@ from mcp_types import Icon, ToolAnnotations
 from pydantic import (
     BaseModel,
     Field,
+    JsonValue,
     PlainValidator,
     SecretStr,
     TypeAdapter,
@@ -216,8 +217,12 @@ _DEFINITIONS: Final = TypeAdapter(dict[str, JsonObject])
 
 def _answer_schema(response: type[BaseModel]) -> JsonObject:
     """What an operation's answer looks like as JSON: its serialisation schema, with its root
-    inlined (an MCP client is not required to resolve a `$ref` at the top of the document)."""
-    schema: JsonObject = TypeAdapter(response).json_schema(mode="serialization")
+    inlined (an MCP client is not required to resolve a `$ref` at the top of the document).
+
+    It doesn't forbid the fields it doesn't name, though udl's models do (45.62): a client reads
+    the tools once, when it connects, and checks every later answer against what it read then.
+    A newer udl may send a field more, and the tool has to go on working for that client."""
+    schema = _OPEN.validate_python(_open(TypeAdapter(response).json_schema(mode="serialization")))
     root = schema.get("$ref")
     defs = schema.get("$defs")
     if isinstance(root, str) and root.startswith("#/$defs/") and isinstance(defs, dict):
@@ -226,6 +231,23 @@ def _answer_schema(response: type[BaseModel]) -> JsonObject:
         inlined["$defs"] = defs
         return inlined
     return schema
+
+
+_OPEN: Final = TypeAdapter[JsonObject](JsonObject)
+"""A schema document, once every part of it is open."""
+
+
+def _open(node: JsonValue) -> JsonValue:
+    """`node` of a schema, where no object forbids the fields it doesn't name."""
+    if isinstance(node, list):
+        return [_open(one) for one in node]
+    if not isinstance(node, dict):
+        return node
+    return {
+        name: _open(inner)
+        for name, inner in node.items()
+        if not (name == "additionalProperties" and inner is False)
+    }
 
 
 def _annotations(op: Operation) -> ToolAnnotations:
