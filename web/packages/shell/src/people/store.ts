@@ -59,9 +59,12 @@ interface PeopleStore {
 	memberships: readonly string[];
 	/** The workspace this person starts in, from `/auth/account` (32.10). */
 	defaultWorkspace: string | null;
-	/** How many changes by others this person has not seen yet (32.28). */
-	unseenNotices: number;
+	/** The news about this person's access, newest first (32.28); null until it has been read. */
+	notices: readonly peopleApi.AccessNoticeInfo[] | null;
+	/** Why the news couldn't be read the last time, in the server's words. */
+	noticesProblem: string | null;
 	loadNotices: () => Promise<void>;
+	/** Mark the news in `notices` as read, not what came since; how many entries that were. */
 	markNoticesSeen: () => Promise<number>;
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
@@ -80,24 +83,35 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	manages: [],
 	memberships: [],
 	defaultWorkspace: null,
-	unseenNotices: 0,
+	notices: null,
+	noticesProblem: null,
 
 	loadNotices: async () => {
 		if (get().viewer !== "person") {
 			return;
 		}
 		try {
-			const found = await peopleApi.getAccessNotices();
-			set({ unseenNotices: found.unseen });
-		} catch {
-			// (The count stays as it was: the account page says what went wrong.)
+			const notices = await peopleApi.getAccessNotices();
+			set({ notices, noticesProblem: null });
+		} catch (error) {
+			// (What was read before stays; the account page says what went wrong.)
+			set({ noticesProblem: peopleApi.said(error) });
 		}
 	},
 
 	markNoticesSeen: async () => {
-		const answer = await peopleApi.markAccessNoticesSeen();
-		set({ unseenNotices: answer.unseen });
-		return answer.marked;
+		const shown = get().notices ?? [];
+		const newest = shown.find((one) => !one.seen);
+		if (newest === undefined) {
+			return 0;
+		}
+		const marked = await peopleApi.markAccessNoticesSeen(newest.at);
+		await get().loadNotices();
+		if (get().noticesProblem !== null) {
+			// (The hub has marked them, only the list couldn't be read again.)
+			set({ notices: shown.map((one) => ({ ...one, seen: true })) });
+		}
+		return marked;
 	},
 
 	loadMethods: async () => {
@@ -143,7 +157,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 				manages: [],
 				memberships: [],
 				defaultWorkspace: null,
-				unseenNotices: 0,
+				notices: null,
+				noticesProblem: null,
 				identifyError: null,
 			});
 			return "key";
@@ -171,7 +186,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 					manages: [],
 					memberships: [],
 					defaultWorkspace: null,
-					unseenNotices: 0,
+					notices: null,
+					noticesProblem: null,
 					identifyError: null,
 				});
 				return "key";
@@ -190,7 +206,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			manages: [],
 			memberships: [],
 			defaultWorkspace: null,
-			unseenNotices: 0,
+			notices: null,
+			noticesProblem: null,
 			identifyError: null,
 		});
 	},
@@ -209,7 +226,8 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			manages: [],
 			memberships: [],
 			defaultWorkspace: null,
-			unseenNotices: 0,
+			notices: null,
+			noticesProblem: null,
 		});
 	},
 }));

@@ -2784,7 +2784,7 @@ async def test_adding_a_password_leaves_the_person_a_notice_of_their_own_change(
             one for one in listed.json()["notices"] if one["what"] == "password_added"
         ]
         assert listed_notice["seen"] is False
-        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie))
+        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie), json={})
         assert seen.status_code == 200, seen.text
         cleared = await client.get("/hub/notices", headers=write_headers(cookie))
         assert all(one["seen"] for one in cleared.json()["notices"])
@@ -3297,7 +3297,7 @@ async def test_sign_in_with_another_device_from_start_to_finish(tmp_path: Path) 
         [notice] = [one for one in listed["notices"] if one["what"] == "signed_in_elsewhere"]
         assert notice["by"] == "Firefox on Linux"
         assert notice["seen"] is False
-        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie_a))
+        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie_a), json={})
         assert seen.status_code == 200, seen.text
         assert seen.json()["unseen"] == 0
         cleared = await client.get("/hub/notices", headers=write_headers(cookie_a))

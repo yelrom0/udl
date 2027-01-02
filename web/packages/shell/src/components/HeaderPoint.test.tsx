@@ -28,6 +28,18 @@ const ORCH_INFO: UIPluginInfo = {
 const ORCH: PluginIdentity = { name: "orch", version: "0.1.0", baseUrl: "/ui/plugins/orch/" };
 const HELP: PluginIdentity = { name: "help", version: "1.0.0", baseUrl: "/ui/plugins/help/" };
 
+/** One unread entry of the news about a person's access. */
+const UNREAD = [
+	{
+		id: "n1",
+		what: "role_changed",
+		workspace: "a",
+		by: "owner",
+		at: "2026-01-02T03:04:05Z",
+		seen: false,
+	},
+];
+
 /** What a test's header contribution draws: a button that says its own key. */
 function filling(key: string): { mount: Mount<HeaderProps> } {
 	const mount: Mount<HeaderProps> = (target) => {
@@ -62,7 +74,7 @@ function registryWith(
 beforeEach(() => {
 	startFakingMatchMedia();
 	localStorage.clear();
-	usePeople.setState({ viewer: "unknown", hubAdmin: false, reads: [] });
+	usePeople.setState({ viewer: "unknown", hubAdmin: false, reads: [], notices: null });
 	plugins.setState({ manifests: [], problems: [], errors: [], loaded: false });
 });
 
@@ -115,33 +127,18 @@ describe("the header point", () => {
 		await screen.findByRole("button", { name: "orch/bell" });
 	});
 
-	it("shows the count of unseen changes by others until they are seen", async () => {
-		const calls: string[] = [];
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async (input: RequestInfo | URL) => {
-				calls.push(String(input));
-				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
-					status: 200,
-					headers: { "Content-Type": "application/json" },
-				});
-			}),
+	it("draws the news about a person's access before the plugins' icons (45.46)", async () => {
+		usePeople.setState({ viewer: "person", hubAdmin: true, reads: [], notices: UNREAD });
+		const registry = registryWith([["help/bell", HELP]]);
+
+		const { container } = render(<HeaderPoint registry={registry} />);
+
+		await screen.findByRole("button", { name: "help/bell" });
+		const slot = container.querySelector(".udl-header-slot");
+		const first = slot?.firstElementChild;
+		expect(first?.querySelector("button")?.getAttribute("aria-label")).toBe(
+			"News about your access, 1 unread",
 		);
-		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 0 });
-
-		render(<HeaderPoint registry={new Registry()} />);
-
-		const link = await screen.findByRole("link", { name: /Changes/ });
-		expect(link.getAttribute("href")).toBe("/ui/account");
-		expect(link.getAttribute("aria-label")).toBe("Changes, 2 unseen");
-		expect(link.getAttribute("title")).toBe("Changes, 2 unseen");
-		expect(link.textContent).toContain("2 unseen");
-		expect(link.querySelector(".badge")?.textContent).toBe("2");
-		expect(calls).toContain("/hub/notices");
-		act(() => {
-			usePeople.setState({ unseenNotices: 0 });
-		});
-		expect(screen.queryByRole("link", { name: /Changes/ })).toBeNull();
 	});
 
 	it("draws it for a hub admin, and for a UI-only plugin without a read area", async () => {
@@ -160,46 +157,37 @@ describe("the header point", () => {
 		await screen.findByRole("button", { name: "templar/note" });
 	});
 
-	it("shows the unseen-changes badge only at the end, once, with both places drawn", async () => {
+	it("draws the news only at the end, once, with both places drawn", async () => {
 		let loads = 0;
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => {
 				loads += 1;
-				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
+				return new Response(JSON.stringify({ notices: UNREAD, unseen: 1 }), {
 					status: 200,
 					headers: { "Content-Type": "application/json" },
 				});
 			}),
 		);
-		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], notices: UNREAD });
 		const registry = registryWith([
 			["orch/project", ORCH, "start"],
 			["orch/bell", ORCH],
 		]);
 
-		const { container } = render(
+		render(
 			<>
 				<HeaderPoint place="start" registry={registry} />
 				<HeaderPoint place="end" registry={registry} />
 			</>,
 		);
-		await screen.findByRole("link", { name: /Changes/ });
-		expect(screen.getAllByRole("link", { name: /Changes/ })).toHaveLength(1);
-		expect(container.querySelectorAll(".badge")).toHaveLength(1);
+		await screen.findByRole("button", { name: /^News about your access/ });
+		expect(screen.getAllByRole("button", { name: /^News about your access/ })).toHaveLength(1);
 		expect(loads).toBe(1);
 	});
 
-	it("keeps a big number short at the icon's corner, and says it whole (45.43)", () => {
-		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 120 });
-		render(<HeaderPoint registry={new Registry()} />);
-
-		const link = screen.getByRole("link", { name: "Changes, 120 unseen" });
-		expect(link.textContent).toContain("99+");
-	});
-
 	it("draws nothing at an empty start, not even a slot", () => {
-		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], notices: UNREAD });
 		const { container } = render(<HeaderPoint place="start" registry={registryWith([])} />);
 		expect(container.innerHTML).toBe("");
 	});

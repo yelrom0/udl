@@ -1,7 +1,10 @@
 /**
- * A pop-out for a header icon (45.17, 45.28): one component for the bell and the questions icon,
- * so the long-text fixes hold for both. Opening one closes the other; Escape and a click outside
- * close it and give the focus back to its button.
+ * A pop-out for a header icon (45.17, 45.28, 45.46): one component for the plugin's icons and the
+ * shell's own, so the long-text fixes hold for all. Opening one closes the others; Escape and a
+ * click outside close it and give the focus back to its button.
+ *
+ * The shell and each plugin have their own copy of this module, so a copy says on the document
+ * which pop-out it opened, and the other copies close theirs.
  */
 
 import {
@@ -13,20 +16,43 @@ import {
 	useSyncExternalStore,
 } from "react";
 
+/** What a copy of this module says on the document when one of its pop-outs opens. */
+const OPENED = "udl:header-popout";
+
 let openId: string | null = null;
 const listeners = new Set<() => void>();
 
-function setOpen(next: string | null): void {
+function tell(next: string | null): void {
 	openId = next;
 	for (const listener of [...listeners]) {
 		listener();
 	}
 }
 
+function setOpen(next: string | null): void {
+	if (next !== null) {
+		document.dispatchEvent(new CustomEvent(OPENED));
+	}
+	tell(next);
+}
+
+/** Another pop-out is about to open (this copy's own says so too, just before it opens). */
+function onOpened(): void {
+	if (openId !== null) {
+		tell(null);
+	}
+}
+
 function subscribe(listener: () => void): () => void {
+	if (listeners.size === 0) {
+		document.addEventListener(OPENED, onOpened);
+	}
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
+		if (listeners.size === 0) {
+			document.removeEventListener(OPENED, onOpened);
+		}
 	};
 }
 
@@ -43,11 +69,24 @@ export interface HeaderPopoutProps {
 	readonly panelLabel: string;
 	/** The number shown at the icon's corner; 0 shows none, above 99 shows `99+`. */
 	readonly badge: number;
+	/** The number's colour: red for what waits on the person, yellow for what they should know. */
+	readonly tone?: "error" | "warning";
 	readonly icon: ReactNode;
+	/** Called each time it opens. */
+	readonly onOpen?: () => void;
 	readonly children: ReactNode;
 }
 
-export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: HeaderPopoutProps) {
+export function HeaderPopout({
+	id,
+	label,
+	panelLabel,
+	badge,
+	tone = "error",
+	icon,
+	onOpen,
+	children,
+}: HeaderPopoutProps) {
 	const open = useSyncExternalStore(subscribe, snapshot, snapshot) === id;
 	const root = useRef<HTMLDivElement>(null);
 	const button = useRef<HTMLButtonElement>(null);
@@ -106,6 +145,15 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 		}
 	};
 
+	const press = (): void => {
+		if (open) {
+			setOpen(null);
+			return;
+		}
+		setOpen(id);
+		onOpen?.();
+	};
+
 	const shown = badge > 99 ? "99+" : String(badge);
 	return (
 		<div ref={root} className="relative inline-flex">
@@ -117,13 +165,13 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 				title={label}
 				aria-haspopup="dialog"
 				aria-expanded={open}
-				onClick={() => setOpen(open ? null : id)}
+				onClick={press}
 			>
 				{icon}
 				{badge > 0 && (
 					<span
 						aria-hidden="true"
-						className="badge badge-xs badge-error absolute top-0 right-0 px-1 leading-none"
+						className={`badge badge-xs ${tone === "error" ? "badge-error" : "badge-warning"} absolute top-0 right-0 px-1 leading-none`}
 					>
 						{shown}
 					</span>

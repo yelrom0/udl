@@ -1834,6 +1834,38 @@ async def test_a_change_that_fails_leaves_no_notice(hub: Hub) -> None:
     assert await hub.db.list_records(AccessNotice, RecordQuery()) == []
 
 
+async def test_marking_notices_leaves_those_that_came_after_the_ones_shown(hub: Hub) -> None:
+    """The page marks what it showed (45.46): a sign-in that came meanwhile stays unread."""
+    from udl.db.models import utcnow
+    from udl.people.notices import record_access_notice
+
+    bob = await add_user(hub, "bob")
+    shown = utcnow() - timedelta(minutes=5)
+    for at, kind in (
+        (shown - timedelta(minutes=1), AccessNoticeKind.ROLE_CHANGED),
+        (shown, AccessNoticeKind.MEMBER_ADDED),
+        (shown + timedelta(microseconds=1), AccessNoticeKind.SIGNED_IN_ELSEWHERE),
+    ):
+        await record_access_notice(
+            hub.db, user="bob", user_id=bob.id, what=kind, workspace=None, by=OWNER, at=at
+        )
+    who = user_who("bob", "a", user_id=bob.id)
+
+    marked = await call(
+        hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(until=shown), who
+    )
+    assert (marked.marked, marked.unseen) == (2, 1)
+    listed = await call(hub, "list_access_notices", ListAccessNoticesRequest(), who)
+    assert [(one.what, one.seen) for one in listed.notices] == [
+        (AccessNoticeKind.SIGNED_IN_ELSEWHERE, False),
+        (AccessNoticeKind.MEMBER_ADDED, True),
+        (AccessNoticeKind.ROLE_CHANGED, True),
+    ]
+
+    rest = await call(hub, "mark_access_notices_seen", MarkAccessNoticesSeenRequest(), who)
+    assert (rest.marked, rest.unseen) == (1, 0)
+
+
 async def test_another_persons_notices_are_neither_listed_nor_marked(hub: Hub) -> None:
     from udl.people.notices import mark_access_notices_seen, record_access_notice
 
@@ -2157,8 +2189,14 @@ async def test_marking_seen_counts_a_notice_that_arrived_meanwhile(
     )
     original = notices.mark_access_notices_seen
 
-    async def mark_and_add(hub_db: DBManager, user_id: UUID, *, now: datetime | None = None) -> int:
-        marked = await original(hub_db, user_id, now=now)
+    async def mark_and_add(
+        hub_db: DBManager,
+        user_id: UUID,
+        *,
+        now: datetime | None = None,
+        until: datetime | None = None,
+    ) -> int:
+        marked = await original(hub_db, user_id, now=now, until=until)
         await notices.record_access_notice(
             hub_db,
             user="bob",

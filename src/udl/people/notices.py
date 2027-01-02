@@ -129,14 +129,15 @@ async def list_access_notices(
 
 
 async def mark_access_notices_seen(
-    hub: DBManager, user_id: UUID, *, now: datetime | None = None
+    hub: DBManager, user_id: UUID, *, now: datetime | None = None, until: datetime | None = None
 ) -> int:
-    """Mark all of a person's unseen notices as seen; returns how many were marked."""
+    """Mark a person's unseen notices as seen: all of them, or those up to `until` (the newest
+    one that they were shown); returns how many were marked."""
     moment = now or utcnow()
     unseen = [
         notice
         for notice in await list_access_notices(hub, user_id, now=moment)
-        if notice.seen_at is None
+        if notice.seen_at is None and (until is None or notice.at <= until)
     ]
     if not unseen:
         return 0

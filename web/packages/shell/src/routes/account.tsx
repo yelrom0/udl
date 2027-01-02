@@ -4,12 +4,11 @@
  * sentence here instead; every refusal is shown in the server's own words.
  */
 
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { StartPageSelect } from "../components/StartPageSelect";
 import { TypingSelect } from "../components/TypingSelect";
 import {
-	type AccessNoticeInfo,
 	type Account,
 	type AISetupInfo,
 	changePassword,
@@ -17,7 +16,6 @@ import {
 	confirmTotp,
 	createToken,
 	endOtherSessions,
-	getAccessNotices,
 	getAccount,
 	getOAuthGrants,
 	type OAuthGrantInfo,
@@ -34,6 +32,15 @@ import {
 	verifyPasskeyRegistration,
 } from "../people/api";
 import { visiblePages } from "../people/nav";
+import {
+	ACCOUNT_CARDS,
+	NEWS_HINT,
+	NEWS_TITLE,
+	newsBy,
+	newsRemedy,
+	newsSentence,
+	newsWords,
+} from "../people/notices";
 import { scopesInWords } from "../people/oauth";
 import { QrCode } from "../people/QrCode";
 import { RecoveryCodes } from "../people/RecoveryCodes";
@@ -46,7 +53,6 @@ import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
-import { basePath } from "../workspace";
 
 export const Route = createFileRoute("/account")({
 	component: AccountPage,
@@ -62,11 +68,42 @@ function whenDate(iso: string): string {
 	return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
 }
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
+/** The cards an address can name after its `#` (45.46). */
+type CardAddress = (typeof ACCOUNT_CARDS)[keyof typeof ACCOUNT_CARDS];
+
+function isCardAddress(hash: string): hash is CardAddress {
+	return Object.values<string>(ACCOUNT_CARDS).includes(hash);
+}
+
+/** Go to the card that the page's address names, once it is there, and again for each link. */
+function useNamedCard(ready: boolean): void {
+	const location = useLocation();
+	useEffect(() => {
+		if (!ready || !isCardAddress(location.hash)) {
+			return;
+		}
+		const card = document.getElementById(location.hash);
+		card?.scrollIntoView();
+		card?.querySelector("h2")?.focus({ preventScroll: true });
+	}, [ready, location]);
+}
+
+function Card({
+	title,
+	address,
+	children,
+}: {
+	title: string;
+	/** What an address names it by; its heading can then have the focus. */
+	address?: CardAddress;
+	children: ReactNode;
+}) {
 	return (
-		<section className="card border border-base-300 bg-base-100">
+		<section id={address} className="card border border-base-300 bg-base-100">
 			<div className="card-body gap-3">
-				<h2 className="card-title text-lg">{title}</h2>
+				<h2 className="card-title text-lg" tabIndex={address === undefined ? undefined : -1}>
+					{title}
+				</h2>
 				{children}
 			</div>
 		</section>
@@ -159,6 +196,8 @@ function AccountPage() {
 		setLoading(true);
 		void reload().finally(() => setLoading(false));
 	}, [viewer, reload]);
+
+	useNamedCard(account !== null);
 
 	if (available === false) {
 		return (
@@ -556,69 +595,38 @@ function PasskeysSection({
 	);
 }
 
-const NOTICE_WORDS: Record<string, string> = {
-	passkey_added: "A passkey was added",
-	passkey_removed: "A passkey was removed",
-	sign_in_reset: "Your sign-in was reset",
-	member_added: "You were added to a workspace",
-	role_changed: "Your role in a workspace changed",
-	member_removed: "You were removed from a workspace",
-	hub_admin_given: "You were made a hub admin",
-	hub_admin_taken: "Your hub admin rights were taken away",
-	signed_in_elsewhere: "Another device was signed in to your account",
-	password_added: "A password was added to your account",
-};
-
-function noticeWords(notice: AccessNoticeInfo): string {
-	const words = NOTICE_WORDS[notice.what] ?? notice.what;
-	return notice.workspace === null ? words : `${words}: ${notice.workspace}`;
-}
-
 function NoticesSection() {
 	const viewer = usePeople((people) => people.viewer);
-	const [notices, setNotices] = useState<AccessNoticeInfo[] | null>(null);
-	const [problem, setProblem] = useState<string | null>(null);
+	const notices = usePeople((people) => people.notices);
+	const notRead = usePeople((people) => people.noticesProblem);
+	const loadNotices = usePeople((people) => people.loadNotices);
+	const markNoticesSeen = usePeople((people) => people.markNoticesSeen);
+	const [notMarked, setNotMarked] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-
-	const load = useCallback(async () => {
-		try {
-			const found = await getAccessNotices();
-			setNotices([...found.notices]);
-			setProblem(null);
-			usePeople.setState({ unseenNotices: found.unseen });
-		} catch (error) {
-			setProblem(said(error));
-		}
-	}, []);
+	const problem = notMarked ?? notRead;
 
 	useEffect(() => {
 		if (viewer === "person") {
-			void load();
+			void loadNotices();
 		}
-	}, [viewer, load]);
+	}, [viewer, loadNotices]);
 
-	const markSeen = () => {
+	const markRead = () => {
 		setBusy(true);
-		setProblem(null);
+		setNotMarked(null);
 		setNotice(null);
-		void (async () => {
-			try {
-				const marked = await usePeople.getState().markNoticesSeen();
-				await load();
-				setNotice(marked === 1 ? "1 change marked as seen." : `${marked} changes marked as seen.`);
-			} catch (error) {
-				setProblem(said(error));
-			} finally {
-				setBusy(false);
-			}
-		})();
+		void markNoticesSeen()
+			.then((marked) =>
+				setNotice(marked === 1 ? "1 entry marked as read." : `${marked} entries marked as read.`),
+			)
+			.catch((error: unknown) => setNotMarked(said(error)))
+			.finally(() => setBusy(false));
 	};
 
-	const unseen = notices?.filter((one) => !one.seen).length ?? 0;
-
 	return (
-		<Card title="Changes by others">
+		<Card title={NEWS_TITLE} address={ACCOUNT_CARDS.news}>
+			<p className="text-sm opacity-75">{NEWS_HINT}</p>
 			{problem === null ? null : (
 				<p role="alert" className="alert alert-error text-sm">
 					{problem}
@@ -627,46 +635,49 @@ function NoticesSection() {
 			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
 			{notices === null ? (
 				problem === null ? (
-					<output className="text-sm opacity-75">Loading changes…</output>
+					<output className="text-sm opacity-75">Loading the news…</output>
 				) : (
-					<button type="button" className="btn btn-sm" onClick={() => void load()}>
+					<button type="button" className="btn btn-sm" onClick={() => void loadNotices()}>
 						Try again
 					</button>
 				)
 			) : notices.length === 0 ? (
-				<p className="text-sm opacity-75">No changes by others yet.</p>
+				<p className="text-sm opacity-75">No news yet.</p>
 			) : (
 				<>
-					<ul className="space-y-2" aria-label="Changes by others">
-						{notices.map((one) => (
-							<li
-								key={one.id}
-								className="rounded-box bg-base-200 p-3 text-sm"
-								aria-label={`${noticeWords(one)}, ${one.what === "signed_in_elsewhere" ? "with" : "by"} ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
-							>
-								<p className="font-medium break-words">{noticeWords(one)}</p>
-								<p className="text-xs opacity-70">
-									{one.what === "signed_in_elsewhere" ? "With" : "By"} {one.by} · {whenDate(one.at)}
-									{one.seen ? "" : " · unseen"}
-								</p>
-								{one.what === "signed_in_elsewhere" || one.what === "password_added" ? (
-									<a className="link text-xs" href={`${basePath()}/account`}>
-										Account
-									</a>
-								) : null}
-							</li>
-						))}
+					<ul className="space-y-2" aria-label={NEWS_TITLE}>
+						{notices.map((one) => {
+							const remedy = newsRemedy(one);
+							return (
+								<li
+									key={one.id}
+									className="rounded-box bg-base-200 p-3 text-sm"
+									aria-label={newsSentence(one, whenDate(one.at))}
+								>
+									<p className="font-medium break-words">{newsWords(one)}</p>
+									<p className="text-xs opacity-70">
+										{newsBy(one)} · {whenDate(one.at)}
+										{one.seen ? "" : " · unread"}
+									</p>
+									{remedy === null ? null : (
+										<a className="link text-xs" href={remedy.href}>
+											Not you? {remedy.to}
+										</a>
+									)}
+								</li>
+							);
+						})}
 					</ul>
-					{unseen > 0 ? (
+					{notices.every((one) => one.seen) ? null : (
 						<button
 							type="button"
 							className="btn btn-sm btn-primary self-start"
 							disabled={busy}
-							onClick={markSeen}
+							onClick={markRead}
 						>
-							Mark as seen
+							Mark as read
 						</button>
-					) : null}
+					)}
 				</>
 			)}
 		</Card>
@@ -736,7 +747,7 @@ function PasswordSection({
 
 	if (!account.has_password) {
 		return (
-			<Card title="Password">
+			<Card title="Password" address={ACCOUNT_CARDS.password}>
 				{newCodes === null ? null : (
 					<RecoveryCodes codes={newCodes} onDone={() => setNewCodes(null)} />
 				)}
@@ -844,7 +855,7 @@ function PasswordSection({
 	};
 
 	return (
-		<Card title="Password">
+		<Card title="Password" address={ACCOUNT_CARDS.password}>
 			{newCodes === null ? null : (
 				<RecoveryCodes codes={newCodes} onDone={() => setNewCodes(null)} />
 			)}
@@ -1091,7 +1102,7 @@ function SessionsSection({
 	};
 
 	return (
-		<Card title="Sessions">
+		<Card title="Sessions" address={ACCOUNT_CARDS.sessions}>
 			<ul className="space-y-2">
 				{account.sessions.map((item) => (
 					<li

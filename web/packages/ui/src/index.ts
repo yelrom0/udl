@@ -3,6 +3,7 @@
 export { Breadcrumbs, type Crumb } from "./Breadcrumbs";
 export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
 export { describe, ErrorCard, type ErrorCardProps } from "./ErrorCard";
+export { HeaderPopout, type HeaderPopoutProps } from "./HeaderPopout";
 export { Icon } from "./Icon";
 export { Placeholder, type PlaceholderProps } from "./Placeholder";
 export { Popout, type PopoutProps } from "./Popout";

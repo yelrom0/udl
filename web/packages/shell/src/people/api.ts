@@ -932,11 +932,6 @@ export interface AccessNoticeInfo {
 	readonly seen: boolean;
 }
 
-export interface AccessNotices {
-	readonly notices: readonly AccessNoticeInfo[];
-	readonly unseen: number;
-}
-
 function parseAccessNotice(value: unknown): AccessNoticeInfo {
 	const notice = object(value, "access notice");
 	return {
@@ -949,18 +944,17 @@ function parseAccessNotice(value: unknown): AccessNoticeInfo {
 	};
 }
 
-export async function getAccessNotices(): Promise<AccessNotices> {
+/** The news about the person's access, newest first. */
+export async function getAccessNotices(): Promise<readonly AccessNoticeInfo[]> {
 	const body = object(await request("/hub/notices"), "access notices");
-	return {
-		notices: list(body.notices, "notices").map(parseAccessNotice),
-		unseen: number(body.unseen, "unseen"),
-	};
+	return list(body.notices, "notices").map(parseAccessNotice);
 }
 
-export async function markAccessNoticesSeen(): Promise<{ marked: number; unseen: number }> {
+/** Mark the news up to `until` (the newest entry that was shown) as read; how many that were. */
+export async function markAccessNoticesSeen(until: string): Promise<number> {
 	const body = object(
-		await request("/hub/notices/seen", { method: "POST", body: {} }),
+		await request("/hub/notices/seen", { method: "POST", body: { until } }),
 		"seen notices",
 	);
-	return { marked: number(body.marked, "marked"), unseen: number(body.unseen, "unseen") };
+	return number(body.marked, "marked");
 }

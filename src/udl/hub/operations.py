@@ -1349,7 +1349,7 @@ class HubOperations:
         if who is None or who.kind is not PrincipalKind.USER or who.user_id is None:
             return AccessNoticesSeen(marked=0, unseen=0)
         now = self.services.clock.now()
-        marked = await mark_seen(self.services.hub, who.user_id, now=now)
+        marked = await mark_seen(self.services.hub, who.user_id, now=now, until=request.until)
         remaining = await list_notices(self.services.hub, who.user_id, now=now)
         return AccessNoticesSeen(
             marked=marked, unseen=sum(1 for notice in remaining if notice.seen_at is None)
@@ -2803,7 +2803,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             request=MarkAccessNoticesSeenRequest,
             response=AccessNoticesSeen,
             summary="Mark changes to your access as seen",
-            description="Mark every unseen notice on the caller's own account as seen.",
+            description="Mark your unseen notices as seen: all of them, or those up to `until`.",
             method=HubOperations.mark_access_notices_seen,
             api=APISpec("POST", "/hub/notices/seen", status=200),
             hints=OperationHints(idempotent=True),

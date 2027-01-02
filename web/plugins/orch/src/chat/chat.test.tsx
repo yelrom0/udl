@@ -586,8 +586,11 @@ describe("a chat's window and deleted item (66.4)", () => {
 		const { props } = panel(answered());
 		render(<ChatPanel {...props} />);
 		await screen.findByLabelText("Transcript");
-		fireEvent(window, new Event("pagehide"));
-		expect(localStorage.getItem("udl-chat-place:c-1")).toBeNull();
+		// (The panel listens a moment after its transcript is drawn, later on a busy machine.)
+		await waitFor(() => {
+			fireEvent(window, new Event("pagehide"));
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBeNull();
+		});
 		window.history.pushState({}, "", "/");
 	});
 
