@@ -4347,6 +4347,49 @@
         "title": "CloseQuestionRequest",
         "type": "object"
       },
+      "CloseThreadRequest": {
+        "additionalProperties": false,
+        "description": "Closing a finished review thread of a task's pull (45.61).",
+        "properties": {
+          "key": {
+            "description": "The task whose pull it is on.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is in (None: the only one, while udl has one)."
+          },
+          "reply": {
+            "default": "",
+            "description": "What became of it, written in it first (needed when nobody answered it yet).",
+            "format": "markdown",
+            "title": "Reply",
+            "type": "string"
+          },
+          "thread": {
+            "description": "The thread, by id (`orch_readiness` and `orch_merge_list` give the open ones).",
+            "minLength": 1,
+            "title": "Thread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "thread"
+        ],
+        "title": "CloseThreadRequest",
+        "type": "object"
+      },
       "CommentInfo": {
         "additionalProperties": false,
         "description": "A comment on a pull request.",
@@ -8541,6 +8584,61 @@
           }
         },
         "title": "GitHubInstallations",
+        "type": "object"
+      },
+      "GithubCloseThreadRequest": {
+        "additionalProperties": false,
+        "description": "Close a review thread of a pull request.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "number": {
+            "description": "Its number.",
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "format": "markdown",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What became of it, written in it first (needed when nobody answered it yet).",
+            "title": "Reply"
+          },
+          "repo": {
+            "description": "The repository (owner/name), one of the account's.",
+            "title": "Repo",
+            "type": "string"
+          },
+          "thread": {
+            "description": "The thread, by id (`github_get_pull` gives a pull's `threads`).",
+            "minLength": 1,
+            "title": "Thread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "thread"
+        ],
+        "title": "GithubCloseThreadRequest",
         "type": "object"
       },
       "GithubCommentRequest": {
@@ -13046,6 +13144,14 @@
             "title": "Task",
             "type": "string"
           },
+          "threads": {
+            "description": "Its pull's review threads that are open.",
+            "items": {
+              "$ref": "#/components/schemas/PullThread"
+            },
+            "title": "Threads",
+            "type": "array"
+          },
           "title": {
             "description": "What it is, in a line.",
             "minLength": 1,
@@ -15521,6 +15627,21 @@
             "title": "State",
             "type": "string"
           },
+          "threads": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReviewThread"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The threads those comments are in (None: GitHub would not say).",
+            "title": "Threads"
+          },
           "title": {
             "description": "Its title.",
             "title": "Title",
@@ -15707,6 +15828,84 @@
           "all"
         ],
         "type": "string"
+      },
+      "PullThread": {
+        "additionalProperties": false,
+        "description": "A review thread of a task's pull (45.61): what somebody said on a line of its diff, and\nwhat became of it. A repository may want every one closed before the pull merges.",
+        "properties": {
+          "answer": {
+            "default": "",
+            "description": "What that answer says (its beginning, when it is long).",
+            "format": "markdown",
+            "title": "Answer",
+            "type": "string"
+          },
+          "answered_by": {
+            "default": "",
+            "description": "Who answered last (empty: nobody, and then it is closed only with a reply).",
+            "title": "Answered By",
+            "type": "string"
+          },
+          "author": {
+            "default": "",
+            "description": "Who opened it.",
+            "title": "Author",
+            "type": "string"
+          },
+          "closed": {
+            "default": false,
+            "description": "Whether it is closed (GitHub says resolved).",
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Its id, which `orch_close_thread` takes.",
+            "title": "Id",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The line it is on (None: the whole file).",
+            "title": "Line"
+          },
+          "outdated": {
+            "default": false,
+            "description": "Whether its lines changed since it was opened.",
+            "title": "Outdated",
+            "type": "boolean"
+          },
+          "path": {
+            "default": "",
+            "description": "The file it is on.",
+            "title": "Path",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "description": "What they said (its beginning, when it is long).",
+            "format": "markdown",
+            "title": "Text",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "description": "Its page on GitHub.",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "PullThread",
+        "type": "object"
       },
       "PushGuard": {
         "additionalProperties": false,
@@ -16293,6 +16492,14 @@
             "description": "Whether it may be merged now.",
             "title": "Ready",
             "type": "boolean"
+          },
+          "threads": {
+            "description": "The pull's review threads that are open (`orch_close_thread` closes one).",
+            "items": {
+              "$ref": "#/components/schemas/PullThread"
+            },
+            "title": "Threads",
+            "type": "array"
           },
           "waited": {
             "default": 0.0,
@@ -17659,6 +17866,90 @@
         ],
         "title": "ReviewStatus",
         "type": "string"
+      },
+      "ReviewThread": {
+        "additionalProperties": false,
+        "description": "A thread on a line of a pull request's diff: what somebody said there, and what became of\nit. GitHub may be told not to merge a pull while one is open.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "format": "markdown",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What that answer says.",
+            "title": "Answer"
+          },
+          "answered_by": {
+            "default": "",
+            "description": "Who answered last, other than its author (empty: nobody).",
+            "title": "Answered By",
+            "type": "string"
+          },
+          "author": {
+            "default": "",
+            "description": "Who opened it.",
+            "title": "Author",
+            "type": "string"
+          },
+          "body": {
+            "default": "",
+            "description": "What they said.",
+            "format": "markdown",
+            "title": "Body",
+            "type": "string"
+          },
+          "closed": {
+            "default": false,
+            "description": "Whether it is closed (GitHub says resolved).",
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "html_url": {
+            "default": "",
+            "description": "Its page on GitHub.",
+            "title": "Html Url",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its id.",
+            "title": "Id",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The line it is on, or was opened on when that one is gone (None: the whole file).",
+            "title": "Line"
+          },
+          "outdated": {
+            "default": false,
+            "description": "Whether its lines changed since it was opened.",
+            "title": "Outdated",
+            "type": "boolean"
+          },
+          "path": {
+            "default": "",
+            "description": "The file it is on.",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ReviewThread",
+        "type": "object"
       },
       "Reviewed": {
         "additionalProperties": false,
@@ -34882,6 +35173,103 @@
         ]
       }
     },
+    "/integrations/github/close_thread": {
+      "post": {
+        "description": "Close a finished review thread of a pull request (GitHub: resolve it). Every closed\nthread says what became of it, so one nobody answered is closed only with a `reply`.\nClosing a closed one changes nothing.",
+        "operationId": "github_close_thread",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubCloseThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewThread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Close a finished review thread of a pull request (GitHub: resolve it). Every closed",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/comment": {
       "post": {
         "description": "Comment on a pull request's conversation.",
@@ -38136,6 +38524,103 @@
           }
         ],
         "summary": "Close a question nobody answered, with what was done about it instead.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/close_thread": {
+      "post": {
+        "description": "Close a finished review thread of the pull of the task `key` (GitHub: resolve it). A\nrepository may want every one closed before it merges. One that nobody answered is closed\nonly with a `reply`, which is written in it first, so every closed thread says what became\nof it. Whoever may merge the pull may close its threads.",
+        "operationId": "orch_close_thread",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullThread"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Close a finished review thread of the pull of the task `key` (GitHub: resolve it). A",
         "tags": [
           "orch"
         ]

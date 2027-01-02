@@ -2067,6 +2067,32 @@ class ReviewVerdict(_Model):
     """The commit it says it reviewed (a follow-up names one; a first review does not)."""
 
 
+class PullThread(_Model):
+    """A review thread of a task's pull (45.61): what somebody said on a line of its diff, and
+    what became of it. A repository may want every one closed before the pull merges."""
+
+    id: str
+    """Its id, which `orch_close_thread` takes."""
+    path: str = ""
+    """The file it is on."""
+    line: int | None = None
+    """The line it is on (None: the whole file)."""
+    closed: bool = False
+    """Whether it is closed (GitHub says resolved)."""
+    outdated: bool = False
+    """Whether its lines changed since it was opened."""
+    author: str = ""
+    """Who opened it."""
+    text: Markdown = ""
+    """What they said (its beginning, when it is long)."""
+    answered_by: str = ""
+    """Who answered last (empty: nobody, and then it is closed only with a reply)."""
+    answer: Markdown = ""
+    """What that answer says (its beginning, when it is long)."""
+    url: str = ""
+    """Its page on GitHub."""
+
+
 PendingKind = Literal["checks", "mergeable", "bot"]
 """What a readiness is only waiting on: GitHub's checks, GitHub working out whether the pull
 merges, or the review bot (27.10)."""
@@ -2084,6 +2110,8 @@ class Readiness(_Model):
     """Why it may not be merged, in the order a person would look at them (empty: it may)."""
     open_items: list[ReviewItem] = Field(default_factory=list[ReviewItem])
     """The review bot's items it still lists as open (empty: nothing)."""
+    threads: list[PullThread] = Field(default_factory=list[PullThread])
+    """The pull's review threads that are open (`orch_close_thread` closes one)."""
     waited: float = 0.0
     """How long the answer waited for GitHub's checks and the review bot, in seconds (0: it did
     not: `orch_pr_status` without `wait`, 27.5)."""
@@ -2157,6 +2185,19 @@ class PrStatusRequest(_Model):
     """The project it is in (None: the only one, while udl has one)."""
 
 
+class CloseThreadRequest(_Model):
+    """Closing a finished review thread of a task's pull (45.61)."""
+
+    key: Key
+    """The task whose pull it is on."""
+    thread: str = Field(min_length=1)
+    """The thread, by id (`orch_readiness` and `orch_merge_list` give the open ones)."""
+    reply: Markdown = ""
+    """What became of it, written in it first (needed when nobody answered it yet)."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+
+
 class ReadyRequest(_Model):
     """Marking a task's pull ready: the task, and the note to write with it (27.6)."""
 
@@ -2213,6 +2254,8 @@ class MergeRow(_Model):
     """The tasks that must be merged first, by key."""
     blockers: list[str] = Field(default_factory=list[str])
     """Why it may not be merged yet (empty: it may)."""
+    threads: list[PullThread] = Field(default_factory=list[PullThread])
+    """Its pull's review threads that are open."""
     hold: bool = False
     """Whether it is held: built now, merged later."""
     since: AwareDatetime | None = None

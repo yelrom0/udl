@@ -31,6 +31,23 @@ export interface PullState {
 	readonly unverified?: string;
 }
 
+/** A review thread of a pull (45.61): what somebody said on a line of its diff. */
+export interface PullThread {
+	readonly id: string;
+	readonly path: string;
+	/** The line it is on (null: the whole file). */
+	readonly line: number | null;
+	readonly closed: boolean;
+	/** Whether its lines changed since it was opened. */
+	readonly outdated: boolean;
+	readonly author: string;
+	readonly text: string;
+	/** Who answered last (empty: nobody, and then it is closed only with a reply). */
+	readonly answered_by: string;
+	readonly answer: string;
+	readonly url: string;
+}
+
 /** One task in a merge list (28.3). */
 export interface MergeRow {
 	/** The project its task is in (the list it came from: a key is only unique within one). */
@@ -51,6 +68,8 @@ export interface MergeRow {
 	readonly merged_by: string;
 	readonly state: string;
 	readonly blockers: readonly string[];
+	/** Its pull's review threads that are open. */
+	readonly threads: readonly PullThread[];
 	/** The tasks that needed it (what followed a merge: they rebase and push again). */
 	readonly followed: readonly string[];
 	readonly merger: string | null;
@@ -753,6 +772,23 @@ export interface Runner {
 	readonly models: readonly RunnerModel[];
 }
 
+/** A review thread, as `orch_merge_list` sends it. */
+function pullThreadOf(value: JsonValue): PullThread {
+	const one = asObject(value);
+	return {
+		id: asText(one.id),
+		path: asText(one.path),
+		line: typeof one.line === "number" ? one.line : null,
+		closed: asFlag(one.closed),
+		outdated: asFlag(one.outdated),
+		author: asText(one.author),
+		text: asText(one.text),
+		answered_by: asText(one.answered_by),
+		answer: asText(one.answer),
+		url: asText(one.url),
+	};
+}
+
 /** One row of a merge list, as the operation sends it. */
 function mergeRowOf(value: JsonValue, project: string): MergeRow {
 	const row = asObject(value);
@@ -770,6 +806,7 @@ function mergeRowOf(value: JsonValue, project: string): MergeRow {
 		merged_by: asText(row.merged_by),
 		state: asText(row.state),
 		blockers: asArray(row.blockers).map((one) => asText(one)),
+		threads: asArray(row.threads).map(pullThreadOf),
 		followed: asArray(row.followed).map((one) => asText(one)),
 		merger: typeof row.merger === "string" ? row.merger : null,
 		guard_files: asArray(row.guard_files).map((one) => asText(one)),

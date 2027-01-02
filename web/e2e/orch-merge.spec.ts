@@ -4,8 +4,8 @@ import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.8's proof, in a real browser: what is ready to merge is listed with its checks and the
- * bot's word, a Merge button asks which pull it is and merges it through udl, and the task
- * stacked on it is told to rebase.
+ * bot's word, its open review thread is closed there (45.61), a Merge button asks which pull it is
+ * and merges it through udl, and the task stacked on it is told to rebase.
  *
  * The GitHub here is the fake `tests/support/e2e.py` serves (`support.github.FakeGitHub`), which
  * the account's `api_url` points at: a merge is udl's own, and nothing goes near github.com.
@@ -133,6 +133,25 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 			{ timeout: 60_000 },
 		)
 		.toBe(true);
+	// (Both themes run against one server: the first theme merges this pull below.)
+	const before = (await call(page, "get_task", { key: "29.8" })) as {
+		task?: { state?: string };
+	};
+	const merged = before.task?.state === "done" || before.task?.state === "merged";
+	if (!merged) {
+		// (45.61: the bot says something on a line, in a repository that wants that settled first.
+		// It is said before the push, because a list may show a pull as it was up to a minute ago,
+		// until udl sees it change.)
+		const spoken = await page.request.post(`${controls}/github/thread`, {
+			data: {
+				path: "src/app.py",
+				line: 42,
+				text: "This loses the last row.",
+				login: "claude[bot]",
+			},
+		});
+		expect(spoken.ok(), `the thread answered ${spoken.status()}`).toBe(true);
+	}
 	// (A person pushing to the pull is what makes udl look at it again, and the link's head is
 	// what the merge is at.)
 	const pushed = await page.request.post(`${controls}/github`, { data: { sha: "abc1235" } });
@@ -164,12 +183,9 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 		)
 		.toBe("abc1235");
 
-	// (Both themes run against one server: the first theme merged this pull, and the second
-	// finds the task done — the merge itself is proved once, and the note both times.)
-	const before = (await call(page, "get_task", { key: "29.8" })) as {
-		task?: { state?: string };
-	};
-	if (before.task?.state === "done" || before.task?.state === "merged") {
+	// (The second theme finds the task done: the merge itself is proved once, and the note both
+	// times.)
+	if (merged) {
 		const next = (await call(page, "get_task", { key: "29.9" })) as {
 			notes?: { note_kind: string; text: string }[];
 		};
@@ -189,6 +205,22 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 		.first();
 	await expect(row).toBeVisible();
 	await expect(row.getByText("29.8")).toBeVisible();
+
+	// (The row names the thread, which nobody answered: it is closed with what became of it, and
+	// then it is gone, without a reload.)
+	await expect(row).toContainText("a review thread is open (src/app.py:42)");
+	const thread = row
+		.getByRole("list", { name: `Open review threads of #${PULL}` })
+		.getByRole("listitem");
+	await expect(thread).toContainText("This loses the last row.");
+	const close = thread.getByRole("button", { name: "Close the thread at src/app.py:42" });
+	await expect(close).toBeDisabled();
+	await thread
+		.getByRole("textbox", { name: "What became of the thread at src/app.py:42" })
+		.fill("It is kept now.");
+	await close.click();
+	await expect(thread).toHaveCount(0);
+	await expect(row).not.toContainText("a review thread is open");
 
 	// (The button asks which pull it is — the shell's own confirm dialog, naming it
 	// `owner/repo#number` — then merges at the head the row was listed at.)

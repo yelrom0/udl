@@ -132,6 +132,18 @@ class Push(BaseModel):
     """The pull's number (the fake's first, unless the test says)."""
 
 
+class OnALine(BaseModel):
+    """What opens a review thread on the fake GitHub: words on a line of a pull's diff. From then
+    on the repository wants every thread closed before a pull merges."""
+
+    repo: str = GITHUB_REPO
+    number: int = 7
+    path: str
+    line: int
+    text: str
+    login: str
+
+
 class Said(BaseModel):
     """A review bot's comment on a pull (29.10's story: what the bot says, and where)."""
 
@@ -413,6 +425,20 @@ class Control:
             if self.fake_github is not None:
                 self.fake_github.comment_as(text, login=login, repo=repo, number=number)
 
+    def review(self, said: OnALine) -> None:
+        """Open a review thread, in a repository that wants them closed."""
+        with self.lock:
+            if self.fake_github is not None:
+                self.fake_github.threads_hold = True
+                self.fake_github.review_comment(
+                    said.text,
+                    repo=said.repo,
+                    number=said.number,
+                    path=said.path,
+                    line=said.line,
+                    login=said.login,
+                )
+
     def pulls(self, repo: str) -> list[dict[str, object]]:
         """A repository's pulls: its number, its head's branch and commit, and its state."""
         with self.lock:
@@ -530,6 +556,8 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.comment(
                         repo=said.repo, number=said.number, text=said.text, login=said.login
                     )
+                elif path == "/github/thread":
+                    control.review(OnALine.model_validate(body))
                 elif path == "/github/install":
                     if control.fake_github is None:
                         raise ValueError("this control has no fake GitHub")

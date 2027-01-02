@@ -445,6 +445,141 @@ async def test_the_review_comments_of_a_pull_are_listed(
     assert gh.calls == ["GET /repos/acme/widgets/pulls/7/comments?per_page=100"]
 
 
+# A pull's review threads: REST doesn't say whether one is closed, so they are GraphQL's (45.61).
+
+
+async def test_a_pulls_review_threads_are_read_with_who_said_what(
+    client: GitHubClient, gh: FakeGitHub
+) -> None:
+    first = gh.review_comment("This leaks", path="src/app.py", line=12, login="claude[bot]")
+    gh.review_comment("Fixed in abc1234", login="dev", reply_to=first.id)
+    second = gh.review_comment("A typo", path="README.md", line=3)
+    gh.closed_threads.add(gh.thread_id(second))
+    gh.outdated_threads.add(gh.thread_id(first))
+
+    found = await client.review_threads(REPO, 7)
+
+    assert [(one.id, one.path, one.closed, one.outdated) for one in found] == [
+        (gh.thread_id(first), "src/app.py", False, True),
+        (gh.thread_id(second), "README.md", True, False),
+    ]
+    # (The line it was written on, when the lines have changed since.)
+    assert [one.at_line for one in found] == [12, 3]
+    # (A bot is named as it is everywhere else: GraphQL leaves its "[bot]" out.)
+    assert [(note.id, note.login, note.body) for note in found[0].comments] == [
+        (first.id, "claude[bot]", "This leaks"),
+        (first.id + 1, "dev", "Fixed in abc1234"),
+    ]
+    assert found[0].comments[0].url == first.html_url
+
+
+async def test_the_review_threads_are_read_to_the_last_page(
+    client: GitHubClient, gh: FakeGitHub
+) -> None:
+    gh.page_size = 2
+    for text in ("one", "two", "three", "four", "five"):
+        gh.review_comment(text)
+
+    found = await client.review_threads(REPO, 7)
+
+    assert [one.comments[0].body for one in found] == ["one", "two", "three", "four", "five"]
+    assert gh.calls == ["POST /graphql"] * 3
+
+
+async def test_the_review_threads_stop_at_the_page_cap(gh: FakeGitHub) -> None:
+    gh.page_size = 1
+    for text in ("one", "two", "three"):
+        gh.review_comment(text)
+    client = client_of(gh)
+    client.max_pages = 2  # type: ignore[misc]
+
+    assert len(await client.review_threads(REPO, 7)) == 2
+
+
+async def test_reading_the_threads_is_tried_again_and_closing_one_is_not() -> None:
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(502)
+
+    clock = FakeClock()
+    client = GitHubClient(base_url=BASE, token=SecretStr(TOKEN), http=api_of(answer), clock=clock)
+    with pytest.raises(PluginError, match="4 times"):
+        await moved(clock, client.review_threads(REPO, 7))
+    assert len(asked) == 4
+
+    with pytest.raises(PluginError, match="not tried again"):
+        await client.close_thread(REPO, "PRRT_1")
+    assert len(asked) == 5
+
+
+async def test_a_thread_is_answered_and_closed(client: GitHubClient, gh: FakeGitHub) -> None:
+    opened = gh.review_comment("This leaks")
+
+    answered = await client.answer_review_comment(REPO, 7, opened.id, "It is closed now.")
+    await client.close_thread(REPO, gh.thread_id(opened))
+
+    assert (answered.body, answered.in_reply_to_id) == ("It is closed now.", opened.id)
+    assert gh.closed_threads == {gh.thread_id(opened)}
+
+
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [
+        ("NOT_FOUND", DoesNotExist),
+        ("FORBIDDEN", NotAllowed),
+        ("RATE_LIMITED", RateLimited),
+        (None, NotAllowed),
+    ],
+)
+async def test_what_graphql_says_went_wrong_in_a_200_is_an_error(
+    client: GitHubClient, gh: FakeGitHub, kind: str | None, error: type[Exception]
+) -> None:
+    gh.graphql_errors = [{"message": "No such luck", "type": kind or "SOMETHING_ELSE"}]
+
+    with pytest.raises(error, match="No such luck"):
+        await client.review_threads(REPO, 7)
+
+
+async def test_a_pull_that_graphql_does_not_know_is_not_there(client: GitHubClient) -> None:
+    def nothing(body: Body) -> Body:
+        return {"data": {"repository": {"pullRequest": None}}}
+
+    gh = FakeGitHub(mangle=nothing)
+    with pytest.raises(DoesNotExist, match="#7"):
+        await client_of(gh).review_threads(REPO, 7)
+
+
+async def test_a_graphql_answer_without_an_answer_is_refused() -> None:
+    def nothing(body: Body) -> Body:
+        return {"data": None}
+
+    with pytest.raises(PluginError, match="GraphQL"):
+        await client_of(FakeGitHub(mangle=nothing)).review_threads(REPO, 7)
+
+
+@pytest.mark.parametrize(
+    ("api", "graphql"),
+    [
+        ("https://api.github.com", "https://api.github.com/graphql"),
+        ("https://git.acme.com/api/v3", "https://git.acme.com/api/graphql"),
+    ],
+)
+async def test_a_github_of_ones_own_has_its_graphql_beside_its_rest(api: str, graphql: str) -> None:
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"data": {"repository": {"pullRequest": None}}})
+
+    client = GitHubClient(base_url=api, token=SecretStr(TOKEN), http=api_of(answer))
+    with pytest.raises(DoesNotExist):
+        await client.review_threads(REPO, 7)
+
+    assert asked == [graphql]
+
+
 async def test_failed_jobs_are_rerun_by_run_id(client: GitHubClient, gh: FakeGitHub) -> None:
     await client.rerun_failed_jobs(REPO, 4242)
 

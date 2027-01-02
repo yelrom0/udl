@@ -25,6 +25,7 @@ from udl.plugins.apps.orch.readiness import (
     Check,
     Comment,
     Pull,
+    Thread,
     clean,
     for_head,
     parse_review,
@@ -58,6 +59,7 @@ def _pull(
     comments: list[Comment] | None = None,
     committed_at: datetime | None = None,
     author: str = "",
+    threads: list[Thread] | None = None,
 ) -> Pull:
     """A pull that is ready, with whatever a test changes."""
     return Pull(
@@ -73,6 +75,7 @@ def _pull(
         if comments is None
         else comments,
         author=author,
+        threads=threads,
     )
 
 
@@ -315,6 +318,65 @@ def test_a_pull_that_does_not_merge_is_not_ready() -> None:
 def test_a_pull_that_merges_but_is_not_clean_is_not_ready() -> None:
     found = readiness(_pull(mergeable_state="behind"), bot=BOT, task=_task(), tasks={})
     assert found.blockers == ["GitHub says it is behind, not clean"]
+
+
+def test_a_blocked_pull_says_which_review_threads_are_open() -> None:
+    """45.61: "blocked" alone sent a person to GitHub to find out why."""
+    open_ones = [
+        Thread(id="T1", path="src/a.py", line=12, author=BOT, body="This leaks"),
+        Thread(id="T2", path="README.md", author="human", body="A typo"),
+    ]
+    closed = Thread(id="T3", path="src/b.py", line=1, closed=True)
+
+    found = readiness(
+        _pull(mergeable_state="blocked", threads=[open_ones[0], closed, open_ones[1]]),
+        bot=BOT,
+        task=_task(),
+        tasks={},
+    )
+    assert found.blockers == [
+        "GitHub says it is blocked: 2 review threads are open (src/a.py:12, README.md)"
+    ]
+    assert [one.id for one in found.threads] == ["T1", "T2"]
+
+    found = readiness(
+        _pull(mergeable_state="blocked", threads=[open_ones[0]]), bot=BOT, task=_task(), tasks={}
+    )
+    assert found.blockers == ["GitHub says it is blocked: a review thread is open (src/a.py:12)"]
+
+
+@pytest.mark.parametrize("threads", [None, [], [Thread(id="T1", path="a.py", closed=True)]])
+def test_a_pull_that_is_blocked_by_something_else_says_only_that(
+    threads: list[Thread] | None,
+) -> None:
+    found = readiness(
+        _pull(mergeable_state="blocked", threads=threads), bot=BOT, task=_task(), tasks={}
+    )
+    assert found.blockers == ["GitHub says it is blocked, not clean"]
+    assert found.threads == []
+
+
+def test_an_open_thread_where_github_does_not_mind_does_not_hold_a_pull_up() -> None:
+    found = readiness(
+        _pull(threads=[Thread(id="T1", path="a.py", line=3)]), bot=BOT, task=_task(), tasks={}
+    )
+    assert found.ready
+    assert [(one.path, one.line) for one in found.threads] == [("a.py", 3)]
+
+
+def test_what_a_thread_says_is_cut_to_what_a_list_has_room_for() -> None:
+    long = "word " * 200
+    found = readiness(
+        _pull(threads=[Thread(id="T1", path="a.py", body=long, answered_by="dev", answer=long)]),
+        bot=BOT,
+        task=_task(),
+        tasks={},
+    )
+    said = found.threads[0]
+    assert len(said.text) <= 401
+    assert said.text.startswith("word word")
+    assert said.text.endswith("…")
+    assert said.answer.endswith("…")
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "action_required"])

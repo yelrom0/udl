@@ -11,7 +11,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MergeList, MergeRow } from "../model";
+import { type MergeList, type MergeRow, mergeListOf, type PullThread } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
@@ -52,9 +52,27 @@ function row(number: number, extra: Partial<MergeRow> = {}): MergeRow {
 		merged_by: "",
 		state: "ready",
 		blockers: [],
+		threads: [],
 		followed: [],
 		merger: null,
 		guard_files: [],
+		...extra,
+	};
+}
+
+/** An open review thread of a pull, answered unless it says otherwise. */
+function thread(extra: Partial<PullThread> = {}): PullThread {
+	return {
+		id: "PRRT_1",
+		path: "src/a.py",
+		line: 12,
+		closed: false,
+		outdated: false,
+		author: "claude[bot]",
+		text: "This loses the last row.",
+		answered_by: "yelrom0",
+		answer: "Fixed in abc1234.",
+		url: "https://github.com/yelrom0/udl/pull/3#discussion_r1",
 		...extra,
 	};
 }
@@ -794,3 +812,116 @@ const ACTIONS = [
 	{ ...ACTION, key: "A-2", title: "When the base merges", when: "after", after: "29.2" },
 	{ ...ACTION, key: "A-3", title: "Later on", when: "later", after: null },
 ];
+
+describe("the open review threads of a pull (45.61)", () => {
+	/** The page with one pull waiting, and what it was asked to call. */
+	function waiting(threads: readonly PullThread[], answer: () => JsonObject = () => ({})) {
+		const fake = fakeCtx((name) => (name === "orch_close_thread" ? answer() : {}));
+		const refresh = vi.fn(async () => {});
+		const view = (left: readonly PullThread[]) => (
+			<Merge
+				ctx={fake.ctx}
+				// (The inbox's list doesn't say its project, so its rows don't either.)
+				merge={list({ project: "", coming: [row(3, { project: "", threads: left })] })}
+				project="udl"
+				refresh={refresh}
+			/>
+		);
+		const drawn = render(view(threads));
+		const closed = () =>
+			fake.calls.filter((one) => one.name === "orch_close_thread").map((one) => one.request);
+		return { closed, refresh, redraw: (left: readonly PullThread[]) => drawn.rerender(view(left)) };
+	}
+
+	it("reads them from the merge list", () => {
+		const read = mergeListOf({
+			project: "udl",
+			coming: [{ task: "29.3", threads: [{ ...thread(), line: null }] }, { task: "29.4" }],
+		});
+
+		expect(read.coming[0]?.threads).toEqual([thread({ line: null })]);
+		expect(read.coming[1]?.threads).toEqual([]);
+	});
+
+	it("says where each is, who said what, and what was answered", () => {
+		waiting([thread()]);
+
+		const threads = screen.getByRole("list", { name: "Open review threads of #3" });
+		expect(threads.textContent).toContain("claude[bot]");
+		expect(threads.textContent).toContain("This loses the last row.");
+		expect(threads.textContent).toContain("yelrom0");
+		expect(threads.textContent).toContain("Fixed in abc1234.");
+		expect(screen.getByRole("link", { name: "src/a.py:12" }).getAttribute("href")).toBe(
+			"https://github.com/yelrom0/udl/pull/3#discussion_r1",
+		);
+		// (An answered one needs no more words: there is no box to fill.)
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+
+	it("names the file alone for a thread on a whole file, and says its lines changed", () => {
+		waiting([thread({ line: null, outdated: true })]);
+
+		expect(screen.getByRole("link", { name: "src/a.py" })).toBeTruthy();
+		expect(screen.getByText("its lines changed since")).toBeTruthy();
+	});
+
+	it("closes an answered one, and reads the list again", async () => {
+		const { closed, refresh, redraw } = waiting([thread()]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Close the thread at src/a.py:12" }));
+
+		await waitFor(() => {
+			expect(refresh).toHaveBeenCalledTimes(1);
+		});
+		expect(closed()).toEqual([{ project: "udl", key: "29.3", thread: "PRRT_1" }]);
+		redraw([]);
+		expect(screen.queryByRole("list", { name: "Open review threads of #3" })).toBeNull();
+	});
+
+	it("asks for an answer first where nobody gave one", async () => {
+		const { closed } = waiting([thread({ answered_by: "", answer: "" })]);
+		const close = () =>
+			screen.getByRole("button", { name: "Close the thread at src/a.py:12" }) as HTMLButtonElement;
+
+		expect(close().disabled).toBe(true);
+		const box = screen.getByRole("textbox", { name: "What became of the thread at src/a.py:12" });
+		fireEvent.change(box, { target: { value: "   " } });
+		expect(close().disabled).toBe(true);
+		fireEvent.change(box, { target: { value: " It is meant to. " } });
+		fireEvent.click(close());
+
+		await waitFor(() => {
+			expect(closed()).toEqual([
+				{ project: "udl", key: "29.3", thread: "PRRT_1", reply: "It is meant to." },
+			]);
+		});
+	});
+
+	it("says why one could not be closed, keeps its answer, and can be tried again", async () => {
+		const { closed, refresh } = waiting([thread({ answered_by: "", answer: "" })], () => {
+			throw new Error("GitHub would not let udl close it");
+		});
+		const box = screen.getByRole("textbox", {
+			name: "What became of the thread at src/a.py:12",
+		}) as HTMLTextAreaElement;
+		fireEvent.change(box, { target: { value: "It is meant to." } });
+
+		fireEvent.click(screen.getByRole("button", { name: "Close the thread at src/a.py:12" }));
+
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"GitHub would not let udl close it",
+		);
+		expect(refresh).not.toHaveBeenCalled();
+		expect(box.value).toBe("It is meant to.");
+		fireEvent.click(screen.getByRole("button", { name: "Close the thread at src/a.py:12" }));
+		await waitFor(() => {
+			expect(closed()).toHaveLength(2);
+		});
+	});
+
+	it("draws none for a pull without one", () => {
+		waiting([]);
+
+		expect(screen.queryByRole("list", { name: /^Open review threads/ })).toBeNull();
+	});
+});

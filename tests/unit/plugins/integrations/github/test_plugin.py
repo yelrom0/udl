@@ -31,6 +31,7 @@ from udl.plugins.integrations.github.client import GitHubClient
 from udl.plugins.integrations.github.kept import MAX_AGE
 from udl.plugins.integrations.github.models import GhCheckRun, GhCommit
 from udl.plugins.integrations.github.plugin import (
+    CloseThreadRequest,
     CommentRequest,
     GetBranchRequest,
     GetCommitRequest,
@@ -342,13 +343,16 @@ async def test_a_pull_that_could_not_be_read_is_asked_for_again(
     assert (await github.get_pull(handle(), lately(99))).number == 99
 
 
-@pytest.mark.parametrize("what", ["comment", "rerun", "merge", "open"])
+@pytest.mark.parametrize("what", ["comment", "rerun", "merge", "open", "close"])
 async def test_what_udl_does_to_a_pull_is_seen_at_once(
     github: GitHubIntegration, fake: FakeGitHub, what: str
 ) -> None:
     fake.set_checks("abc1234", failing_run())
+    opened = fake.review_comment("This leaks")
     await github.get_pull(handle(), lately())
-    if what == "comment":
+    if what == "close":
+        await github.close_thread(handle(), closing(fake.thread_id(opened), "Fixed."))
+    elif what == "comment":
         await github.comment(handle(), CommentRequest(repo=REPO, number=7, body="Thanks"))
     elif what == "rerun":
         await github.rerun_checks(handle(), RerunRequest(repo=REPO, number=7))
@@ -624,6 +628,151 @@ async def test_a_pull_is_commented_on(github: GitHubIntegration, fake: FakeGitHu
 
     assert (found.author, found.body) == (LOGIN, "Looks good")
     assert [note.body for note in fake.comments["acme/widgets#7"]] == ["Looks good"]
+
+
+# A pull's review threads (45.61): a repository may want every one closed before a merge.
+
+
+def closing(thread: str, reply: str | None = None, *, number: int = 7) -> CloseThreadRequest:
+    """Asking for a thread of a pull to be closed."""
+    return CloseThreadRequest(repo=REPO, number=number, thread=thread, reply=reply)
+
+
+async def test_a_pull_is_read_with_its_review_threads(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    first = fake.review_comment("This leaks", path="src/app.py", line=12, login="claude[bot]")
+    fake.review_comment("Fixed in abc1234", login="dev", reply_to=first.id)
+    fake.review_comment("Confirmed.", login="claude[bot]", reply_to=first.id)
+    second = fake.review_comment("A typo", path="README.md", line=3)
+    fake.review_comment("Here too", reply_to=second.id)
+    fake.closed_threads.add(fake.thread_id(second))
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.threads is not None
+    one, two = found.threads
+    assert (one.id, one.path, one.line, one.closed) == (
+        fake.thread_id(first),
+        "src/app.py",
+        12,
+        False,
+    )
+    assert (one.author, one.body, one.html_url) == ("claude[bot]", "This leaks", first.html_url)
+    # (The last answer of somebody else: what its author says afterwards isn't an answer.)
+    assert (one.answered_by, one.answer) == ("dev", "Fixed in abc1234")
+    assert (two.closed, two.answered_by, two.answer) == (True, "", None)
+
+
+async def test_a_pull_with_nothing_on_its_diff_costs_no_request_for_threads(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.threads == []
+    assert "POST /graphql" not in fake.calls
+
+
+async def test_a_pull_is_read_all_the_same_when_github_will_not_give_its_threads(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    fake.review_comment("This leaks")
+    fake.graphql_errors = [{"type": "FORBIDDEN", "message": "Resource not accessible"}]
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.threads is None
+    assert [note.body for note in found.review_comments] == ["This leaks"]
+
+
+async def test_an_answered_thread_is_closed(github: GitHubIntegration, fake: FakeGitHub) -> None:
+    opened = fake.review_comment("This leaks", login="claude[bot]")
+    fake.review_comment("Fixed in abc1234", login="dev", reply_to=opened.id)
+
+    closed = await github.close_thread(handle(), closing(fake.thread_id(opened)))
+
+    assert (closed.id, closed.closed, closed.answer) == (
+        fake.thread_id(opened),
+        True,
+        "Fixed in abc1234",
+    )
+    assert fake.closed_threads == {fake.thread_id(opened)}
+    assert len(fake.review_comments["acme/widgets#7"]) == 2
+
+
+async def test_a_thread_nobody_answered_is_closed_with_an_answer_only(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    opened = fake.review_comment("This leaks", path="src/app.py", line=12, login="claude[bot]")
+
+    with pytest.raises(NotAllowed, match=r"nobody answered .*src/app\.py:12"):
+        await github.close_thread(handle(), closing(fake.thread_id(opened)))
+    with pytest.raises(NotAllowed, match="nobody answered"):
+        await github.close_thread(handle(), closing(fake.thread_id(opened), "  "))
+    assert fake.closed_threads == set()
+
+    closed = await github.close_thread(
+        handle(), closing(fake.thread_id(opened), "Fixed in abc1234")
+    )
+
+    assert (closed.closed, closed.answered_by, closed.answer) == (
+        True,
+        LOGIN,
+        "Fixed in abc1234",
+    )
+    said = fake.review_comments["acme/widgets#7"][-1]
+    assert (said.body, said.in_reply_to_id) == ("Fixed in abc1234", opened.id)
+
+
+@pytest.mark.parametrize(("author", "answered_by"), [("claude[bot]", LOGIN), (LOGIN, "")])
+async def test_an_answer_is_written_once_when_closing_is_tried_again(
+    github: GitHubIntegration, fake: FakeGitHub, author: str, answered_by: str
+) -> None:
+    """(Also in a thread that udl's own account opened: an answer is somebody else's, and what
+    its author adds isn't one.)"""
+    opened = fake.review_comment("This leaks", login=author)
+    asked = closing(fake.thread_id(opened), "Fixed in abc1234")
+    fake.threads_stay = True
+    with pytest.raises(NotAllowed):
+        await github.close_thread(handle(), asked)
+    fake.threads_stay = False
+
+    closed = await github.close_thread(handle(), asked)
+
+    assert (closed.closed, closed.answered_by) == (True, answered_by)
+    answers = [note.body for note in fake.review_comments["acme/widgets#7"][1:]]
+    assert answers == ["Fixed in abc1234"]
+
+
+async def test_a_closed_thread_stays_as_it_is(github: GitHubIntegration, fake: FakeGitHub) -> None:
+    opened = fake.review_comment("This leaks")
+    fake.closed_threads.add(fake.thread_id(opened))
+    fake.calls.clear()
+
+    closed = await github.close_thread(handle(), closing(fake.thread_id(opened), "Once more"))
+
+    assert closed.closed
+    assert fake.calls == ["POST /graphql"]  # (read, and nothing written)
+
+
+async def test_a_thread_of_another_pull_is_not_closed(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    """GitHub closes any thread whose id it is given: which pull it is on is udl's to check."""
+    elsewhere = fake.review_comment("Not yours", number=8)
+    fake.review_comment("Yours")
+
+    with pytest.raises(DoesNotExist, match="acme/widgets#7 has no review thread"):
+        await github.close_thread(handle(), closing(fake.thread_id(elsewhere), "Done"))
+    with pytest.raises(NotAllowed, match="not one of"):
+        await github.close_thread(
+            handle(),
+            CloseThreadRequest(
+                repo="acme/elsewhere", number=8, thread=fake.thread_id(elsewhere), reply="Done"
+            ),
+        )
+
+    assert fake.closed_threads == set()
 
 
 async def test_a_pulls_failed_checks_are_run_again(

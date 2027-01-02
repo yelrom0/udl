@@ -6,7 +6,8 @@
 udl's typed client of the GitHub REST API: one method per call the github integration makes,
 each answered with a Pydantic model (models.py), on udl.http's client (so httpx's errors are
 the UDLErrors they mean). It needs no vendor SDK: the calls are few, and what a plugin is given
-is an HTTP client, not a third-party package.
+is an HTTP client, not a third-party package. Two calls are GraphQL's, since REST has no such
+thing: a pull's review threads, and closing one.
 
 What GitHub answers an error with becomes the error udl has for it (401: ReauthRequired;
 403/429 that are its rate limit: RateLimited, saying when the window opens; other 403 and 404:
@@ -18,6 +19,7 @@ not choose).
 A request is tried again only when trying it again is safe: a GET that failed on a connection or
 a 5xx. A POST, a PATCH or a PUT is never sent twice — GitHub may already have done what it
 asked, and a second comment or a second merge is worse than a failure the caller can see.
+(GraphQL reads with a POST: that one is tried again like a GET.)
 """
 
 # System Imports
@@ -67,6 +69,7 @@ from udl.plugins.integrations.github.models import (
     GhRepo,
     GhReview,
     GhReviewComment,
+    GhReviewThread,
     GhTree,
     GhUser,
 )
@@ -109,6 +112,10 @@ _PERMISSION_HINT: Final = (
     "The token may not do this: a fine-grained token needs Pull requests: write access to the "
     "repository (and Actions: write to rerun its jobs)."
 )
+_THREADS_HINT: Final = (
+    "Reading a pull's threads needs Pull requests: read access to the repository, and closing one "
+    "needs Pull requests: write and Contents: write."
+)
 _NOT_THERE_HINT: Final = "Check the repository (owner/name) and the number."
 
 type MergeMethod = Literal["merge", "squash", "rebase"]
@@ -146,6 +153,79 @@ class _CheckRuns(BaseModel):
 
     total_count: int = 0
     check_runs: list[GhCheckRun] = Field(default_factory=list[GhCheckRun])
+
+
+class _Answer(BaseModel):
+    """What GraphQL answers with: what was asked for, or what went wrong (in a 200)."""
+
+    class Problem(BaseModel):
+        """One thing that went wrong."""
+
+        model_config = ConfigDict(extra="ignore")
+
+        message: str = ""
+        type: str = ""
+
+    model_config = ConfigDict(extra="ignore")
+
+    data: dict[str, JsonValue] | None = None
+    errors: list[Problem] = Field(default_factory=list[Problem])
+
+
+class _Threads(BaseModel):
+    """A page of a pull's review threads, where GraphQL puts it."""
+
+    class Page(BaseModel):
+        """The threads, and where the next page starts."""
+
+        class Info(BaseModel):
+            """Whether there is another page, and after what."""
+
+            more: bool = Field(default=False, validation_alias="hasNextPage")
+            end: str | None = Field(default=None, validation_alias="endCursor")
+
+        info: Info = Field(default_factory=Info, validation_alias="pageInfo")
+        nodes: list[GhReviewThread] = Field(default_factory=list[GhReviewThread])
+
+    class Pull(BaseModel):
+        """The pull."""
+
+        threads: _Threads.Page = Field(validation_alias="reviewThreads")
+
+    class Repo(BaseModel):
+        """The repository."""
+
+        pull: _Threads.Pull | None = Field(default=None, validation_alias="pullRequest")
+
+    repository: Repo | None = None
+
+
+_Threads.model_rebuild()
+
+_THREADS: Final = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 100) {
+            nodes { databaseId author { __typename login } body url }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+"""A pull's review threads, with what was said in each."""
+_CLOSE_THREAD: Final = """
+mutation($thread: ID!) {
+  resolveReviewThread(input: {threadId: $thread}) { thread { id isResolved } }
+}
+"""
+"""Close a review thread."""
 
 
 _OBJECT: Final = TypeAdapter[dict[str, JsonValue]](dict[str, JsonValue])
@@ -546,6 +626,53 @@ class GitHubClient:
         path = f"/repos/{repo_name(repo)}/pulls/{number}/comments"
         return await self.paginate(path, GhReviewComment)
 
+    async def review_threads(self, repo: str, number: int) -> list[GhReviewThread]:
+        """The threads on a pull request's diff, each with what was said in it and whether it is
+        closed (GraphQL: REST doesn't say)."""
+        owner, _, name = repo_name(repo).partition("/")
+        found: list[GhReviewThread] = []
+        after: str | None = None
+        for _page in range(self.max_pages):
+            answer = self._parsed(
+                _Threads,
+                await self._graphql(
+                    _THREADS,
+                    {"owner": owner, "name": name, "number": number, "after": after},
+                    repo=repo,
+                    permissions={"pull_requests": "read"},
+                    reads=True,
+                ),
+                "/graphql",
+            )
+            pull = answer.repository.pull if answer.repository is not None else None
+            if pull is None:
+                raise DoesNotExist(f"GitHub has no pull {repo}#{number}", hint=_NOT_THERE_HINT)
+            found += pull.threads.nodes
+            if not pull.threads.info.more:
+                return found
+            after = pull.threads.info.end
+        log.warning("%s#%d: stopped after %d pages of threads", repo, number, self.max_pages)
+        return found
+
+    async def answer_review_comment(
+        self, repo: str, number: int, comment: int, body: str
+    ) -> GhReviewComment:
+        """Answer in the thread the comment `comment` opened (POST /repos/{repo}/pulls/{number}/
+        comments/{comment}/replies). Never tried twice, as any comment."""
+        path = f"/repos/{repo_name(repo)}/pulls/{number}/comments/{comment}/replies"
+        return await self._send("POST", path, {"body": body}, GhReviewComment)
+
+    async def close_thread(self, repo: str, thread: str) -> None:
+        """Close a review thread of `repo` (GraphQL's resolveReviewThread). GitHub takes an id of
+        any thread the token may close: that it is this repository's is for the caller to know."""
+        # (GitHub wants an app to be able to write contents for this one, not only pulls.)
+        await self._graphql(
+            _CLOSE_THREAD,
+            {"thread": thread},
+            repo=repo_name(repo),
+            permissions={"pull_requests": "write", "contents": "write"},
+        )
+
     async def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
         """Run again the failed jobs of an Actions run (POST /repos/{repo}/actions/runs/{id}/
         rerun-failed-jobs). Raises NotAllowed when it has none that failed, or may not. Never
@@ -611,6 +738,48 @@ class GitHubClient:
         answer, _ = await self._ask(method, f"{self.base_url}{path}", json=body)
         return self._parsed(model, answer, path)
 
+    async def _graphql(
+        self,
+        query: str,
+        variables: Mapping[str, object],
+        *,
+        repo: str,
+        permissions: Mapping[str, str],
+        reads: bool = False,
+    ) -> JsonValue:
+        """What GraphQL answers `query` with. What went wrong is said in a 200 there, so it is
+        raised here as the error it would be from REST. `reads`: nothing changes by it, so it may
+        be asked again."""
+        url = f"{self.base_url.removesuffix('/v3')}/graphql"
+        answer, response = await self._ask(
+            "POST",
+            url,
+            json={"query": query, "variables": dict(variables)},
+            repo=repo,
+            permissions=permissions,
+            again=reads,
+        )
+        found = self._parsed(_Answer, answer, "/graphql")
+        if found.errors:
+            first = found.errors[0]
+            said = first.message or "GraphQL said nothing more"
+            if first.type == "RATE_LIMITED":
+                raise RateLimited(
+                    f"GitHub is limiting requests ({said})",
+                    retry_after=_wait(response, self._clock.now()),
+                    tool=TOOL,
+                    hint=_RATE_HINT,
+                )
+            if first.type == "NOT_FOUND":
+                raise DoesNotExist(f"GitHub has no such thing ({said})", hint=_NOT_THERE_HINT)
+            raise NotAllowed(f"GitHub would not do that ({said})", hint=_THREADS_HINT)
+        if found.data is None:
+            raise PluginError(
+                "GitHub's GraphQL answered with nothing",
+                hint="Check github.com's status, then try again.",
+            )
+        return found.data
+
     def _each[T: BaseModel](self, model: type[T], answer: JsonValue, path: str) -> list[T]:
         """A page of GitHub's JSON as a list of `model`. Raises PluginError when it is not a
         list of that."""
@@ -648,6 +817,9 @@ class GitHubClient:
         params: Mapping[str, str] | None = None,
         json: Mapping[str, object] | None = None,
         headers: Mapping[str, str] | None = None,
+        repo: str | None = None,
+        permissions: Mapping[str, str] | None = None,
+        again: bool = False,
     ) -> tuple[JsonValue, httpx.Response]:
         """A request's answer (as plain JSON) and the response it came in.
 
@@ -655,7 +827,10 @@ class GitHubClient:
         (retries times, backoff apart), then PluginError. Any other method is tried once: it may
         already have been done, and doing it twice is worse than saying it failed. An error that
         is not retryable (a 401, a 404, a 403 that is not the rate limit) is raised at once,
-        except that an app account's 401 makes one new installation token and tries once more."""
+        except that an app account's 401 makes one new installation token and tries once more.
+
+        An address that names no repository (GraphQL's) is given `repo` and the `permissions` an
+        app's token needs for it, and `again` when it only reads, whatever its method."""
         query = dict(params) if params is not None else None
         sent = {
             "Accept": ACCEPT,
@@ -663,19 +838,20 @@ class GitHubClient:
             "User-Agent": user_agent(),
         }
         sent.update(headers or {})
-        app_repo: str | None = None
-        permissions: Mapping[str, str] = {"metadata": "read"}
+        app_repo = repo
         if self._app_tokens is not None:
-            found = re.search(r"/repos/([^/]+/[^/]+)", url)
-            if found is None:
-                raise ConfigError(f"The GitHub App cannot call {url}: no repository in it")
-            app_repo = found.group(1)
-            permissions = app_permissions(method, url)
+            if app_repo is None:
+                found = re.search(r"/repos/([^/]+/[^/]+)", url)
+                if found is None:
+                    raise ConfigError(f"The GitHub App cannot call {url}: no repository in it")
+                app_repo = found.group(1)
+            if permissions is None:
+                permissions = app_permissions(method, url)
             token = await self._app_tokens.token(None, app_repo, permissions)
             sent["Authorization"] = f"Bearer {token.get_secret_value()}"
         elif self._token is not None:
             sent["Authorization"] = f"Bearer {self._token.get_secret_value()}"
-        retryable = method in ("GET", "HEAD")
+        retryable = again or method in ("GET", "HEAD")
         failed: UDLError | None = None
         status = 0
         tries = 0
