@@ -269,16 +269,7 @@ async def test_a_chat_with_a_program_that_is_not_installed_is_refused(
     """(45.64) The person hears it while their words are still in the box, and where the program
     is: before, the chat was saved, failed at its first turn and never said why."""
     for name in ("elsewhere", "asleep"):
-        await service.hosts.set(
-            SetHostRequest(
-                host=Host(
-                    name=name,
-                    transport=HostTransport.SSH,
-                    ssh=f"{name}.example",
-                    work_dir="/work",
-                )
-            )
-        )
+        await add_host(service, name)
     WITHOUT.update(without)
     token = as_owner()
     try:
@@ -291,6 +282,57 @@ async def test_a_chat_with_a_program_that_is_not_installed_is_refused(
 
     assert refused.value.message == "absent-cli isn't installed on udl's own machine"
     assert refused.value.hint == hint
+    assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+async def add_host(service: UDLService, name: str) -> None:
+    """Another machine, which udl reaches over SSH."""
+    await service.hosts.set(
+        SetHostRequest(
+            host=Host(
+                name=name, transport=HostTransport.SSH, ssh=f"{name}.example", work_dir="/work"
+            )
+        )
+    )
+
+
+async def orch_of(service: UDLService) -> Orch:
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    return app
+
+
+async def test_a_chat_on_another_machine_is_told_where_udl_is(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(45.64) It was given `127.0.0.1`, which is the other machine itself: its harness reached
+    no tool of udl's, and could not ask before it acted."""
+    await add_host(service, "elsewhere")
+    app = await orch_of(service)
+    monkeypatch.setattr(
+        app, "settings", app.settings.model_copy(update={"hub_url": "https://udl.example/mcp"})
+    )
+
+    await started(service, host="elsewhere")
+    await started(service)
+
+    given = [str(spec.mcp.url) for spec in STORE.specs.values() if spec.mcp is not None]
+    assert given == ["https://udl.example/mcp", "http://127.0.0.1:8765/mcp"]
+
+
+async def test_a_chat_on_another_machine_is_refused_when_udl_has_no_address(
+    service: UDLService,
+) -> None:
+    await add_host(service, "elsewhere")
+
+    with pytest.raises(NotAllowed, match="elsewhere cannot reach udl") as refused:
+        await started(service, host="elsewhere")
+
+    assert refused.value.hint is not None
+    assert "hub_url" in refused.value.hint
     assert STORE.specs == {}, "no harness is started"
     chats: object = await service.call("orch_chat_list", {})
     assert isinstance(chats, ChatList)

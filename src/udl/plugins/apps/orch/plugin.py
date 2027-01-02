@@ -2883,6 +2883,7 @@ class Orch(AppPlugin[OrchSettings]):
                 permission_minutes=self.settings.chat_permission_minutes,
                 memory=self.settings.session_memory,
                 idle=timedelta(hours=self.settings.chat_idle),
+                hub_url=self.settings.hub_url,
             )
         return self._chats
 

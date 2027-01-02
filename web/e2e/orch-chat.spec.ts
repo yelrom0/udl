@@ -159,3 +159,38 @@ test("a person chats, answers what it asks, and keeps the chat across a reload a
 	await expect(inside(other, "Message")).toBeVisible({ timeout: 30_000 });
 	await expect(panel(page)).toBeHidden();
 });
+
+test("a chat that failed says why, and what was said can be sent again", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `failed-${testInfo.workerIndex}`);
+	const words = `is anything stuck? ${testInfo.project.name}`;
+	// (The first turn stops with an error, the second one answers, and the third runs a program
+	// that isn't there: what a harness that isn't installed looked like in 45.64.)
+	await script([
+		{ when: words, steps: [{ fail: "The model is out of credit." }] },
+		{ when: words, steps: [{ say: "Nothing is stuck." }] },
+		{ when: words, steps: [{ shell: ["no-such-harness"] }] },
+	]);
+	await gotoWorkspace(page, "/ui/");
+	await page.getByRole("button", { name: "Chat" }).click();
+	await started(page);
+	const message = inside(page, "Message");
+	await message.fill(words);
+	await message.press("Enter");
+
+	const why = panel(page).getByRole("alert");
+	await expect(why).toContainText("The chat stopped because of an error.");
+	await why.getByText("Details").click();
+	await expect(why.locator("details p")).toContainText("The model is out of credit.");
+	await why.getByRole("button", { name: "Send again" }).click();
+
+	await expect(inside(page, "Transcript")).toContainText("Nothing is stuck.");
+	await expect(why).toBeHidden();
+
+	await message.fill(words);
+	await message.press("Enter");
+	await expect(why).toContainText("no-such-harness isn't installed on udl's own machine.");
+	await why.getByRole("button", { name: "Start a chat elsewhere" }).click();
+	await expect(inside(page, "A new chat")).toBeVisible();
+});

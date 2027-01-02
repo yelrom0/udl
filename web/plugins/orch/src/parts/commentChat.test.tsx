@@ -458,6 +458,39 @@ describe("<CommentChat>", () => {
 		});
 	});
 
+	it("says why a chat failed, and sends the question again with the chosen model", async () => {
+		const failed = {
+			id: "c-old",
+			state: "failed",
+			last_error: "[Errno 2] No such file or directory: 'claude'",
+			events: [{ kind: "said", text: "Explain the above" }],
+		};
+		let started = false;
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat(failed)] };
+			if (name === "orch_chat_start") {
+				started = true;
+				return chat({ id: "c-new" });
+			}
+			return started ? chat({ id: "c-new" }) : chat(failed);
+		});
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("claude isn't installed on udl's own machine.");
+		expect(alert.textContent).toContain("Choose another model above");
+		fireEvent.click(within(alert).getByRole("button", { name: "Send again" }));
+
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_send")?.request).toMatchObject({
+				chat: "c-new",
+				text: "Explain the above",
+			});
+		});
+		await waitFor(() => {
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+	});
+
 	it("stops quietly when unmounted while the source, list or chat is still loading", async () => {
 		const deferred = <T,>() => {
 			let resolve!: (value: T) => void;
