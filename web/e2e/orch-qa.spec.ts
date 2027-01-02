@@ -128,7 +128,7 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 	expect(await note.textContent()).toContain("A decision note");
 });
 
-test("what one agent asks another is apart from what waits for a person (45.41)", async ({
+test("what one agent asks another is under All, apart from what waits for the reader (45.41, 45.55)", async ({
 	page,
 }) => {
 	// (Only an agent's session asks another agent, so udl's answer is given one here.)
@@ -142,6 +142,8 @@ test("what one agent asks another is apart from what waits for a person (45.41)"
 			text: "trial's session failed: No session 'ses_1'.",
 			asked_by: "trial",
 			to: "claude",
+			for_me: false,
+			returned: false,
 			state: "open",
 			task: "29.7",
 			options: [],
@@ -159,7 +161,10 @@ test("what one agent asks another is apart from what waits for a person (45.41)"
 	for (const width of [1280, 360]) {
 		await page.setViewportSize({ width, height: 900 });
 		await gotoWorkspace(page, "/ui/p/orch/questions");
-		const card = page.getByRole("region", { name: "Between agents" });
+		await expect(page.getByText("0 open")).toBeVisible();
+		const card = page.getByRole("region", { name: "Asked of others" });
+		await expect(card).toHaveCount(0);
+		await page.getByRole("button", { name: "All" }).click();
 		await expect(card.getByText("trial waits for an answer from claude")).toBeVisible();
 		await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
 		await expect(page.getByText("0 open")).toBeVisible();
