@@ -15,6 +15,9 @@ leaves it and takes the next queued task (27.7). Answering it (`answer()`) write
 on every task and feature it names and puts the task back at the front of its queue — all of it in
 one write (27.3a's rule: half of it is a question marked answered with nothing to show for it).
 
+`undo()` takes an answer back (45.45): the question is open again, and a correction is said wherever
+the answer was.
+
 `escalate()` passes a question up: to the asker's manager's manager when that one may answer, and
 to the humans at the top. `close()` is for a question nobody answers, with what was done instead.
 """
@@ -33,13 +36,16 @@ from udl.db.records import Record
 from udl.errors import DoesNotExist, InUse, NotAllowed
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import transitions
+from udl.plugins.apps.orch.corrections import in_a_line, with_why
 from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     QUESTION_CLOSED,
+    QUESTION_REOPENED,
     QuestionAnswered,
     QuestionAsked,
     QuestionClosed,
+    QuestionReopened,
 )
 from udl.plugins.apps.orch.models import (
     BLOCKED,
@@ -80,6 +86,7 @@ __all__ = [
     "escalate",
     "reply",
     "route",
+    "undo",
 ]
 
 log = logging.getLogger(__name__)
@@ -238,16 +245,18 @@ async def answer(
     if found.state is not QuestionState.OPEN:
         raise NotAllowed(
             f"{key!r} is already {found.state.value}",
-            hint="A question is answered once; a follow-up is `orch_reply`.",
+            hint="A question is answered once: a follow-up is `orch_reply`, and "
+            "`orch_undo_answer` takes a wrong answer back.",
         )
     who = (by.who if by is not None else "") or "human"
     said = f"{found.key}, answered by {who}: {answer}"
     answered = found.model_copy(
         update={"state": QuestionState.ANSWERED, "answer": answer, "answered_by": who}
     )
+    message = Message(question=found.id, text=answer, author=who)
     also: list[Record] = [
         answered,
-        Message(question=found.id, text=answer, author=who),
+        message,
         *await _decisions(questions, found, text=said, author=who),
     ]
     moved, notes = await _unblocked(questions, found)
@@ -265,9 +274,74 @@ async def answer(
             by=answered.answered_by or "",
             answer=answered.answer or "",
         ),
-        key=f"question.answered:{answered.id}",
+        # (By the message, not the question: after an undo its second answer is news too.)
+        key=f"question.answered:{message.id}",
     )
     return answered
+
+
+async def undo(
+    questions: QuestionRecords,
+    *,
+    project: str,
+    key: str,
+    why: str = "",
+    by: Principal | None = None,
+    clock: Clock | None = None,
+) -> Question:
+    """Take the answer of the question called `key` back (45.45): it is `open` again. Its thread
+    keeps the answer, with a correction behind it, and so do the tasks and features it names. The
+    task it blocked waits on it again when nobody has begun it since — all of it in one write.
+
+    What an agent has done with the answer is not undone: a task in work stays in work, and the
+    correction tells its agent.
+
+    Raises DoesNotExist when there is no such question, and NotAllowed when it is not answered."""
+    found = await _question(questions, project=project, key=key)
+    if found.state is not QuestionState.ANSWERED:
+        raise NotAllowed(
+            f"{key!r} isn't answered: it is {found.state.value}",
+            hint="Only an answer can be taken back.",
+        )
+    who = (by.who if by is not None else "") or "human"
+    mistake = f'the answer "{in_a_line(found.answer or "")}" was a mistake.'
+    opened = found.model_copy(
+        update={
+            "state": QuestionState.OPEN,
+            "answer": None,
+            "answered_by": None,
+            "delivered": False,
+        }
+    )
+    message = Message(
+        question=found.id,
+        text=with_why(f"Correction: {mistake} This question is open again.", why),
+        author=who,
+    )
+    corrected = with_why(
+        f"{found.key}, correction by {who}: {mistake} The question is open again.", why
+    )
+    also: list[Record] = [
+        opened,
+        message,
+        *await _decisions(questions, found, text=corrected, author=who),
+    ]
+    tasks = TaskRecords(questions.records, clock=clock)
+    task = await tasks.task(project, found.task) if found.task is not None else None
+    if found.blocking and task is not None and task.state == QUEUED:
+        moved, note = _blocking(task, opened, asked_by="")
+        await tasks.save_all([moved], also=[*also, note])
+    else:
+        await questions.records.save_all(also)
+    await _told(
+        questions,
+        QUESTION_REOPENED.name,
+        QuestionReopened(
+            project=opened.project, question=opened.key, task=opened.task or "", by=who
+        ),
+        key=f"question.reopened:{message.id}",
+    )
+    return opened
 
 
 async def reply(

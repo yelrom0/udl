@@ -183,7 +183,8 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 	await expect(row).toBeVisible();
 	await row.getByLabel(`Result for ${actionKey}`).fill("Done in the other window");
 	await row.getByRole("button", { name: "Done" }).click();
-	await expect(page.locator(`#${actionKey}`)).toHaveCount(0);
+	// (It stays for a moment with its Undo (45.45), and goes by itself.)
+	await expect(row.getByRole("button", { name: "Undo" })).toBeVisible();
 
 	await expect.poll(toDosThere).toBe(toDosBefore - 1);
 	expect(await questionsThere()).toBe(qaBefore);
@@ -195,10 +196,11 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 		.filter({ has: page.getByRole("link", { name: title }) });
 	await expect(questionRow).toBeVisible();
 	await questionRow.getByRole("button", { name: "Yes" }).click();
-	await expect(beingAsked.getByRole("link", { name: title })).toHaveCount(0);
+	await expect(questionRow.getByRole("button", { name: "Undo" })).toBeVisible();
+	// (It joins the answered ones once its moment with Undo is over.)
 	await expect(
 		page.getByRole("region", { name: "Answered" }).getByRole("link", { name: title }),
-	).toBeVisible();
+	).toBeVisible({ timeout: 15_000 });
 
 	await expect.poll(questionsThere).toBe(qaBefore - 1);
 	expect(await toDosThere()).toBe(toDosBefore - 1);

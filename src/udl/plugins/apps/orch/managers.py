@@ -12,7 +12,7 @@ which of the four it has: `assign`, `answer`, `review` and `plan`. Each is off u
 never another manager's reports:
 
 - `assign` → `orch_assign`, `orch_reorder_queue`, `orch_suggest`
-- `answer` → `orch_answer`
+- `answer` → `orch_answer`, `orch_undo_answer`
 - `review` → `orch_review_task`
 - `plan` → `orch_set_task`, `orch_split_task`
 

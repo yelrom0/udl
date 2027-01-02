@@ -18,4 +18,43 @@
 	.udl-card {
 		@apply card rounded-box border border-base-content/20 bg-base-100 shadow-sm;
 	}
+
+	/* (45.45: a row that was settled lights up, stands for a while, and folds away as it fades.
+	   Without motion it keeps its colour, and goes at once when its time is over.) */
+	.udl-settled {
+		display: grid;
+		grid-template-rows: 1fr;
+		transition:
+			grid-template-rows 0.4s ease,
+			opacity 0.4s ease;
+	}
+	.udl-settled > * {
+		min-height: 0;
+		overflow: hidden;
+	}
+	.udl-settled[data-leaving] {
+		grid-template-rows: 0fr;
+		opacity: 0;
+	}
+	.udl-lit {
+		background-color: color-mix(in oklab, var(--color-success) 12%, var(--color-base-100));
+		animation: udl-light-up 0.9s ease-out;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.udl-settled {
+			transition: none;
+		}
+		.udl-lit {
+			animation: none;
+		}
+	}
+}
+
+@keyframes udl-light-up {
+	from {
+		background-color: var(--color-base-100);
+	}
+	33% {
+		background-color: color-mix(in oklab, var(--color-success) 45%, var(--color-base-100));
+	}
 }

@@ -3,13 +3,17 @@ import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
 import { Elsewhere } from "../elsewhere";
 import { usePageProject, useQuestions } from "../hooks";
-import { waitsForPeople } from "../model";
+import { type Question, waitsForPeople } from "../model";
 import { Page, Said } from "../page";
+import { inPlace, keysAbove, SettledSaid } from "../settled";
 import { Answered, BetweenAgents, OpenQuestions } from "./questions";
 import { useAnswer } from "./useAnswer";
 
 /** What the Q&A page is for, in a line (29.1's screen). */
 const WHAT = "What agents are asking, and what was decided: the blocking ones first.";
+
+/** A question's key, as the settled rows go by it. */
+const keyOf = (one: Question): string => one.key;
 
 /**
  * The questions (29.7): every question an agent asked, the blocking ones pinned on top, the rest
@@ -31,7 +35,7 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 	const questions = page.none ? [] : readQuestions;
 	// (29.3's handler, shared with the inbox: one place decides what answering does. The project
 	// is the page's, else the store's own, from `orch_list_questions`' answer.)
-	const { answering, refused, answer } = useAnswer(
+	const { answering, refused, settled, undoing, told, answer, undo, gone } = useAnswer(
 		ctx,
 		page.project !== "" ? page.project : project,
 		refresh,
@@ -56,9 +60,12 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 		);
 	}
 
-	const open = questions.filter(waitsForPeople);
+	const open = questions.filter((one) => waitsForPeople(one) && !settled.has(one.key));
+	// (What was answered a moment ago stands where it stood, and not yet among the answered.)
+	const shown = inPlace(questions.filter(waitsForPeople), settled, keyOf);
 	const agents = questions.filter((one) => one.state === "open" && !waitsForPeople(one));
-	const done = questions.filter((one) => one.state !== "open");
+	// (udl's list may still call it open: it was answered here.)
+	const done = questions.filter((one) => one.state !== "open" || settled.has(one.key));
 
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
@@ -75,9 +82,23 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 					{refused}
 				</p>
 			)}
-			<OpenQuestions answer={answer} answering={answering} questions={open} />
+			<SettledSaid text={told} />
+			<OpenQuestions
+				answer={(question, choice, byKeyboard) => {
+					answer(question, choice, { above: keysAbove(shown, question.key, keyOf), byKeyboard });
+				}}
+				answering={answering}
+				gone={gone}
+				questions={shown}
+				settled={settled}
+				undo={undo}
+				undoing={undoing}
+			/>
 			<BetweenAgents questions={agents} />
-			<Answered questions={done} />
+			<Answered
+				justNow={done.filter((one) => settled.has(one.key)).length}
+				questions={done.filter((one) => !settled.has(one.key))}
+			/>
 		</Page>
 	);
 };

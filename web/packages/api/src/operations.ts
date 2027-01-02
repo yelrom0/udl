@@ -212,6 +212,8 @@ export const operations = {
 	orch_stop_test: { method: "post", path: "/plugins/orch/stop_test" },
 	orch_suggest: { method: "post", path: "/plugins/orch/suggest" },
 	orch_unassign: { method: "post", path: "/plugins/orch/unassign" },
+	orch_undo_action: { method: "post", path: "/plugins/orch/undo_action" },
+	orch_undo_answer: { method: "post", path: "/plugins/orch/undo_answer" },
 	orch_usage: { method: "post", path: "/plugins/orch/usage" },
 	orch_waiting: { method: "post", path: "/plugins/orch/waiting" },
 	pair_browser: { method: "post", path: "/web/pairing" },

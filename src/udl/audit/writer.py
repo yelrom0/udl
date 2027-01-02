@@ -461,9 +461,16 @@ async def audit_target(
     if key is not None:
         if "feature" in short:
             kind = "feature"
-        elif short in ("finish_action", "drop_action"):
+        elif short in ("finish_action", "drop_action", "undo_action"):
             kind = "action"
-        elif short in ("answer", "reply", "escalate", "close_question", "get_question"):
+        elif short in (
+            "answer",
+            "undo_answer",
+            "reply",
+            "escalate",
+            "close_question",
+            "get_question",
+        ):
             kind = "question"
         else:
             kind = "task"

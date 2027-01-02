@@ -29,6 +29,7 @@ __all__ = [
     "ACTION_DROPPED",
     "ACTION_FINISHED",
     "ACTION_NEEDED",
+    "ACTION_REOPENED",
     "AGENT_IDLE",
     "GATE_ENDED",
     "GATE_STARTED",
@@ -40,12 +41,14 @@ __all__ = [
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
     "QUESTION_CLOSED",
+    "QUESTION_REOPENED",
     "REPORT_WRITTEN",
     "TASK_BLOCKED",
     "TASK_CHANGED",
     "ActionDropped",
     "ActionFinished",
     "ActionNeeded",
+    "ActionReopened",
     "AgentIdle",
     "GateEnded",
     "GateStarted",
@@ -57,6 +60,7 @@ __all__ = [
     "QuestionAnswered",
     "QuestionAsked",
     "QuestionClosed",
+    "QuestionReopened",
     "ReportWritten",
     "TaskBlocked",
     "TaskChanged",
@@ -205,6 +209,19 @@ class QuestionClosed(_Model):
     """Who closed it: an agent's name, or `user:<handle>`."""
 
 
+class QuestionReopened(_Model):
+    """An answer was taken back, so its question is open again (45.45)."""
+
+    project: str
+    """The project the question is in."""
+    question: str
+    """The question, by key."""
+    task: str = ""
+    """The task it was asked in, when it was asked in one."""
+    by: str = ""
+    """Who took it back: an agent's name, or `user:<handle>`."""
+
+
 class ActionFinished(_Model):
     """A person finished an action (28.2, 45.17)."""
 
@@ -225,6 +242,17 @@ class ActionDropped(_Model):
     """The action, by key (`A-1`)."""
     by: str = ""
     """Who dropped it: an agent's name, or `user:<handle>`."""
+
+
+class ActionReopened(_Model):
+    """A finished action turned out not to be done, so it is open again (45.45)."""
+
+    project: str
+    """The project the action is in."""
+    action: str
+    """The action, by key (`A-1`)."""
+    by: str = ""
+    """Who opened it again: an agent's name, or `user:<handle>`."""
 
 
 class ReportWritten(_Model):
@@ -438,6 +466,16 @@ QUESTION_CLOSED: Final = EventType(
 )
 """What orch publishes when a question is closed (28.1, 45.17)."""
 
+QUESTION_REOPENED: Final = EventType(
+    name="orch.question.reopened",
+    data=QuestionReopened,
+    summary="An answer was taken back",
+    example=QuestionReopened(project="udl", question="Q-1", task="28.5", by="user:claude"),
+    subject=lambda event: f"Question {event.question} opened again by {event.by or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when an answer is taken back (45.45)."""
+
 ACTION_FINISHED: Final = EventType(
     name="orch.action.finished",
     data=ActionFinished,
@@ -457,6 +495,16 @@ ACTION_DROPPED: Final = EventType(
     source="orch",
 )
 """What orch publishes when a person's action is dropped (28.2, 45.17)."""
+
+ACTION_REOPENED: Final = EventType(
+    name="orch.action.reopened",
+    data=ActionReopened,
+    summary="A finished action was opened again",
+    example=ActionReopened(project="udl", action="A-1", by="user:claude"),
+    subject=lambda event: f"Action {event.action} opened again by {event.by or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when a finished action is opened again (45.45)."""
 
 REPORT_WRITTEN: Final = EventType(
     name="orch.report.written",

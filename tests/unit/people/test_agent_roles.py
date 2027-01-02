@@ -41,7 +41,7 @@ MANAGER: Final = IMPLEMENTER | frozenset(
 )
 POWERS: Final = {
     "agent-assigns": ("orch_assign", "orch_reorder_queue", "orch_suggest"),
-    "agent-answers": ("orch_answer",),
+    "agent-answers": ("orch_answer", "orch_undo_answer"),
     "agent-reviews": ("orch_review_task",),
     "agent-plans": ("orch_set_task", "orch_split_task"),
     "agent-makes-agents": (

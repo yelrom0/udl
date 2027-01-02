@@ -151,6 +151,7 @@ from udl.plugins.apps.orch.events import (
     ACTION_DROPPED,
     ACTION_FINISHED,
     ACTION_NEEDED,
+    ACTION_REOPENED,
     AGENT_CHANGED,
     AGENT_IDLE,
     GATE_ENDED,
@@ -163,6 +164,7 @@ from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     QUESTION_CLOSED,
+    QUESTION_REOPENED,
     REPORT_WRITTEN,
     TASK_BLOCKED,
     TASK_CHANGED,
@@ -363,6 +365,8 @@ from udl.plugins.apps.orch.models import (
     Tasks,
     Totals,
     UnassignTaskRequest,
+    UndoActionRequest,
+    UndoAnswerRequest,
     Waiting,
     WaitingLine,
     WaitingRequest,
@@ -822,7 +826,7 @@ _AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset(
 )
 _AGENT_POWER_OPS: dict[str, frozenset[str]] = {
     "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
-    "orch.answers": frozenset({"answer"}),
+    "orch.answers": frozenset({"answer", "undo_answer"}),
     "orch.review": frozenset({"review_task"}),
     "orch.plan": frozenset({"set_task", "split_task"}),
     "orch.agents": frozenset({"set_agent", "pause_agent", "resume_agent", "delete_agent"}),
@@ -1787,6 +1791,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "mark_answers_seen": _owner_resource,
     # Questions and human actions take their task's resource, else their project's.
     "answer": _question_resource,
+    "undo_answer": _question_resource,
     "close_question": _question_resource,
     "get_question": _question_resource,
     "reply": _question_resource,
@@ -1794,6 +1799,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "ask": _ask_resource,
     "set_action": _set_action_resource,
     "finish_action": _action_by_key_resource,
+    "undo_action": _action_by_key_resource,
     "drop_action": _action_by_key_resource,
     # Agents.
     "issue_token": _agent_resource,
@@ -2129,10 +2135,12 @@ class Orch(AppPlugin[OrchSettings]):
             QUESTION_ASKED,
             QUESTION_ANSWERED,
             QUESTION_CLOSED,
+            QUESTION_REOPENED,
             REPORT_WRITTEN,
             ACTION_NEEDED,
             ACTION_FINISHED,
             ACTION_DROPPED,
+            ACTION_REOPENED,
             AGENT_LIMITED,
             USAGE_LOW,
             USAGE_OUT,
@@ -2258,6 +2266,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation("finish_action", title="Finish a human action"),
+            cls.operation("undo_action", title="Open a finished human action again"),
             cls.operation(
                 "drop_action",
                 title="Drop a human action",
@@ -2268,6 +2277,11 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "answer",
                 title="Answer a question",
+                hints=OperationHints(permission="decide.answer"),
+            ),
+            cls.operation(
+                "undo_answer",
+                title="Take an answer back",
                 hints=OperationHints(permission="decide.answer"),
             ),
             cls.operation("reply", title="Reply on a question"),
@@ -7874,6 +7888,19 @@ class Orch(AppPlugin[OrchSettings]):
             raise
         return _action(found)
 
+    async def undo_action(self, request: UndoActionRequest) -> Action:
+        """Open a finished action again, because it is not done after all. Its result stays as a
+        note on its task, and a correction is written behind it."""
+        project = await self._project(request.project)
+        found = await acted.undo(
+            acted.ActionRecords(self.records),
+            project=project,
+            key=request.key,
+            why=request.why,
+            by=_principal(),
+        )
+        return _action(found)
+
     async def drop_action(self, request: DropActionRequest) -> Action:
         """Drop something that is not going to be done, with the reason."""
         project = await self._project(request.project)
@@ -7940,16 +7967,7 @@ class Orch(AppPlugin[OrchSettings]):
         An agent answers only what was asked of it (a manager its reports' questions); a person
         answers any."""
         project = await self._project(request.project)
-        who = _caller()
-        if who is not None and who.is_agent:
-            mine = await stored.QuestionRecords(self.records).question(project, request.key)
-            if mine is None:
-                raise DoesNotExist(f"There is no question called {request.key!r} in {project!r}")
-            if mine.to != who.name:
-                raise NotAllowed(
-                    f"{request.key!r} is not yours to answer: it is asked of {mine.to!r}",
-                    hint="A manager answers what its own reports ask it.",
-                )
+        await self._may_answer(project, request.key)
         found = await asked.answer(
             stored.QuestionRecords(self.records),
             project=project,
@@ -7959,6 +7977,39 @@ class Orch(AppPlugin[OrchSettings]):
             clock=self.clock,
         )
         return _question(found)
+
+    async def undo_answer(self, request: UndoAnswerRequest) -> Question:
+        """Take an answer back: the question is open again. The answer stays in its thread and on
+        every task and feature it names, and a correction is written behind it.
+
+        Whoever may answer the question may take its answer back."""
+        project = await self._project(request.project)
+        await self._may_answer(project, request.key)
+        found = await asked.undo(
+            stored.QuestionRecords(self.records),
+            project=project,
+            key=request.key,
+            why=request.why,
+            by=_principal(),
+            clock=self.clock,
+        )
+        return _question(found)
+
+    async def _may_answer(self, project: str, key: str) -> None:
+        """Refuse an agent a question that is not asked of it. A person answers any.
+
+        Raises DoesNotExist when there is no such question, and NotAllowed when it is another's."""
+        who = _caller()
+        if who is None or not who.is_agent:
+            return
+        mine = await stored.QuestionRecords(self.records).question(project, key)
+        if mine is None:
+            raise DoesNotExist(f"There is no question called {key!r} in {project!r}")
+        if mine.to != who.name:
+            raise NotAllowed(
+                f"{key!r} is not yours to answer: it is asked of {mine.to!r}",
+                hint="A manager answers what its own reports ask it.",
+            )
 
     async def reply(self, request: ReplyRequest) -> Message:
         """Add a follow-up to a question's thread, from either side.

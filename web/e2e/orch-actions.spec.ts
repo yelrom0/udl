@@ -109,7 +109,7 @@ test("a to-do can be read, copied and finished from the header's To action (45.2
 
 	await row.getByLabel(`Result for ${key}`).fill("Done by hand");
 	await row.getByRole("button", { name: "Done" }).click();
-	await expect(page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
+	await expect(row.getByRole("button", { name: "Undo" })).toBeVisible();
 	finished = true;
 
 	// (The page takes the to-do away before udl has stored it, so its result may come a moment

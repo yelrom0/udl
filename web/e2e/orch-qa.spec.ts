@@ -4,7 +4,7 @@ import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.7's proof, in a real browser: a question asked while the page is open arrives on the Q&A
- * page, answering it there leaves, and the decision is on the task — read through
+ * page, answering it there says so and then leaves (45.45), and the decision is on the task — read through
  * `orch_get_task`'s notes, and then seen on 29.5's task page, which draws them.
  */
 
@@ -60,15 +60,16 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 		pinned.getByRole("link", { name: "Should a question's answer be a note on the task?" }),
 	).toBeVisible();
 
-	// (Answering it is one click, as on the inbox: the page reads again, so it goes at once.)
+	// (Answering it is one click: it isn't blocking any more at once, and its row says so.)
 	await pinned.getByRole("button", { name: "A decision note" }).click();
 	await expect(page.getByRole("region", { name: "Blocking" })).toHaveCount(0);
 
-	// (And it is in the answered card, with what was decided: the row for this question, since a
+	// (Then it is in the answered card, with what was decided: the row for this question, since a
 	// retry's earlier question is answered too and has the same shape.)
 	const answered = page.getByRole("region", { name: "Answered" });
 	const row = answered.locator("li").filter({ has: page.getByRole("link", { name: key }) });
-	await expect(row).toBeVisible();
+	await expect(page.locator(`#${key}`)).toContainText("Answered: A decision note");
+	await expect(row).toBeVisible({ timeout: 15_000 });
 	await expect(row.getByText("A decision note")).toBeVisible();
 
 	// (udl has the answer, not just the page.)

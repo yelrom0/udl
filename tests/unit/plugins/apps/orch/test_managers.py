@@ -71,7 +71,7 @@ def test_each_power_switches_on_its_operations() -> None:
     assert switched_on(ManagerPowers(assign=True)) == frozenset(
         {"orch_assign", "orch_reorder_queue", "orch_suggest"}
     )
-    assert switched_on(ManagerPowers(answer=True)) == frozenset({"orch_answer"})
+    assert switched_on(ManagerPowers(answer=True)) == frozenset({"orch_answer", "orch_undo_answer"})
     assert switched_on(ManagerPowers(review=True)) == frozenset({"orch_review_task"})
     assert switched_on(ManagerPowers(plan=True)) == frozenset({"orch_set_task", "orch_split_task"})
 
@@ -84,6 +84,7 @@ def test_all_four_switch_on_all_of_them() -> None:
             "orch_reorder_queue",
             "orch_suggest",
             "orch_answer",
+            "orch_undo_answer",
             "orch_review_task",
             "orch_set_task",
             "orch_split_task",

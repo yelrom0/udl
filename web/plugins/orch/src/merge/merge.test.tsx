@@ -8,10 +8,10 @@
  * then calls `orch_merge` with the head the row was listed at; a refusal is said, not swallowed.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type MergeList, type MergeRow, mergeListOf, type PullThread } from "../model";
+import { type Action, type MergeList, type MergeRow, mergeListOf, type PullThread } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
@@ -88,6 +88,13 @@ function again(fake: ReturnType<typeof draw>): () => Promise<void> {
 		await fake.ctx.call("orch_inbox", {});
 	};
 }
+
+/** The Done button of the to-do called `key`. */
+const doneOf = (key: string): HTMLElement =>
+	within(document.getElementById(key) as HTMLElement).getByRole("button", { name: "Done" });
+
+/** What the screen reader's line says now. */
+const told = (): (string | null)[] => screen.getAllByRole("status").map((one) => one.textContent);
 
 describe("Ready to merge (29.8)", () => {
 	it("says what is ready, numbered, and the auto merge's state", () => {
@@ -477,7 +484,7 @@ describe("To action (29.8)", () => {
 		});
 	});
 
-	it("takes the finished to-do out at once, before the list is read again", async () => {
+	it("says a finished to-do is done at once, before the list is read again, with Undo (45.45)", async () => {
 		const fake = draw();
 		let release = (): void => {};
 		const held = new Promise<void>((done) => {
@@ -495,9 +502,184 @@ describe("To action (29.8)", () => {
 		await waitFor(() => {
 			expect(screen.queryByLabelText("Result for A-1")).toBeNull();
 		});
-		expect(screen.getByText("Nothing needs a person.")).toBeTruthy();
+		expect(document.getElementById("A-1")?.textContent).toContain("Done");
+		expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+		expect(told()).toContain("A-1 is done. Undo is available.");
 		release();
 		await waitFor(() => expect(refresh).toHaveBeenCalled());
+	});
+
+	it("keeps the done row in its place when the list no longer has it, until its time is over (45.45)", async () => {
+		const fake = draw();
+		const three = ["A-1", "A-2", "A-3"].map((key) => ({ ...ACTION, key, title: key }));
+		const page = (actions: readonly Action[]) => (
+			<Actions actions={actions} ctx={fake.ctx} project="udl" refresh={async () => {}} />
+		);
+		const view = render(page(three));
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		try {
+			fireEvent.change(screen.getByLabelText("Result for A-2"), { target: { value: "Sent" } });
+			await act(async () => {
+				fireEvent.click(doneOf("A-2"), { detail: 1 });
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			view.rerender(page(three.filter((one) => one.key !== "A-2")));
+
+			const ids = (): string[] =>
+				[...document.querySelectorAll("li[id^='A-']")].map((one) => one.id);
+			expect(ids()).toEqual(["A-1", "A-2", "A-3"]);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(10_000);
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(ids()).toEqual(["A-1", "A-3"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("opens it again with the text that was typed (45.45)", async () => {
+		const fake = draw();
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "Sent it." } });
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+		const box = await screen.findByLabelText<HTMLTextAreaElement>("Result for A-1");
+		expect(box.value).toBe("Sent it.");
+		expect(fake.calls.find((one) => one.name === "orch_undo_action")?.request).toEqual({
+			project: "udl",
+			key: "A-1",
+		});
+		expect(told()).toContain("A-1 is open again.");
+	});
+
+	it("says what taking it back was refused with, and keeps the row (45.45)", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_undo_action") {
+				throw new Error("A-1 isn't done: it is dropped");
+			}
+			return {} as JsonObject;
+		});
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "Sent it." } });
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+		await waitFor(() => {
+			expect(screen.queryByRole("alert")?.textContent).toContain("it is dropped");
+		});
+		expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+	});
+
+	it.each([
+		"orch_finish_action",
+		"orch_undo_action",
+	])("says nothing of %s in another project that was opened meanwhile (45.45)", async (slow) => {
+		let answer = (): void => {};
+		const fake = fakeCtx(async (name) => {
+			if (name === slow) {
+				await new Promise<void>((done) => {
+					answer = done;
+				});
+			}
+			return {} as JsonObject;
+		});
+		const page = (project: string, actions: readonly Action[]) => (
+			<Actions actions={actions} ctx={fake.ctx} project={project} refresh={async () => {}} />
+		);
+		const other = { ...ACTION, key: "A-7", title: "Something else" };
+		const view = render(page("udl", [ACTION]));
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "Sent." } });
+		fireEvent.click(doneOf("A-1"), { detail: 1 });
+		if (slow === "orch_undo_action") {
+			fireEvent.click(await screen.findByRole("button", { name: "Undo" }), { detail: 1 });
+		}
+
+		view.rerender(page("media", [other]));
+		await act(async () => {
+			answer();
+		});
+
+		expect(document.getElementById("A-1")).toBeNull();
+		expect(document.getElementById("A-7")).toBeTruthy();
+		expect(told().join("")).toBe("");
+	});
+
+	it.each([
+		"orch_finish_action",
+		"orch_undo_action",
+	])("keeps a late refusal of %s out of another project (45.45)", async (slow) => {
+		let refuse = (): void => {};
+		const fake = fakeCtx(async (name) => {
+			if (name === slow) {
+				await new Promise<void>((_, no) => {
+					refuse = () => no(new Error("not yours"));
+				});
+			}
+			return {} as JsonObject;
+		});
+		const page = (project: string) => (
+			<Actions actions={[ACTION]} ctx={fake.ctx} project={project} refresh={async () => {}} />
+		);
+		const view = render(page("udl"));
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "Sent." } });
+		fireEvent.click(doneOf("A-1"), { detail: 1 });
+		if (slow === "orch_undo_action") {
+			fireEvent.click(await screen.findByRole("button", { name: "Undo" }), { detail: 1 });
+		}
+
+		view.rerender(page("media"));
+		await act(async () => {
+			refuse();
+		});
+
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("leaves another project without the last one's refusal (45.45)", async () => {
+		const fake = fakeCtx(() => {
+			throw new Error("only a person finishes this");
+		});
+		const page = (project: string) => (
+			<Actions actions={[ACTION]} ctx={fake.ctx} project={project} refresh={async () => {}} />
+		);
+		const view = render(page("udl"));
+		fireEvent.change(screen.getByLabelText("Result for A-1"), { target: { value: "Sent." } });
+		fireEvent.click(doneOf("A-1"), { detail: 1 });
+		await screen.findByRole("alert");
+
+		view.rerender(page("media"));
+
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("finishes two at once, each with its own button (45.45)", async () => {
+		const release = new Map<string, () => void>();
+		const fake = fakeCtx(
+			(name, request) =>
+				new Promise<JsonObject>((done) => {
+					expect(name).toBe("orch_finish_action");
+					release.set(String(request.key), () => done({}));
+				}),
+		);
+		const two = [ACTION, { ...ACTION, key: "A-2", title: "Another" }];
+		render(<Actions actions={two} ctx={fake.ctx} project="udl" refresh={async () => {}} />);
+		for (const key of ["A-1", "A-2"]) {
+			fireEvent.change(screen.getByLabelText(`Result for ${key}`), { target: { value: "x" } });
+			fireEvent.click(doneOf(key), { detail: 1 });
+		}
+		expect(screen.getAllByRole("button", { name: "Finishing…" })).toHaveLength(2);
+
+		await act(async () => {
+			release.get("A-1")?.();
+		});
+
+		expect(await screen.findByRole("button", { name: "Undo" })).toBeTruthy();
+		expect(screen.getAllByRole("button", { name: "Finishing…" })).toHaveLength(1);
 	});
 
 	it("takes nothing when the result box is empty", () => {
