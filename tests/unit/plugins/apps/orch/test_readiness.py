@@ -167,6 +167,56 @@ def test_an_approve_line_never_overrides_an_open_item() -> None:
     assert not clean(verdict)
 
 
+BESIDE = "**Nit: `comments.tsx` kept its own copy of `draftKey`.**"
+"""An item whose status stands beside it, in bold of its own (#276's review)."""
+
+
+@pytest.mark.parametrize("between", [" ", "  ", " - ", " \u2013 ", " \u2014 ", ": ", " \u2192 "])
+def test_a_bold_status_beside_a_bold_item_is_its_status(between: str) -> None:
+    verdict = parse_review(f"- {BESIDE}{between}**FIXED.** It's still fixed after this rebase.")
+    assert verdict.items == [
+        ReviewItem(
+            text="Nit: `comments.tsx` kept its own copy of `draftKey`.",
+            status=ReviewStatus.FIXED,
+        )
+    ]
+    assert clean(verdict)
+
+
+@pytest.mark.parametrize(
+    ("words", "status"),
+    [
+        ("NOT FIXED.", ReviewStatus.NOT_FIXED),
+        ("PARTIALLY FIXED", ReviewStatus.PARTIALLY_FIXED),
+        ("STILL OPEN", ReviewStatus.OPEN),
+    ],
+)
+def test_a_status_beside_an_item_that_is_not_done_keeps_it_open(
+    words: str, status: ReviewStatus
+) -> None:
+    verdict = parse_review(f"2. {BESIDE} **{words}** It is still there.")
+    assert [(item.number, item.status) for item in verdict.items] == [("2", status)]
+    assert not clean(verdict)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- **Nit:** the width was **fixed** at 20 px.",
+        "- **Nit: the width** fixed at 20 px reads badly.",
+        "- **Nit: the width** **fixes nothing** here.",
+        "- **Nit: the width** **fixed-width** reads badly.",
+        "- **Nit: the width** **fixed at 20 px** reads badly.",
+        "- **Nit: `x`** was **not** **fixed**.",
+        "- **Nit: `x`** is **still to be** **FIXED** here.",
+    ],
+)
+def test_a_word_like_a_status_further_on_is_not_one(line: str) -> None:
+    verdict = parse_review(line)
+    assert [item.status for item in verdict.items] == [ReviewStatus.OPEN]
+    assert not clean(verdict)
+
+
 def test_a_status_udl_does_not_know_is_open() -> None:
     body = """| # | Item | Status |
 | - | ---- | ------ |
