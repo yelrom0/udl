@@ -15,6 +15,7 @@ an instruction: a session that reads one is told so by its own prompt (the card'
 """
 
 # System Imports
+from collections.abc import Sequence
 from typing import Final
 
 # Package Imports
@@ -22,6 +23,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 # Local Imports
 from udl.automations.events import EventType
+from udl.core.contracts import PermissionService
+from udl.db.models import JsonObject
 from udl.db.records import Name
 
 __all__ = [
@@ -221,6 +224,8 @@ class ChatStarted(_Model):
 
     chat: str
     """The chat (its id)."""
+    owner: str = ""
+    """Whose it is (`user:<handle>`)."""
     runner: str = ""
     """The harness it is in."""
 
@@ -243,6 +248,8 @@ class ChatAnswered(_Model):
 
     chat: str
     """The chat (its id)."""
+    owner: str = ""
+    """Whose it is (`user:<handle>`)."""
     turn: int = 0
     """The turn it answered."""
 
@@ -252,6 +259,8 @@ class ChatFailed(_Model):
 
     chat: str
     """The chat (its id)."""
+    owner: str = ""
+    """Whose it is (`user:<handle>`)."""
     why: str = ""
     """What went wrong, as udl could see it (never a secret)."""
 
@@ -261,6 +270,8 @@ class ChatEnded(_Model):
 
     chat: str
     """The chat (its id)."""
+    owner: str = ""
+    """Whose it is (`user:<handle>`)."""
 
 
 class ChatPermission(_Model):
@@ -268,10 +279,23 @@ class ChatPermission(_Model):
 
     chat: str
     """The chat (its id)."""
+    owner: str = ""
+    """Whose it is (`user:<handle>`)."""
     permission: str = ""
     """What it asked (its id)."""
     tool: str = ""
     """The tool it wants to use."""
+
+
+async def of_the_chat_s_person(
+    _service: PermissionService, events: Sequence[JsonObject]
+) -> Sequence[bool]:
+    """Which events of a chat the caller may see: those of a chat they may open (45.57)."""
+    from udl.people.principals import current_principal
+    from udl.plugins.apps.orch.plugin import opens_chat  # (it reads what publishes these)
+
+    who = current_principal.get()
+    return [opens_chat(str(one.get("owner", "")), str(one.get("chat", "")), who) for one in events]
 
 
 CHAT_STARTED: Final = EventType(
@@ -281,6 +305,7 @@ CHAT_STARTED: Final = EventType(
     example=ChatStarted(chat="0b9a1f8e", runner="claude-code"),
     subject=lambda event: f"a chat started ({event.runner})",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes when a chat starts (27.11)."""
 
@@ -291,6 +316,7 @@ CHAT_EVENT: Final = EventType(
     example=ChatEvent(chat="0b9a1f8e", owner="user:claude", turn=1, kind="text_delta"),
     subject=lambda event: f"{event.owner}'s chat: {event.kind}",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes for each thing a chat's harness says (27.11's live stream)."""
 
@@ -301,6 +327,7 @@ CHAT_ANSWERED: Final = EventType(
     example=ChatAnswered(chat="0b9a1f8e", turn=1),
     subject=lambda event: f"a chat answered (turn {event.turn})",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes when a chat answers (27.11)."""
 
@@ -311,6 +338,7 @@ CHAT_FAILED: Final = EventType(
     example=ChatFailed(chat="0b9a1f8e", why="its harness"),
     subject=lambda event: f"a chat failed: {event.why}",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes when a chat's harness failed (27.11)."""
 
@@ -321,6 +349,7 @@ CHAT_ENDED: Final = EventType(
     example=ChatEnded(chat="0b9a1f8e"),
     subject=lambda event: f"a chat ended ({event.chat})",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes when a chat ends (27.11)."""
 
@@ -331,5 +360,6 @@ CHAT_PERMISSION: Final = EventType(
     example=ChatPermission(chat="0b9a1f8e", permission="7c1e", tool="Bash"),
     subject=lambda event: f"a chat asks to use {event.tool}",
     source="orch",
+    seen_by=of_the_chat_s_person,
 )
 """What orch publishes when a chat's harness asks a permission (27.11)."""

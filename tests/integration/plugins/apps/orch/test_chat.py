@@ -53,6 +53,7 @@ from udl.plugins.apps.orch.chat import (
     PermissionAnswer,
     chat_secret_ref,
 )
+from udl.plugins.apps.orch.models import ChatPermissionState
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Chat,
@@ -678,6 +679,35 @@ async def test_nobody_answering_in_time_is_a_denial(service: UDLService) -> None
 
     assert answer.behavior == "deny"
     assert "10 minutes" in answer.message
+    # (It is closed as well: the chat and the bell no longer say that it waits.)
+    assert await ChatRecords(records).pending(chat.id) is None
+    [asked] = await ChatRecords(records).permissions(chat.id)
+    assert asked.state is ChatPermissionState.DENIED
+    assert asked.message == answer.message
+    assert asked.owner == "user:owner"
+
+
+async def test_a_chat_that_ends_while_it_asks_leaves_nothing_that_waits(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    chats = Chats(
+        service=service,
+        records=records,
+        events=AppEvents(service.bus, "orch", []),
+        harnesses=Harnesses(service),
+        clock=FakeClock(),
+    )
+    chat = await records.save(Chat(owner="user:owner", runner="fake"))
+    asking = asyncio.create_task(chats.ask(chat, AskPermissionRequest(tool_name="Bash")))
+    assert await pending_of(service, chat) is not None
+
+    await records.save(chat.model_copy(update={"state": SessionState.ENDED}))
+    answer = await asyncio.wait_for(asking, timeout=10)
+
+    assert answer.behavior == "deny"
+    assert answer.message == "That chat has ended."
+    assert await ChatRecords(records).pending(chat.id) is None
 
 
 async def test_an_agent_s_token_cannot_start_a_chat(service: UDLService) -> None:
@@ -896,7 +926,7 @@ async def test_deleting_a_chat_forgets_its_transcript(service: UDLService) -> No
 # ---------------------------------------------------------------------------------------------
 
 
-async def pending_of(service: UDLService, chat: ChatInfo) -> ChatPermission | None:
+async def pending_of(service: UDLService, chat: ChatInfo | Chat) -> ChatPermission | None:
     """What `chat`'s harness is waiting on (as the records hold it, once it has asked)."""
     for _ in range(200):
         found = await ChatRecords(AppRecords(service.db)).pending(chat.id)

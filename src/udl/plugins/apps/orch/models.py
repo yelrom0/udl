@@ -258,6 +258,9 @@ GateArg = Annotated[str, StringConstraints(min_length=1)]
 Key = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=40)]
 """A feature's or a task's key within its project (`F-<n>`, `22`, `22.4`)."""
 
+UNNAMED_CHAT: Final = "A chat"
+"""What a chat is called until its person says something in it."""
+
 SPEC_MAX: Final = 100_000
 """What a task's or a feature's spec may be (characters). Named for the refusal that says it."""
 
@@ -2581,19 +2584,21 @@ class WaitingRequest(_Model):
 
 class WaitingLine(_Model):
     """One thing that waits on the person, in a workspace (45.17): a question asked of people,
-    an action due, a pull ready to merge, or an unseen answer to a mention (66.2)."""
+    an action due, a pull ready to merge, an unseen answer to a mention (66.2), or a chat of
+    theirs that asks whether it may use a tool (45.57)."""
 
-    kind: Literal["question", "action", "merge", "answer"]
-    """Which list it is from: an open question, a To action item, a pull Ready to merge, or an
-    unseen mention answer."""
+    kind: Literal["question", "action", "merge", "answer", "permission"]
+    """Which list it is from: an open question, a To action item, a pull Ready to merge, an
+    unseen mention answer, or a chat's permission."""
     key: Key
-    """Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull)."""
+    """Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull), or the chat's
+    id."""
     title: Title
     """What it is, in a line."""
-    project: Name
-    """The project it is in."""
+    project: Name | None = None
+    """The project it is in (None: a chat that is about none)."""
     blocking: bool = False
-    """Whether it blocks an agent (a blocking question)."""
+    """Whether it blocks an agent (a blocking question) or a chat (a permission)."""
     since: AwareDatetime | None = None
     """When it began to wait: asked, added, or moved to ready."""
     task: Key | None = None

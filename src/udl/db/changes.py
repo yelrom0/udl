@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 from weakref import WeakKeyDictionary
@@ -114,7 +114,8 @@ class ChangeKind:
     """One record kind a page draws: its kind, the permission to hear of it, and its resource.
 
     `plugin` is the plugin whose generated pages follow it (udl's own for core records).
-    `own` marks a person's own record: only they (and a hub admin) hear of it.
+    `own` marks a person's own record: only they (and a hub admin) hear of it, and `private`
+    one that is told to them alone: what waits for them, or news about them (45.57).
     `workspace_only` marks a kind whose resource is always `workspace` (no record read needed
     to work it out)."""
 
@@ -123,6 +124,7 @@ class ChangeKind:
     resource: ResourceOf
     plugin: str = "udl"
     own: bool = False
+    private: bool = False
     workspace_only: bool = False
 
 
@@ -196,6 +198,7 @@ DRAWN: Final[dict[str, ChangeKind]] = {
     "oauth_grant": ChangeKind("oauth_grant", "people.read", _own, own=True),
     "person_preference": ChangeKind("person_preference", "people.read", _own, own=True),
     "access_token": ChangeKind("access_token", "people.read", _own, own=True),
+    "access_notice": ChangeKind("access_notice", "people.read", _own, own=True, private=True),
 }
 """The record kinds udl's own pages draw, and what a notice about one says."""
 
@@ -209,7 +212,6 @@ ANNOUNCED: Final[dict[str, ChangeKind]] = {
 
 
 UNDRAWN: Final[dict[str, str]] = {
-    "access_notice": "a person's own access notices; no page follows them live",
     "audit_accepted_key": "hub audit keys; no page follows them live",
     "audit_checkpoint": "hub audit internals; no page follows them live",
     "audit_content": "hub audit content; no page follows it live",
@@ -222,7 +224,6 @@ UNDRAWN: Final[dict[str, str]] = {
     "lease": "a runtime's own lease; no page draws it",
     "orch_agent_token": "an agent's secret token; never announced",
     "orch_chat": "a person's own chat; its transcript is on the chat's own event stream",
-    "orch_chat_permission": "a chat's permission prompt; it is on the chat's own event stream",
     "orch_chat_token": "a chat's secret token; never announced",
     "orch_counter": "an internal project counter; no page draws it",
     "orch_found_test": "a running test's scratch record; no page draws it",
@@ -255,14 +256,7 @@ def _declared(registry: PluginRegistry | None) -> dict[str, ChangeKind]:
         declared: Sequence[ChangeKind] = method()
         for value in declared:
             plugin = value.plugin if value.plugin != "udl" else info.name
-            found[value.kind] = ChangeKind(
-                value.kind,
-                value.permission,
-                value.resource,
-                plugin=plugin,
-                own=value.own,
-                workspace_only=value.workspace_only,
-            )
+            found[value.kind] = replace(value, plugin=plugin)
     return found
 
 

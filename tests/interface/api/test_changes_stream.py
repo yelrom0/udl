@@ -32,6 +32,8 @@ from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.people.policy import Statement
 from udl.people.records import (
+    AccessNotice,
+    AccessNoticeKind,
     CustomRole,
     Membership,
     PersonSession,
@@ -42,7 +44,7 @@ from udl.people.records import (
 )
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.records import Counter, Project, Task
+from udl.plugins.apps.orch.records import Chat, ChatPermission, Counter, Project, Task
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import APPS, DATABASES
 
@@ -444,6 +446,53 @@ async def test_a_person_hears_their_own_session_and_token_only(
     ]
     assert [one["event"] for one in alice_heard] == ["udl.changed", "udl.changed"]
     assert bob_heard == []
+
+
+async def test_news_and_a_waiting_chat_are_heard_by_whom_they_are_for_alone(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    """(45.57: in whichever workspace they are, and not even a hub admin hears of another's.)"""
+    app, hub = hub_app
+    await hub.upsert_record(Workspace(name="acme"))
+    people: dict[str, User] = {}
+    for handle in ("alice", "bob", "root"):
+        people[handle] = await hub.upsert_record(
+            User(
+                handle=handle,
+                display_name=handle.title(),
+                email=f"{handle}@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=handle == "root",
+            )
+        )
+        for workspace in ("default", "acme"):
+            await hub.upsert_record(Membership(user=handle, workspace=workspace, role=Role.MEMBER))
+    tokens = [await token_for(hub, handle) for handle in people]
+    # (The harness's services share one manager, which is named after the one that is made last.)
+    await app.state.workspace_services.get("acme")
+    default = await app.state.workspace_services.get("default")
+
+    async def happen() -> None:
+        await hub.upsert_record(
+            AccessNotice(
+                user_id=people["alice"].id,
+                what=AccessNoticeKind.ROLE_CHANGED,
+                workspace="default",
+                by="root",
+            )
+        )
+        chat = await default.db.upsert_record(Chat(owner="user:alice", runner="claude-code"))
+        await default.db.upsert_record(ChatPermission(chat=chat.id, owner=chat.owner, tool="Bash"))
+
+    alice, bob, root = await listen_many(
+        app, tokens, happen, counts=[2, None, None], workspaces=["acme", "acme", "acme"]
+    )
+    assert sorted((one["data"]["workspace"], one["data"]["kind"]) for one in alice) == [
+        ("default", "orch_chat_permission"),
+        ("hub:", "access_notice"),
+    ]
+    assert bob == []
+    assert root == []
 
 
 async def test_a_right_taken_away_stops_notices_after_the_cache_expires(
