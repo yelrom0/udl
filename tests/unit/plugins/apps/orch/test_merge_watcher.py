@@ -198,6 +198,22 @@ async def test_a_person_s_merge_on_github_is_done_at_once_too(service: UDLServic
     assert found.state == DONE
 
 
+async def test_a_merge_on_github_finishes_a_task_that_was_still_in_progress(
+    service: UDLService,
+) -> None:
+    """45.60: whoever merges on GitHub doesn't mark the task ready in udl first."""
+    tasks = TaskRecords(AppRecords(service.db))
+    ready = await tasks.task("udl", "F-1.1")
+    assert ready is not None
+    await tasks.move(ready, IN_PROGRESS, by=Principal(kind="human", name="yelrom0"))
+
+    await (await app_of(service)).pull_happened(merged_event(), PULL, service=service)
+
+    found = await tasks.task("udl", "F-1.1")
+    assert found is not None
+    assert found.state == DONE
+
+
 async def test_a_closed_pull_sends_the_task_back_with_its_comment(service: UDLService) -> None:
     await (await app_of(service)).pull_happened(closed_event(), PULL, service=service)
 

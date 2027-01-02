@@ -13,7 +13,7 @@ these tests register a fake `github` app that answers both (the real integration
 
 # System Imports
 import asyncio
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +36,6 @@ from udl.core.service import UDLService
 from udl.db.records import RecordQuery
 from udl.errors import (
     ConfigError,
-    DatabaseError,
     DoesNotExist,
     NotAllowed,
     PluginError,
@@ -176,6 +175,8 @@ class FakeGitHub(AppPlugin[AppSettings]):
         """A pull number `get_pull` refuses with a plugin error (the others answer)."""
         self.refuses: bool = False
         """Whether GitHub refuses every merge."""
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
+        """What somebody else does while GitHub merges."""
 
     @classmethod
     def operations(cls) -> list[Any]:
@@ -211,6 +212,8 @@ class FakeGitHub(AppPlugin[AppSettings]):
         if self.refuses:
             raise PluginError("GitHub says no")
         self.merged.append(request)
+        if self.meanwhile is not None:
+            await self.meanwhile()
         return MergeResult(sha=request.sha)
 
 
@@ -847,19 +850,35 @@ async def test_a_refused_merge_leaves_the_task_where_it_was(service: UDLService)
     assert found.state == IN_PROGRESS
 
 
-async def test_a_plan_that_cannot_follow_a_merge_says_the_pull_is_merged(
-    service: UDLService, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("state", [OPEN, QUEUED, IN_PROGRESS])
+async def test_a_merge_that_github_refuses_leaves_the_task_where_it_was(
+    service: UDLService, state: str
 ) -> None:
-    async def failing(*_: object, **__: object) -> list[Task]:
-        raise DatabaseError("The 'workspace' database failed: disk full")
+    """A task is ready because its pull is merged, not because somebody tried."""
+    await in_state(service, "F-1.1", state)
+    (await github_of(service)).refuses = True
 
-    monkeypatch.setattr("udl.plugins.apps.orch.plugin.after_merge", failing)
+    with pytest.raises(PluginError, match="GitHub says no"):
+        await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
+
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    assert found.state == state
+
+
+async def test_a_plan_that_cannot_follow_a_merge_says_the_pull_is_merged(
+    service: UDLService,
+) -> None:
+    async def blocked() -> None:
+        await in_state(service, "F-1.1", BLOCKED)
+
+    (await github_of(service)).meanwhile = blocked
 
     with pytest.raises(UDLError, match="yelrom0/udl#1 is merged on GitHub") as e:
         await merged(service, key="F-1.1", confirm="yelrom0/udl#1")
 
     assert HEAD[:7] in str(e.value)
-    assert "disk full" in str(e.value)
+    assert "blocked" in str(e.value)
     assert "orch_move_task" in (e.value.hint or "")
     assert [one.number for one in (await github_of(service)).merged] == [1]
 

@@ -30,6 +30,8 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
     OPEN,
+    QUEUED,
+    READY,
     Key,
     MergeRow,
     NoteKind,
@@ -147,7 +149,8 @@ async def after_merge(
     clock: Clock | None = None,
 ) -> list[Task]:
     """`key` merged: its task moves to `merged`, and to `done` at once when the merge was a
-    review (`reviewed`) and nothing follows the base (`promoted` is False).
+    review (`reviewed`) and nothing follows the base (`promoted` is False). One that was only
+    behind (still open, queued or in progress) is ready first: its pull is merged, so it was.
 
     Every task stacked on it is told, in a `system` note, to rebase onto the base and push again,
     and every action waiting `after` it is `now`. Answers with the tasks that changed: the merged
@@ -161,6 +164,10 @@ async def after_merge(
         # so the notes and the rebase prompts are written once.)
         return [found]
     notes = NoteRecords(records)
+    if found.state in (OPEN, QUEUED):
+        found = await tasks.move(found, IN_PROGRESS, by=_actor(by))
+    if found.state == IN_PROGRESS:
+        found = await tasks.move(found, READY, by=_actor(by))
     moved = await tasks.move(found, MERGED, by=_actor(by))
     done = reviewed and not promoted
     if done:

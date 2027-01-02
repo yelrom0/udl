@@ -9036,19 +9036,13 @@ class Orch(AppPlugin[OrchSettings]):
                 f"Merging {expected} is confirmed by confirm={expected}",
                 hint=f"Say which pull it is: confirm={expected}.",
             )
-        # (Nothing is merged on GitHub that udl then can't call merged, 45.60: the pull may be
-        # merged by every rule there is, so a task that is only behind is ready.)
+        # (Nothing is merged on GitHub that udl then can't call merged, 45.60. A task that is only
+        # behind catches up once GitHub merged it, in `after_merge`.)
         if task.state in (BLOCKED, CANCELLED, MOVED):
             raise NotAllowed(
                 f"{request.key!r} is {task.state}, so its pull is not merged",
                 hint="Move it back to work first (`orch_move_task`), then merge.",
             )
-        tasks = stored.TaskRecords(self.records, clock=self.clock)
-        by_udl = Principal(kind="system", name=_by_name(who))
-        if task.state in (OPEN, QUEUED):
-            task = await tasks.move(task, IN_PROGRESS, by=by_udl)
-        if task.state == IN_PROGRESS:
-            task = await tasks.move(task, READY, by=by_udl)
         return await self._merge_now(
             service,
             project=project,
