@@ -11,12 +11,17 @@ signed-in session's cookie), revalidated by ETag.
 """
 
 # System Imports
+import asyncio
 import json
+import threading
+from collections import Counter
+from collections.abc import Generator
 from pathlib import Path
 from typing import Final
 
 # Package Imports
-from pydantic import SecretStr
+import pytest
+from pydantic import BaseModel, JsonValue, SecretStr
 
 # Local Imports
 from support.actions import with_chores
@@ -25,7 +30,9 @@ from support.integrations import FakeIntegration
 from support.interfaces import Harness
 from support.operations import service_operations
 from udl.config import APISettings, WebSettings
-from udl.core.operations import resolved_view, route
+from udl.core import schemas
+from udl.core.operations import json_schema, resolved_view, route
+from udl.interfaces.web import app as web_app
 from udl.interfaces.web.generated import UDL, GeneratedPlugin, GeneratedUI, generated
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.plugins.integrations.base import ConnectMethod
@@ -416,3 +423,84 @@ def test_the_json_is_the_same_twice(tmp_path: Path) -> None:
     assert ui_of(harness).model_dump_json(by_alias=True) == ui_of(harness).model_dump_json(
         by_alias=True
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# What it costs (45.63)
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def drawn(monkeypatch: pytest.MonkeyPatch) -> Generator[Counter[type[BaseModel]]]:
+    """How often each model's schema is drawn, from a udl that has drawn none yet."""
+    counted: Counter[type[BaseModel]] = Counter()
+
+    def counting(model: type[BaseModel]) -> dict[str, JsonValue]:
+        counted[model] += 1
+        return json_schema(model)
+
+    monkeypatch.setattr(schemas, "json_schema", counting)
+    schemas.model_schema.cache_clear()
+    yield counted
+    schemas.model_schema.cache_clear()
+
+
+async def test_a_later_load_draws_no_schema_again(
+    tmp_path: Path, drawn: Counter[type[BaseModel]]
+) -> None:
+    async with client_for(with_chores(Harness(tmp_path))) as client:
+        first = await client.get("/ui/generated.json")
+        once = drawn.total()
+        again = await client.get("/ui/generated.json")
+
+    assert once > 100
+    assert drawn.total() == once
+    assert again.content == first.content
+
+
+async def test_loads_at_the_same_moment_draw_each_schema_once(
+    tmp_path: Path, drawn: Counter[type[BaseModel]]
+) -> None:
+    # (After an update every open browser comes back at once.)
+    async with client_for(with_chores(Harness(tmp_path))) as client:
+        answers = await asyncio.gather(*(client.get("/ui/generated.json") for _ in range(4)))
+
+    assert {answer.status_code for answer in answers} == {200}
+    assert set(drawn.values()) == {1}
+
+
+async def test_others_are_answered_while_it_is_drawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawing, finish = threading.Event(), threading.Event()
+
+    def slow(*args: object) -> GeneratedUI:
+        drawing.set()
+        assert finish.wait(10), "nobody else was answered meanwhile"
+        return GeneratedUI()
+
+    monkeypatch.setattr(web_app, "generated", slow)
+    async with client_for(Harness(tmp_path)) as client:
+        load = asyncio.create_task(client.get("/ui/generated.json"))
+        assert await asyncio.to_thread(drawing.wait, 10)
+        other = await client.get("/ui/plugins.json")
+        waiting = not load.done()
+        finish.set()
+        answer = await load
+
+    assert other.status_code == 200
+    assert waiting
+    assert answer.status_code == 200
+
+
+async def test_a_plugin_added_later_shows_on_the_next_load(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+
+    async with client_for(harness) as client:
+        before = await client.get("/ui/generated.json")
+        with_chores(harness)
+        after = await client.get("/ui/generated.json")
+
+    assert "chores" not in [plugin["name"] for plugin in before.json()["plugins"]]
+    assert "chores" in [plugin["name"] for plugin in after.json()["plugins"]]
+    assert after.headers["ETag"] != before.headers["ETag"]
