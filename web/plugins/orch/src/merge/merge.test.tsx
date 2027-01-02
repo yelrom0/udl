@@ -11,13 +11,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	type Action,
-	type MergeList,
-	type MergeRow,
-	mergeListOf,
-	type PullThread,
-} from "../model";
+import { type Action, type MergeList, type MergeRow, mergeListOf, type PullThread } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
