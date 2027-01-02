@@ -12,6 +12,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { MergeList, MergeRow } from "../model";
 import { workspaceHref } from "../workspace";
+import { Threads } from "./threads";
 
 /** What the page is given: the list, the project, and what it does with a merge. */
 export interface MergeProps {
@@ -33,6 +34,9 @@ function Key({ kind, name }: { readonly kind: string; readonly name: string }) {
 
 /** One pull, in full: its chip, its title, its checks and the bot's word, and its task. */
 function Row({
+	ctx,
+	project,
+	refresh,
 	row,
 	mergeable,
 	busy,
@@ -40,6 +44,9 @@ function Row({
 	onMerge,
 	id,
 }: {
+	ctx: UIContext;
+	project: string;
+	refresh(): Promise<void>;
 	readonly row: MergeRow;
 	/** Whether this row may be merged (only `ready` rows are). */
 	readonly mergeable: boolean;
@@ -105,6 +112,7 @@ function Row({
 					{busy ? "Merging…" : "Merge"}
 				</button>
 			)}
+			<Threads ctx={ctx} project={project} refresh={refresh} row={row} />
 		</li>
 	);
 }
@@ -163,6 +171,9 @@ export function Merge({ ctx, merge, project, refresh }: MergeProps) {
 			<ul className="flex flex-col">
 				{rows.map((row) => (
 					<Row
+						ctx={ctx}
+						project={project}
+						refresh={refresh}
 						busy={merging !== null}
 						failed={failed === row.task}
 						key={`${row.task}-${row.number}`}

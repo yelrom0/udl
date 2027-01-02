@@ -218,6 +218,7 @@ from udl.plugins.apps.orch.models import (
     BlockRequest,
     CheckGuardImageRequest,
     CloseQuestionRequest,
+    CloseThreadRequest,
     DayProgress,
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -311,6 +312,7 @@ from udl.plugins.apps.orch.models import (
     PromotionRequest,
     PrStatusRequest,
     PullReader,
+    PullThread,
     PushGuard,
     PushRequest,
     PushResult,
@@ -367,7 +369,7 @@ from udl.plugins.apps.orch.models import (
     as_shape,
     default_repo_guards,
 )
-from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
+from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady, Thread
 from udl.plugins.apps.orch.readiness import readiness as assess
 from udl.plugins.apps.orch.records import (
     UsageAlert,
@@ -517,6 +519,28 @@ def _by_name(who: principals.Principal | None) -> str:
     if person is not None and person.is_agent:
         return person.name
     return _by(who).name
+
+
+def _may_merge(
+    project: stored.Project, task: stored.Task, who: principals.Principal | None
+) -> bool:
+    """Whether the merge of `task`'s pull by `who` would be an auto merge (28.7: by the project's
+    merger). Raises NotAllowed when it isn't theirs to merge at all: a person's it is, and an
+    agent's where the project says so, or as its merger."""
+    if who is None or not who.is_agent:
+        return False
+    if project.auto_merge and project.merger is not None and who.name == project.merger:
+        return True
+    if not project.auto_merge and project.merge == MergePolicy.AGENT and task.assignee == who.name:
+        return False
+    raise NotAllowed(
+        f"{task.key!r} is not {who.name}'s to merge",
+        hint=(
+            "A person merges a ready pull, unless the project's merge is `agent` and the "
+            "caller is the task's own assignee, or it is the project's merger and auto "
+            "merge is on."
+        ),
+    )
 
 
 def _listed(keys: Sequence[str]) -> str:
@@ -787,6 +811,7 @@ _AGENT_WORK_OPS: frozenset[str] = frozenset(
         "stop_test",
         "ready",
         "merge",
+        "close_thread",
         "reports",
     }
 )
@@ -1691,6 +1716,7 @@ _PROJECT_OPERATIONS: Final = (
     "ready",
     "merge_list",
     "merge",
+    "close_thread",
     "promotion",
     "set_auto_merge",
     "delete_repo",
@@ -1735,6 +1761,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "move_task": _key_task_resource,
     "split_task": _key_task_resource,
     "merge": _key_task_resource,
+    "close_thread": _key_task_resource,
     "pr_status": _key_task_resource,
     "push": _key_task_resource,
     "readiness": _key_task_resource,
@@ -2319,6 +2346,13 @@ class Orch(AppPlugin[OrchSettings]):
                 # table cannot know which agent that is: the operation itself decides who may
                 # merge — a person, the assignee where `merge = agent`, or the project's merger.)
                 hints=OperationHints(destructive=True, open_world=True, permission="decide.merge"),
+            ),
+            cls.operation(
+                "close_thread",
+                title="Close a review thread of a task's pull",
+                # (Whoever may merge the pull may say that what was asked of it is done, 45.61:
+                # the operation decides who that is, as it does for `merge`.)
+                hints=OperationHints(open_world=True, permission="decide.merge"),
             ),
             cls.operation(
                 "promotion",
@@ -8836,6 +8870,7 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         repo, number = ref
         blockers: list[str] = []
+        threads: list[PullThread] = []
         if task.state not in (MERGED, DONE) and service is not None and known is not None:
             try:
                 request: dict[str, object] = {
@@ -8848,7 +8883,8 @@ class Orch(AppPlugin[OrchSettings]):
                     request["account"] = account
                 detail = await service.call("github_get_pull", request)
                 pull = Pull.model_validate(detail.model_dump())
-                blockers = self._judged(task, pull, known, reviews).blockers
+                judged = self._judged(task, pull, known, reviews)
+                blockers, threads = judged.blockers, judged.threads
             except (DoesNotExist, PluginError, UDLError, ValidationError) as error:
                 # (That row's blocker: one pull udl cannot read does not hide the others.)
                 blockers = [f"its pull could not be read: {error}"]
@@ -8895,10 +8931,50 @@ class Orch(AppPlugin[OrchSettings]):
             state=task.state,
             needs=list(task.needs),
             blockers=blockers,
+            threads=threads,
             hold=task.hold is not None,
             since=task.updated_at,
             followed=[one.key for one in tasks if task.key in one.needs],
         )
+
+    async def close_thread(self, request: CloseThreadRequest, *, service: UDLService) -> PullThread:
+        """Close a finished review thread of the pull of the task `key` (GitHub: resolve it). A
+        repository may want every one closed before it merges. One that nobody answered is closed
+        only with a `reply`, which is written in it first, so every closed thread says what became
+        of it. Whoever may merge the pull may close its threads."""
+        project = await self._project(request.project)
+        found = await stored.ProjectRecords(self.records).project(project)
+        if found is None:
+            raise DoesNotExist(f"There is no project called {project!r}")
+        task = await stored.TaskRecords(self.records).task(project, request.key)
+        if task is None:
+            raise DoesNotExist(f"There is no task called {request.key!r} in {project!r}")
+        _may_merge(found, task, principals.current_principal.get())
+        link = await self._pull_url(project, request.key)
+        ref = pull_ref(link)
+        if ref is None:
+            raise NotAllowed(
+                f"{request.key!r} has no review thread to close: it has no pull",
+                hint="Link its pull first, then ask again.",
+            )
+        repo, number = ref
+        asked: dict[str, object] = {
+            "repo": repo,
+            "number": number,
+            "thread": request.thread,
+            "reply": request.reply or None,
+        }
+        account = await self._repo_account(service, project, repo)
+        if account is not None:
+            asked["account"] = account
+        # (udl's own call on the caller's behalf, as a merge is: an agent that merges its own
+        # pull is not given GitHub's operations.)
+        calling = principals.current_principal.set(None)
+        try:
+            closed = await service.call("github_close_thread", asked)
+        finally:
+            principals.current_principal.reset(calling)
+        return Thread.model_validate(closed.model_dump()).shown()
 
     async def merge(self, request: MergeRequest, *, service: UDLService) -> Merged:
         """Merge the pull of the task `key` (28.3), once more against its current head: it must be
@@ -8920,34 +8996,8 @@ class Orch(AppPlugin[OrchSettings]):
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        from udl.people.principals import current_principal
-
-        who = current_principal.get()
-        auto = (
-            found.auto_merge
-            and found.merger is not None
-            and who is not None
-            and who.is_agent
-            and who.name == found.merger
-        )
-        if (
-            who is not None
-            and who.is_agent
-            and not auto
-            and not (
-                not found.auto_merge
-                and found.merge == MergePolicy.AGENT
-                and task.assignee == who.name
-            )
-        ):
-            raise NotAllowed(
-                f"{request.key!r} is not {who.name}'s to merge",
-                hint=(
-                    "A person merges a ready pull, unless the project's merge is `agent` and the "
-                    "caller is the task's own assignee, or it is the project's merger and auto "
-                    "merge is on."
-                ),
-            )
+        who = principals.current_principal.get()
+        auto = _may_merge(found, task, who)
         if auto and task.assignee == found.merger and not found.review_bot:
             # (Nobody reviews the reviewer: with no bot to say whether its own pull is good, the
             # merger's own task waits for a person, 28.7.)

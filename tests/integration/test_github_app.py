@@ -29,7 +29,7 @@ from udl.plugins.integrations.base import AccountStatus as Status
 from udl.plugins.integrations.github import app as github_app
 from udl.plugins.integrations.github.app import GitHubAppCredentials, convert_manifest
 from udl.plugins.integrations.github.client import GitHubClient, app_permissions, new_client
-from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail
+from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail, ReviewThread
 from udl.plugins.registry import INTEGRATIONS
 
 REPO = "acme/widgets"
@@ -550,6 +550,35 @@ async def test_the_annotations_of_failed_checks_are_read_at_once(
     ]
 
 
+async def test_an_app_closes_a_review_thread_with_the_rights_github_wants_for_it(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    opened = fake.review_comment("This leaks")
+
+    closed = await service.call(
+        "github_close_thread",
+        {
+            "account": "github:work",
+            "repo": REPO,
+            "number": 7,
+            "thread": fake.thread_id(opened),
+            "reply": "It is closed now.",
+        },
+    )
+
+    assert isinstance(closed, ReviewThread)
+    assert closed.closed
+    assert fake.closed_threads == {fake.thread_id(opened)}
+    # (Each token may do what its call needs, and no more.)
+    asked = [one["permissions"] for one in fake.token_requests]
+    assert {"pull_requests": "read"} in asked
+    assert {"contents": "write", "pull_requests": "write"} in asked
+
+
 def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused() -> None:
 
     assert app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
@@ -608,6 +637,9 @@ async def test_every_public_github_client_call_has_a_permission(
         "add_comment": ("acme/widgets", 7, "body"),
         "list_review_comments": ("acme/widgets", 7),
         "rerun_failed_jobs": ("acme/widgets", 1),
+        "review_threads": ("acme/widgets", 7),
+        "answer_review_comment": ("acme/widgets", 7, 8700, "body"),
+        "close_thread": ("acme/widgets", "PRRT_8700"),
     }
     for name, method in inspect.getmembers(client, inspect.iscoroutinefunction):
         if name.startswith("_") or name in {"paginate", "token"}:

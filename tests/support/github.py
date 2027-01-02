@@ -127,15 +127,21 @@ def comment_body(comment_id: int, text: str, *, login: str = "human") -> GhComme
 
 
 def review_comment_body(
-    comment_id: int, text: str, *, path: str = "src/app.py", line: int | None = 42
+    comment_id: int,
+    text: str,
+    *,
+    path: str = "src/app.py",
+    line: int | None = 42,
+    login: str = "human",
+    reply_to: int | None = None,
 ) -> GhReviewComment:
     """A comment on a line of a pull request's diff."""
     return GhReviewComment(
-        **comment_body(comment_id, text).model_dump(),
+        **comment_body(comment_id, text, login=login).model_dump(),
         path=path,
         line=line,
         commit_id="abc1234",
-        in_reply_to_id=None,
+        in_reply_to_id=reply_to,
     )
 
 
@@ -242,6 +248,16 @@ class FakeGitHub:
         default_factory=dict[str, list[GhReviewComment]]
     )
     """The diff comments of each pull, by "owner/name#number"."""
+    closed_threads: set[str] = field(default_factory=set[str])
+    """The review threads that are closed, by id (`thread_id()`)."""
+    outdated_threads: set[str] = field(default_factory=set[str])
+    """The review threads whose lines changed since, by id."""
+    threads_hold: bool = False
+    """Whether a pull merges only when its review threads are closed (a repository's own rule)."""
+    threads_stay: bool = False
+    """Whether GitHub refuses to close a review thread."""
+    graphql_errors: list[JsonObject] = field(default_factory=list[JsonObject])
+    """What every GraphQL answer says went wrong (GitHub says it in a 200)."""
     reviews: dict[str, list[JsonObject]] = field(default_factory=dict[str, list[JsonObject]])
     """The reviews of each pull, by "owner/name#number"."""
     checks: dict[str, list[GhCheckRun]] = field(default_factory=dict[str, list[GhCheckRun]])
@@ -398,13 +414,26 @@ class FakeGitHub:
         number: int = 7,
         path: str = "src/app.py",
         line: int | None = 42,
+        login: str = "human",
+        reply_to: int | None = None,
     ) -> GhReviewComment:
-        """Put a comment on a line of a pull's diff."""
+        """Put a comment on a line of a pull's diff: a thread of its own, or an answer in the one
+        `reply_to` opened."""
         found = review_comment_body(
-            8000 + len(self.review_comments.get(_key(repo, number), [])), text, path=path, line=line
+            8000 + 100 * number + len(self.review_comments.get(_key(repo, number), [])),
+            text,
+            path=path,
+            line=line,
+            login=login,
+            reply_to=reply_to,
         )
         self.review_comments.setdefault(_key(repo, number), []).append(found)
         return found
+
+    @staticmethod
+    def thread_id(opened: GhReviewComment) -> str:
+        """The id of the review thread that `opened` opened."""
+        return f"PRRT_{opened.id}"
 
     def set_checks(self, sha: str, *runs: GhCheckRun, repo: str = "acme/widgets") -> None:
         """Set the check runs of a commit."""
@@ -572,6 +601,12 @@ class FakeGitHub:
                     self._review_comments,
                     methods=["GET"],
                 ),
+                Route(
+                    "/repos/{owner}/{repo}/pulls/{number:int}/comments/{comment:int}/replies",
+                    self._reply_on_a_line,
+                    methods=["POST"],
+                ),
+                Route("/graphql", self._graphql, methods=["POST"]),
                 Route(
                     "/repos/{owner}/{repo}/pulls/{number:int}/reviews",
                     self._reviews,
@@ -845,7 +880,16 @@ class FakeGitHub:
             self.pulls[repo] = [
                 pull if item.number == pull.number else item for item in self.pulls[repo]
             ]
+        if self._held(repo, pull):
+            pull = pull.model_copy(update={"mergeable_state": "blocked"})
         return self._answer(request, 200, _json(pull))
+
+    def _held(self, repo: str, pull: GhPull) -> bool:
+        """Whether an open review thread keeps `pull` from being merged."""
+        return self.threads_hold and any(
+            note.in_reply_to_id is None and self.thread_id(note) not in self.closed_threads
+            for note in self.review_comments.get(_key(repo, pull.number), [])
+        )
 
     async def _merge(self, request: Request) -> Response:
         repo = self._name(request)
@@ -859,6 +903,10 @@ class FakeGitHub:
             )
         if pull.merged:
             return self._answer(request, 405, {"message": "Pull Request is not mergeable"})
+        if self._held(repo, pull):
+            return self._answer(
+                request, 405, {"message": "A conversation must be resolved before merging"}
+            )
         self.merge(repo=repo, number=number)
         return self._answer(
             request,
@@ -988,6 +1036,112 @@ class FakeGitHub:
         number = int(request.path_params["number"])
         found = self.review_comments.get(_key(repo, number), [])
         return self._page(request, [_json(note) for note in found])
+
+    async def _reply_on_a_line(self, request: Request) -> Response:
+        repo = self._name(request)
+        number = int(request.path_params["number"])
+        opened = next(
+            (
+                note
+                for note in self.review_comments.get(_key(repo, number), [])
+                if note.id == int(request.path_params["comment"])
+            ),
+            None,
+        )
+        body = await self._read(request)
+        if opened is None:
+            return self._answer(request, 404, {"message": "Not Found"})
+        found = self.review_comment(
+            _text(body, "body"),
+            repo=repo,
+            number=number,
+            path=opened.path,
+            line=opened.line,
+            login=self.login,
+            reply_to=opened.id,
+        )
+        return self._answer(request, 201, _json(found))
+
+    async def _graphql(self, request: Request) -> Response:
+        """The two GraphQL calls udl makes: a pull's review threads (a page at a time), and
+        closing one. What goes wrong is said in a 200, as GitHub does."""
+        body = await self._read(request)
+        query = _text(body, "query")
+        given = body.get("variables")
+        assert isinstance(given, dict)
+        if self.graphql_errors:
+            return self._answer(request, 200, {"data": None, "errors": list(self.graphql_errors)})
+        if "resolveReviewThread" in query:
+            return self._close_thread(request, str(given["thread"]))
+        key = _key(f"{given['owner']}/{given['name']}", int(str(given["number"])))
+        notes = self.review_comments.get(key, [])
+        opened = [note for note in notes if note.in_reply_to_id is None]
+        start = int(str(given.get("after") or 0))
+        page = opened[start : start + self.page_size]
+        end = start + len(page)
+        return self._answer(
+            request,
+            200,
+            {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "reviewThreads": {
+                                "pageInfo": {
+                                    "hasNextPage": end < len(opened),
+                                    "endCursor": str(end),
+                                },
+                                "nodes": [self._thread(note, notes) for note in page],
+                            }
+                        }
+                    }
+                }
+            },
+        )
+
+    def _thread(self, opened: GhReviewComment, notes: list[GhReviewComment]) -> JsonObject:
+        """A review thread as GraphQL sends it."""
+        found = self.thread_id(opened)
+        outdated = found in self.outdated_threads
+        said = [note for note in notes if opened.id in (note.id, note.in_reply_to_id)]
+        return {
+            "id": found,
+            "isResolved": found in self.closed_threads,
+            "isOutdated": outdated,
+            "path": opened.path,
+            "line": None if outdated else opened.line,
+            "originalLine": opened.line,
+            "comments": {
+                "nodes": [
+                    {
+                        "databaseId": note.id,
+                        "author": _graphql_author(note.user.login),
+                        "body": note.body,
+                        "url": note.html_url,
+                    }
+                    for note in said
+                ]
+            },
+        }
+
+    def _close_thread(self, request: Request, thread: str) -> Response:
+        """Close a thread, where the token may: an app's needs to write contents as well."""
+        token = self.installation_tokens.get(request.headers.get("Authorization", "")[7:])
+        may = token is None or (
+            token[2].get("contents") == "write" and token[2].get("pull_requests") == "write"
+        )
+        if self.threads_stay or not may:
+            refused: JsonObject = {
+                "type": "FORBIDDEN",
+                "message": "Resource not accessible by integration",
+            }
+            return self._answer(request, 200, {"data": None, "errors": [refused]})
+        self.closed_threads.add(thread)
+        return self._answer(
+            request,
+            200,
+            {"data": {"resolveReviewThread": {"thread": {"id": thread, "isResolved": True}}}},
+        )
 
     async def _reviews(self, request: Request) -> Response:
         repo = self._name(request)
@@ -1153,6 +1307,12 @@ def _json(
     """A model as GitHub sends it (the wire format udl's models read)."""
     body: JsonObject = model.model_dump(mode="json")
     return body
+
+
+def _graphql_author(login: str) -> JsonObject:
+    """Who wrote something, as GraphQL says it: a bot's login without its "[bot]"."""
+    name = login.removesuffix("[bot]")
+    return {"__typename": "User" if name == login else "Bot", "login": name}
 
 
 def _text(body: JsonObject, name: str) -> str:

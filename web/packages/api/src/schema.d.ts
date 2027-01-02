@@ -1667,6 +1667,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/close_thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a finished review thread of a pull request (GitHub: resolve it). Every closed
+         * @description Close a finished review thread of a pull request (GitHub: resolve it). Every closed
+         *     thread says what became of it, so one nobody answered is closed only with a `reply`.
+         *     Closing a closed one changes nothing.
+         */
+        post: operations["github_close_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/comment": {
         parameters: {
             query?: never;
@@ -2406,6 +2428,29 @@ export interface paths {
          *     An agent closes only what was asked of it; a person closes any.
          */
         post: operations["orch_close_question"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/close_thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a finished review thread of the pull of the task `key` (GitHub: resolve it). A
+         * @description Close a finished review thread of the pull of the task `key` (GitHub: resolve it). A
+         *     repository may want every one closed before it merges. One that nobody answered is closed
+         *     only with a `reply`, which is written in it first, so every closed thread says what became
+         *     of it. Whoever may merge the pull may close its threads.
+         */
+        post: operations["orch_close_thread"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7305,6 +7350,31 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * CloseThreadRequest
+         * @description Closing a finished review thread of a task's pull (45.61).
+         */
+        CloseThreadRequest: {
+            /**
+             * Key
+             * @description The task whose pull it is on.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Reply
+             * Format: markdown
+             * @description What became of it, written in it first (needed when nobody answered it yet).
+             * @default
+             */
+            reply: string;
+            /**
+             * Thread
+             * @description The thread, by id (`orch_readiness` and `orch_merge_list` give the open ones).
+             */
+            thread: string;
+        };
+        /**
          * CommentInfo
          * @description A comment on a pull request.
          */
@@ -9610,6 +9680,37 @@ export interface components {
              * @description The installations, own account and organisations.
              */
             installations?: components["schemas"]["GitHubInstallation"][];
+        };
+        /**
+         * GithubCloseThreadRequest
+         * @description Close a review thread of a pull request.
+         */
+        GithubCloseThreadRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Number
+             * @description Its number.
+             */
+            number: number;
+            /**
+             * Reply
+             * @description What became of it, written in it first (needed when nobody answered it yet).
+             */
+            reply?: string | null;
+            /**
+             * Repo
+             * @description The repository (owner/name), one of the account's.
+             */
+            repo: string;
+            /**
+             * Thread
+             * @description The thread, by id (`github_get_pull` gives a pull's `threads`).
+             */
+            thread: string;
         };
         /**
          * GithubCommentRequest
@@ -12131,6 +12232,11 @@ export interface components {
              */
             task: string;
             /**
+             * Threads
+             * @description Its pull's review threads that are open.
+             */
+            threads?: components["schemas"]["PullThread"][];
+            /**
              * Title
              * @description What it is, in a line.
              */
@@ -13629,6 +13735,11 @@ export interface components {
              */
             state: string;
             /**
+             * Threads
+             * @description The threads those comments are in (None: GitHub would not say).
+             */
+            threads?: components["schemas"]["ReviewThread"][] | null;
+            /**
              * Title
              * @description Its title.
              */
@@ -13751,6 +13862,73 @@ export interface components {
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
+        /**
+         * PullThread
+         * @description A review thread of a task's pull (45.61): what somebody said on a line of its diff, and
+         *     what became of it. A repository may want every one closed before the pull merges.
+         */
+        PullThread: {
+            /**
+             * Answer
+             * Format: markdown
+             * @description What that answer says (its beginning, when it is long).
+             * @default
+             */
+            answer: string;
+            /**
+             * Answered By
+             * @description Who answered last (empty: nobody, and then it is closed only with a reply).
+             * @default
+             */
+            answered_by: string;
+            /**
+             * Author
+             * @description Who opened it.
+             * @default
+             */
+            author: string;
+            /**
+             * Closed
+             * @description Whether it is closed (GitHub says resolved).
+             * @default false
+             */
+            closed: boolean;
+            /**
+             * Id
+             * @description Its id, which `orch_close_thread` takes.
+             */
+            id: string;
+            /**
+             * Line
+             * @description The line it is on (None: the whole file).
+             */
+            line?: number | null;
+            /**
+             * Outdated
+             * @description Whether its lines changed since it was opened.
+             * @default false
+             */
+            outdated: boolean;
+            /**
+             * Path
+             * @description The file it is on.
+             * @default
+             */
+            path: string;
+            /**
+             * Text
+             * Format: markdown
+             * @description What they said (its beginning, when it is long).
+             * @default
+             */
+            text: string;
+            /**
+             * Url
+             * @description Its page on GitHub.
+             * @default
+             */
+            url: string;
+        };
         /**
          * PushGuard
          * @description One guard of a task's last push, as its page shows it.
@@ -14097,6 +14275,11 @@ export interface components {
              * @description Whether it may be merged now.
              */
             ready: boolean;
+            /**
+             * Threads
+             * @description The pull's review threads that are open (`orch_close_thread` closes one).
+             */
+            threads?: components["schemas"]["PullThread"][];
             /**
              * Waited
              * @description How long the answer waited for GitHub's checks and the review bot, in seconds (0: it did
@@ -14811,6 +14994,71 @@ export interface components {
          * @enum {string}
          */
         ReviewStatus: "open" | "fixed" | "partially_fixed" | "not_fixed" | "new_issue";
+        /**
+         * ReviewThread
+         * @description A thread on a line of a pull request's diff: what somebody said there, and what became of
+         *     it. GitHub may be told not to merge a pull while one is open.
+         */
+        ReviewThread: {
+            /**
+             * Answer
+             * @description What that answer says.
+             */
+            answer?: string | null;
+            /**
+             * Answered By
+             * @description Who answered last, other than its author (empty: nobody).
+             * @default
+             */
+            answered_by: string;
+            /**
+             * Author
+             * @description Who opened it.
+             * @default
+             */
+            author: string;
+            /**
+             * Body
+             * Format: markdown
+             * @description What they said.
+             * @default
+             */
+            body: string;
+            /**
+             * Closed
+             * @description Whether it is closed (GitHub says resolved).
+             * @default false
+             */
+            closed: boolean;
+            /**
+             * Html Url
+             * @description Its page on GitHub.
+             * @default
+             */
+            html_url: string;
+            /**
+             * Id
+             * @description Its id.
+             */
+            id: string;
+            /**
+             * Line
+             * @description The line it is on, or was opened on when that one is gone (None: the whole file).
+             */
+            line?: number | null;
+            /**
+             * Outdated
+             * @description Whether its lines changed since it was opened.
+             * @default false
+             */
+            outdated: boolean;
+            /**
+             * Path
+             * @description The file it is on.
+             * @default
+             */
+            path: string;
+        };
         /**
          * Reviewed
          * @description A review, as `orch_review_task` answers with it.
@@ -25944,6 +26192,84 @@ export interface operations {
             };
         };
     };
+    github_close_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubCloseThreadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewThread"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_comment: {
         parameters: {
             query?: never;
@@ -28464,6 +28790,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Question"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_close_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloseThreadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullThread"];
                 };
             };
             /** @description Bad Request */

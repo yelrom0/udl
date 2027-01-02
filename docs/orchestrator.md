@@ -291,6 +291,14 @@ A pull may be merged when all of these hold, and `udl orch readiness --key 12.1`
 
 A held task is ready but not merged: built now, merged later.
 
+A repository may want every **review thread** closed before a pull merges, and GitHub then only says
+"blocked". Readiness names the open ones: "GitHub says it is blocked: 2 review threads are open
+(`src/a.py:12`, `web/b.tsx:40`)". Ready to merge shows each under its pull, with who said what, what
+was answered, and **Close**; `udl orch close-thread --key 12.1 --thread <id>` is the same. A thread
+nobody answered is closed only with a few words on what became of it (`--reply`), which are written
+in it first. Whoever may merge the pull may close its threads. A repository that doesn't ask for
+closed threads isn't held up by them.
+
 When a failed required check says the bot may not create pull requests, readiness names udl's own
 app bot (`<slug>[bot]`) in `allowed_bots`; add `allowed_bots: '<slug>[bot]'` under
 `jobs.<job>.steps[].with` in the workflow on GitHub.

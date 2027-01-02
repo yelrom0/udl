@@ -42,7 +42,7 @@ from udl.clock import Clock, pause
 
 # Local Imports
 from udl.core.markdown import Markdown
-from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, ReauthRequired, UDLError
 from udl.http import HttpClientFactory
 from udl.plugins.integrations.base import (
     Account,
@@ -104,6 +104,7 @@ from udl.plugins.integrations.github.models import (
     GhRepo,
     GhReview,
     GhReviewComment,
+    GhReviewThread,
     GhTree,
 )
 
@@ -472,6 +473,69 @@ class ReviewInfo(_Model):
         )
 
 
+class ReviewThread(_Model):
+    """A thread on a line of a pull request's diff: what somebody said there, and what became of
+    it. GitHub may be told not to merge a pull while one is open."""
+
+    id: str
+    """Its id."""
+    path: str = ""
+    """The file it is on."""
+    line: int | None = None
+    """The line it is on, or was opened on when that one is gone (None: the whole file)."""
+    closed: bool = False
+    """Whether it is closed (GitHub says resolved)."""
+    outdated: bool = False
+    """Whether its lines changed since it was opened."""
+    author: str = ""
+    """Who opened it."""
+    body: Markdown = ""
+    """What they said."""
+    answered_by: str = ""
+    """Who answered last, other than its author (empty: nobody)."""
+    answer: Markdown | None = None
+    """What that answer says."""
+    html_url: str = ""
+    """Its page on GitHub."""
+
+    @classmethod
+    def of(cls, thread: GhReviewThread) -> ReviewThread:
+        opened = thread.comments[0] if thread.comments else None
+        author = opened.login if opened is not None else ""
+        answers = [note for note in thread.comments[1:] if note.login != author]
+        return cls(
+            id=thread.id,
+            path=thread.path,
+            line=thread.at_line,
+            closed=thread.closed,
+            outdated=thread.outdated,
+            author=author,
+            body=opened.body if opened is not None else "",
+            answered_by=answers[-1].login if answers else "",
+            answer=answers[-1].body if answers else None,
+            html_url=opened.url if opened is not None else "",
+        )
+
+    @property
+    def where(self) -> str:
+        """The file and line it is on, as `path:line`."""
+        return self.path if self.line is None else f"{self.path}:{self.line}"
+
+
+async def _threads_of(
+    client: GitHubClient, repo: str, number: int, *, notes: asyncio.Task[list[GhReviewComment]]
+) -> list[ReviewThread] | None:
+    """A pull's review threads, asked for only when something was said on its diff; None when
+    GitHub won't give them (the pull is read all the same)."""
+    if not await notes:
+        return []
+    try:
+        return [ReviewThread.of(one) for one in await client.review_threads(repo, number)]
+    except UDLError as error:
+        log.info("%s#%d: its review threads could not be read: %s", repo, number, error)
+        return None
+
+
 class PullDetail(PullInfo):
     """A pull request, with what its page shows."""
 
@@ -493,6 +557,8 @@ class PullDetail(PullInfo):
     """The comments on its conversation."""
     review_comments: list[ReviewCommentInfo] = Field(default_factory=list[ReviewCommentInfo])
     """The comments on its diff."""
+    threads: list[ReviewThread] | None = None
+    """The threads those comments are in (None: GitHub would not say)."""
     reviews: list[ReviewInfo] = Field(default_factory=list[ReviewInfo])
     """Its reviews."""
 
@@ -723,6 +789,19 @@ class CommentRequest(_Model):
     """What to say."""
 
 
+class CloseThreadRequest(_Model):
+    """Close a review thread of a pull request."""
+
+    repo: str
+    """The repository (owner/name), one of the account's."""
+    number: int = Field(ge=1)
+    """Its number."""
+    thread: str = Field(min_length=1)
+    """The thread, by id (`github_get_pull` gives a pull's `threads`)."""
+    reply: Markdown | None = None
+    """What became of it, written in it first (needed when nobody answered it yet)."""
+
+
 class RerunRequest(_Model):
     """Run a pull request's failed checks again."""
 
@@ -761,7 +840,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
 
     name = "github"
     title = "GitHub"
-    summary = "Pull requests: list them, read one, open one, comment, rerun its checks, merge it."
+    summary = (
+        "Pull requests: list them, read one, open one, comment, close its review threads, rerun "
+        "its checks, merge it."
+    )
     settings_model = GitHubSettings
     account_model = GitHubOptions
     connect = (ConnectMethod.APP, ConnectMethod.TOKENS)
@@ -1283,6 +1365,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 commenting = asked.create_task(client.list_comments(repo, number))
                 noting = asked.create_task(client.list_review_comments(repo, number))
                 reviewing = asked.create_task(client.list_reviews(repo, number))
+                threading = asked.create_task(_threads_of(client, repo, number, notes=noting))
         except ExceptionGroup as failed:
             # (The others were stopped; what went wrong is the first's, as udl's own error.)
             raise failed.exceptions[0] from None
@@ -1297,6 +1380,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             checks=checking.result(),
             comments=[CommentInfo.of(note) for note in commenting.result()],
             review_comments=[ReviewCommentInfo.on_a_line(note) for note in noting.result()],
+            threads=threading.result(),
             reviews=[ReviewInfo.of(one) for one in reviewing.result()],
         )
 
@@ -1436,6 +1520,59 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             return CommentInfo.of(await client.add_comment(repo, request.number, request.body))
         finally:
             self.kept.forget(account.ref, repo, request.number)
+
+    @integration_operation(
+        "close_thread",
+        title="Close a review thread",
+        hints=OperationHints(open_world=True, resource=account_resource),
+        ui=UISpec(group="Pulls", order=4),
+    )
+    async def close_thread(
+        self, account: AccountHandle[GitHubOptions], request: CloseThreadRequest
+    ) -> ReviewThread:
+        """Close a finished review thread of a pull request (GitHub: resolve it). Every closed
+        thread says what became of it, so one nobody answered is closed only with a `reply`.
+        Closing a closed one changes nothing."""
+        client = await self._client(account)
+        repo = _wanted(account.options, request.repo)
+        which = f"{repo}#{request.number}"
+        # (GitHub closes whatever thread it is given an id of, in any repository the token may
+        # write: that it is this pull's is checked here.)
+        found = next(
+            (
+                one
+                for one in await client.review_threads(repo, request.number)
+                if one.id == request.thread
+            ),
+            None,
+        )
+        if found is None:
+            raise DoesNotExist(
+                f"{which} has no review thread {request.thread!r}",
+                hint="`github_get_pull` gives the pull's threads with their ids.",
+            )
+        thread = ReviewThread.of(found)
+        if thread.closed:
+            return thread
+        reply = (request.reply or "").strip()
+        if not reply and not thread.answered_by:
+            raise NotAllowed(
+                f"nobody answered the review thread at {thread.where} of {which}",
+                hint="Say in `reply` what became of it: it is written there, then it is closed.",
+            )
+        try:
+            # (An answer that is there already is from a try whose closing failed.)
+            if reply and reply != (thread.answer or "").strip():
+                said = await client.answer_review_comment(
+                    repo, request.number, found.comments[0].id, reply
+                )
+                thread = thread.model_copy(
+                    update={"answered_by": said.user.login, "answer": said.body}
+                )
+            await client.close_thread(repo, thread.id)
+        finally:
+            self.kept.forget(account.ref, repo, request.number)
+        return thread.model_copy(update={"closed": True})
 
     @integration_operation(
         "rerun_checks",

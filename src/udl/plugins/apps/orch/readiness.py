@@ -39,6 +39,7 @@ from udl.plugins.apps.orch.models import (
     Assessment,
     ManagerVerdict,
     PendingKind,
+    PullThread,
     Readiness,
     ReviewItem,
     ReviewStatus,
@@ -53,6 +54,7 @@ __all__ = [
     "Pull",
     "TaskLike",
     "TaskReady",
+    "Thread",
     "clean",
     "for_head",
     "parse_review",
@@ -105,6 +107,8 @@ _STATUS_FIRST: Final = re.compile(rf"^({_WORDS})\s*(?:\([^)]*\))?\s*:\s*(.*)$", 
 _STATUS_AFTER: Final = re.compile(rf"^(.*?):\s*({_WORDS})\b", re.IGNORECASE)
 """`<what the item is>: <STATUS>`, how an earlier-items list writes one."""
 
+_SHOWN: Final = 400
+"""How much of what a review thread says a list shows."""
 _OLD: Final = datetime(1970, 1, 1, tzinfo=UTC)
 """(A comment with no time sorts first: it is not the latest one.)"""
 
@@ -141,9 +145,52 @@ class Comment(BaseModel):
     created_at: AwareDatetime | None = None
 
 
+class Thread(BaseModel):
+    """A review thread of a pull, as readiness reads it (a `ReviewThread`)."""
+
+    model_config = ConfigDict(extra="ignore", from_attributes=True)
+
+    id: str
+    path: str = ""
+    line: int | None = None
+    closed: bool = False
+    outdated: bool = False
+    author: str = ""
+    body: str = ""
+    answered_by: str = ""
+    answer: str | None = None
+    html_url: str = ""
+
+    @property
+    def where(self) -> str:
+        """The file and line it is on, as `path:line`."""
+        return self.path if self.line is None else f"{self.path}:{self.line}"
+
+    def shown(self) -> PullThread:
+        """The thread as the orchestrator shows it, long texts cut to their beginning."""
+        return PullThread(
+            id=self.id,
+            path=self.path,
+            line=self.line,
+            closed=self.closed,
+            outdated=self.outdated,
+            author=self.author,
+            text=_beginning(self.body),
+            answered_by=self.answered_by,
+            answer=_beginning(self.answer or ""),
+            url=self.html_url,
+        )
+
+
+def _beginning(text: str) -> str:
+    """`text`, or its first `_SHOWN` characters: what a list has room for (its page has it all)."""
+    return text if len(text) <= _SHOWN else f"{text[:_SHOWN].rstrip()}…"
+
+
 class Pull(BaseModel):
     """A pull, as readiness reads it (a `PullDetail`): whether it is a draft, whether it
-    merges, its head and when that head was committed, its checks, and its comments."""
+    merges, its head and when that head was committed, its checks, its comments, and its review
+    threads (None: GitHub would not say)."""
 
     model_config = ConfigDict(extra="ignore", from_attributes=True)
 
@@ -154,7 +201,13 @@ class Pull(BaseModel):
     head_committed_at: AwareDatetime | None = None
     checks: list[Check] = Field(default_factory=list[Check])
     comments: list[Comment] = Field(default_factory=list[Comment])
+    threads: list[Thread] | None = None
     author: str = ""
+
+    @property
+    def open_threads(self) -> list[Thread]:
+        """Its review threads that are open."""
+        return [one for one in self.threads or [] if not one.closed]
 
 
 def parse_review(body: str) -> ReviewVerdict:
@@ -219,7 +272,8 @@ def readiness(
 ) -> Readiness:
     """Whether `pull` may be merged for `task`, and why not.
 
-    Ready needs all of: not a draft; `mergeable` and `mergeable_state` clean; every check on the
+    Ready needs all of: not a draft; `mergeable` and `mergeable_state` clean (an open review
+    thread is named when GitHub blocks the pull, and holds it up only then); every check on the
     head concluded `success`, `neutral` or `skipped`; when `bot` is set, its latest comment is
     for this head and clean; every task in `task.needs` merged or done; and `task` not held.
     `tasks` is each task's state by key (a need that is not in it is not merged)."""
@@ -242,6 +296,7 @@ def readiness(
         pending=pending,
         pending_kinds=kinds,
         open_items=_open_items(pull, bot=bot),
+        threads=[one.shown() for one in pull.open_threads],
     )
 
 
@@ -269,6 +324,10 @@ def _blockers(
         kinds.append("mergeable")
     elif not pull.mergeable:
         found.append(f"it does not merge cleanly ({pull.mergeable_state or 'dirty'})")
+    elif pull.mergeable_state == "blocked" and pull.open_threads:
+        # (GitHub says only "blocked". A repository may want its threads closed, and then these
+        # are what a person would look for, 45.61.)
+        found.append(f"GitHub says it is blocked: {_threads_line(pull.open_threads)}")
     elif pull.mergeable_state and pull.mergeable_state != "clean":
         found.append(f"GitHub says it is {pull.mergeable_state}, not clean")
     running = [check.name for check in pull.checks if check.status != "completed"]
@@ -319,6 +378,14 @@ def _blockers(
         if state not in (MERGED, DONE):
             found.append(f"it waits on {key}, which is {state or 'not a task'}")
     return found, waiting, kinds
+
+
+def _threads_line(threads: list[Thread]) -> str:
+    """The open review threads in a line, with the file and line each is on."""
+    where = ", ".join(one.where for one in threads)
+    if len(threads) == 1:
+        return f"a review thread is open ({where})"
+    return f"{len(threads)} review threads are open ({where})"
 
 
 def _bot_blockers(pull: Pull, *, bot: str) -> tuple[list[str], list[str]]:

@@ -26,6 +26,8 @@ __all__ = [
     "GhRepo",
     "GhReview",
     "GhReviewComment",
+    "GhReviewThread",
+    "GhThreadComment",
     "GhTree",
     "GhUser",
     "PullState",
@@ -242,6 +244,70 @@ class GhReviewComment(GhComment):
     """The commit it was made on."""
     in_reply_to_id: int | None = None
     """The comment it replies to, when it is a reply."""
+
+
+class GhThreadComment(GhModel):
+    """A comment of a review thread, as GitHub's GraphQL sends it."""
+
+    class Author(GhModel):
+        """Who wrote it."""
+
+        login: str
+        """Its handle; a bot's is without the "[bot]" REST gives it."""
+        kind: str = Field(default="User", validation_alias="__typename")
+        """User, Bot, Organization..."""
+
+    id: int = Field(validation_alias="databaseId")
+    """Its number, as REST names it."""
+    author: Author | None = None
+    """Who wrote it (None: the account is gone)."""
+    body: str = ""
+    """What it says."""
+    url: str = ""
+    """Its page on github.com."""
+
+    @property
+    def login(self) -> str:
+        """Who wrote it, named as everywhere else in udl: a bot with its "[bot]"."""
+        if self.author is None:
+            return ""
+        return f"{self.author.login}[bot]" if self.author.kind == "Bot" else self.author.login
+
+
+class GhReviewThread(GhModel):
+    """A thread on a line of a pull request's diff, as GitHub's GraphQL sends it (REST has the
+    comments, and doesn't say whether their thread is closed)."""
+
+    class Comments(GhModel):
+        """A thread's comments, in the order they were written."""
+
+        nodes: list[GhThreadComment] = Field(default_factory=list[GhThreadComment])
+        """The comments."""
+
+    id: str
+    """Its id."""
+    closed: bool = Field(validation_alias="isResolved")
+    """Whether it is closed (GitHub says resolved)."""
+    outdated: bool = Field(default=False, validation_alias="isOutdated")
+    """Whether its lines changed since it was opened."""
+    path: str = ""
+    """The file it is on."""
+    line: int | None = None
+    """The line it is on now (None: that line is gone, or it is on the whole file)."""
+    original_line: int | None = Field(default=None, validation_alias="originalLine")
+    """The line it was opened on."""
+    said: Comments = Field(default_factory=Comments, validation_alias="comments")
+    """What was said in it."""
+
+    @property
+    def at_line(self) -> int | None:
+        """The line it is on, or was opened on when that one is gone."""
+        return self.line if self.line is not None else self.original_line
+
+    @property
+    def comments(self) -> list[GhThreadComment]:
+        """What was said in it, first to last."""
+        return self.said.nodes
 
 
 class GhMerge(GhModel):

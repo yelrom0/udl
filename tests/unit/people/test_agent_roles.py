@@ -31,6 +31,7 @@ IMPLEMENTER: Final = frozenset(
         "orch_stop_test",
         "orch_ready",
         "orch_merge",
+        "orch_close_thread",
         "orch_reports",
         "github_get_pull",
     }
