@@ -551,7 +551,7 @@ class GitHubClient:
         rerun-failed-jobs). Raises NotAllowed when it has none that failed, or may not. Never
         tried twice: a second run of the jobs would queue them twice."""
         path = f"/repos/{repo_name(repo)}/actions/runs/{run_id}/rerun-failed-jobs"
-        await self._ask("POST", path)
+        await self._ask("POST", f"{self.base_url}{path}")
 
     # -- paging --------------------------------------------------------------------------------
 
