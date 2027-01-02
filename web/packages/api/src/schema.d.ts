@@ -2972,6 +2972,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_chat_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a chat can be started with (45.66): Claude Code and Codex with your subscription,
+         * @description What a chat can be started with (45.66): Claude Code and Codex with your subscription,
+         *     on each of your machines, then the models of each AI service, then other programs. A
+         *     machine or a service that does not answer is named with its reason. What they said is
+         *     kept for a short while.
+         */
+        post: operations["orch_list_chat_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/list_features": {
         parameters: {
             query?: never;
@@ -7111,6 +7134,34 @@ export interface components {
             quote: string;
         };
         /**
+         * ChatChoice
+         * @description One thing a chat can be started with.
+         */
+        ChatChoice: {
+            /**
+             * Costs Money
+             * @description Whether each use costs money; None when udl cannot tell.
+             */
+            costs_money?: boolean | null;
+            /**
+             * Model
+             * @description The model (empty: the program's own choice).
+             * @default
+             */
+            model: string;
+            /**
+             * Name
+             * @description What a person reads.
+             */
+            name: string;
+            /**
+             * Providers
+             * @description The connections that have it, by name; a chat uses the first unless another is chosen
+             *     (empty for a program).
+             */
+            providers?: string[];
+        };
+        /**
          * ChatDecision
          * @description What a person decided about what a chat's harness asked.
          * @enum {string}
@@ -7252,6 +7303,80 @@ export interface components {
              * @description The chats, the most recently spoken in first.
              */
             items?: components["schemas"]["ChatInfo"][];
+        };
+        /**
+         * ChatModelGroup
+         * @description A program on a machine, or an AI service, with what it can answer with.
+         */
+        ChatModelGroup: {
+            /**
+             * Choices
+             * @description What can be chosen (empty while it isn't ready).
+             */
+            choices?: components["schemas"]["ChatChoice"][];
+            /**
+             * Host
+             * @description The machine the program is on.
+             */
+            host?: string | null;
+            /** @description What it is. */
+            kind: components["schemas"]["ChatModelKind"];
+            /**
+             * Plan
+             * @description The plan it is signed in with, when it says.
+             */
+            plan?: string | null;
+            /**
+             * Problem
+             * @description Why it isn't ready, in a sentence.
+             * @default
+             */
+            problem: string;
+            /**
+             * Ready
+             * @description Whether a chat can be started with it now.
+             * @default true
+             */
+            ready: boolean;
+            /**
+             * Runner
+             * @description The program, when it is one.
+             */
+            runner?: string | null;
+            /**
+             * Sign In
+             * @description Whether signing in is what it waits for.
+             * @default false
+             */
+            sign_in: boolean;
+            /**
+             * Title
+             * @description What a person calls it (Claude Code, OpenRouter).
+             */
+            title: string;
+        };
+        /**
+         * ChatModelKind
+         * @description What a group of the list is.
+         * @enum {string}
+         */
+        ChatModelKind: "subscription" | "service" | "program";
+        /**
+         * ChatModelList
+         * @description What a chat can be started with: subscriptions first, then the AI services, then the other
+         *     programs.
+         */
+        ChatModelList: {
+            /**
+             * Groups
+             * @description The programs and the services.
+             */
+            groups?: components["schemas"]["ChatModelGroup"][];
+            /**
+             * Problems
+             * @description The machines and services that did not answer, each with its reason.
+             */
+            problems?: string[];
         };
         /**
          * ChatPermissionInfo
@@ -11493,6 +11618,18 @@ export interface components {
         ListAgentsRequest: {
             /** @description Only the agents that work this project (None: all of them). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * ListChatModelsRequest
+         * @description What a chat can be started with.
+         */
+        ListChatModelsRequest: {
+            /**
+             * Again
+             * @description Ask every machine and service now, instead of taking what they said a moment ago.
+             * @default false
+             */
+            again: boolean;
         };
         /**
          * ListChatsRequest
@@ -30848,6 +30985,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Agents"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_list_chat_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListChatModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatModelList"];
                 };
             };
             /** @description Bad Request */

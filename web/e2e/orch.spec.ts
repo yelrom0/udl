@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { gotoWorkspace } from "./helpers";
+import { gotoWorkspace, pickProgram } from "./helpers";
 
 /**
  * 29.2's proof, in a real browser: `web/plugins/orch` is the orchestrator's own UI plugin,
@@ -766,8 +766,7 @@ test("the chat allows a permission and assigns a task, and the Board has it (29.
 	const panel = page.locator('[data-panel="orch/chat"]');
 	await expect(panel).toBeVisible();
 	await panel.getByRole("button", { name: "Start a new chat" }).click();
-	await panel.getByLabel("Harness").selectOption("scripted");
-	await panel.getByLabel("Folder").fill(seeded.home);
+	await pickProgram(panel.getByRole("form", { name: "A new chat" }), "scripted", seeded.home);
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(panel.getByLabel("Transcript")).toBeVisible();
 

@@ -37,14 +37,14 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Final
 from uuid import uuid4
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 # Local Imports
 from udl.db.models import JsonObject
@@ -53,6 +53,7 @@ from udl.hosts.shell import HostShell, Interaction
 from udl.plugins.runners.base import (
     AgentEvent,
     RunnerFailed,
+    RunnerModel,
     SessionRef,
     SessionSpec,
     TextDelta,
@@ -87,6 +88,9 @@ _APPROVALS: Final = {
 """Each approval request, and which vocabulary answers it: `command`/`file` for the v2 shapes,
 `legacy` for the older `ReviewDecision` ones."""
 
+_PAGES: Final = 20
+"""How many pages of models are read at most: a server that always names a next one ends."""
+
 _WAIT: Final = 0.05
 """How long a reader waits for output before looking again (a person's turn is not a busy loop)."""
 
@@ -110,6 +114,25 @@ class _Envelope(BaseModel):
     """What was asked for, when it is an answer."""
     error: JsonObject | None = None
     """Why it could not, when it is an answer that failed."""
+
+
+class _ListedModel(BaseModel):
+    """One of `model/list`'s models: what udl reads of it."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    model: str
+    display_name: str = Field(default="", alias="displayName")
+    hidden: bool = False
+
+
+class _ModelPage(BaseModel):
+    """One page of `model/list`."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    data: list[_ListedModel]
+    next_cursor: str | None = Field(default=None, alias="nextCursor")
 
 
 _ENVELOPE: Final = TypeAdapter[_Envelope](_Envelope)
@@ -170,17 +193,12 @@ class CodexChat:
     async def start(self, spec: SessionSpec) -> SessionRef:
         """Start `app-server` in `spec.cwd` and open a thread in it (with udl's MCP server, whose
         token is in the environment, never in an argv)."""
-        interaction = await self._shell.interact(
-            [*self._cli, "app-server"],
+        session = await self._opened(
             cwd=spec.cwd,
             env=spec.env,
             secret_env={name: value.get_secret_value() for name, value in spec.secret_env.items()},
-            within=self._within,
         )
-        session = _Session(interaction=interaction)
-        session.reader = asyncio.create_task(self._read(session))
         try:
-            await self._call(session, "initialize", {"clientInfo": {"name": "udl", "version": "1"}})
             started = await self._call(
                 session,
                 "thread/start",
@@ -203,6 +221,58 @@ class CodexChat:
         return SessionRef(
             runner="codex", id=session.thread, cwd=spec.cwd, host=self._shell.host.name
         )
+
+    async def models(self) -> list[RunnerModel]:
+        """The models the signed-in account may choose, as the app-server lists them (45.66): the
+        ones Codex's own picker shows. Raises PluginFailed when it refuses."""
+        session = await self._opened()
+        try:
+            found: list[RunnerModel] = []
+            after: str | None = None
+            for _ in range(_PAGES):
+                asked: JsonObject = {} if after is None else {"cursor": after}
+                answered = await self._call(session, "model/list", asked)
+                try:
+                    page = _ModelPage.model_validate(answered.result)
+                except ValidationError as failure:
+                    raise PluginFailed("Codex listed its models in a shape udl can't read") from (
+                        failure
+                    )
+                found.extend(
+                    RunnerModel(id=one.model, name=one.display_name or one.model)
+                    for one in page.data
+                    if not one.hidden
+                )
+                after = page.next_cursor
+                if not after:
+                    break
+            return found
+        finally:
+            await self._close(session)
+
+    async def _opened(
+        self,
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+    ) -> _Session:
+        """A running `app-server` that has said hello."""
+        interaction = await self._shell.interact(
+            [*self._cli, "app-server"],
+            cwd=cwd,
+            env=env,
+            secret_env=secret_env,
+            within=self._within,
+        )
+        session = _Session(interaction=interaction)
+        session.reader = asyncio.create_task(self._read(session))
+        try:
+            await self._call(session, "initialize", {"clientInfo": {"name": "udl", "version": "1"}})
+        except BaseException:  # (a caller that gave up waiting leaves no server behind either)
+            await self._close(session)
+            raise
+        return session
 
     async def stop(self, session: SessionRef) -> None:
         """End the chat's server (and nothing it was about to do goes on)."""

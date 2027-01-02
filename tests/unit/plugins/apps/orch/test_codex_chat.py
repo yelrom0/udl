@@ -250,3 +250,20 @@ async def test_a_ref_that_is_gone_says_so_rather_than_hanging() -> None:
 
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.ERROR
+
+
+async def test_it_lists_the_models_the_account_may_choose() -> None:
+    """(45.66) Every page of them, without the hidden ones, and no server is left running."""
+    codex = driver(mode="models")
+
+    found = await codex.models()
+
+    assert [(one.id, one.name) for one in found] == [
+        ("gpt-6", "GPT-6"),
+        ("gpt-6-mini", "gpt-6-mini"),
+    ]
+
+
+async def test_a_refused_list_of_models_is_a_failure() -> None:
+    with pytest.raises(PluginFailed, match="model/list"):
+        await driver(mode="no-models").models()

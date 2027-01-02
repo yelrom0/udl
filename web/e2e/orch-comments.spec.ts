@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { gotoWorkspace, SIGNED_IN } from "./helpers";
+import { gotoWorkspace, pickModel, pickProgram, SIGNED_IN } from "./helpers";
 
 /**
  * 66.1's proof, in a real browser: a task's comment box, worked by keyboard alone at a wide
@@ -209,9 +209,7 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 	await page.locator('.udl-plugin-slot button:text-is("Chat about this")').click();
 	const question = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
 	await expect(question).toBeVisible();
-	const model = page.locator('.udl-plugin-slot select[aria-label="Model"]');
-	await expect(model.locator("option", { hasText: "scripted" })).toHaveCount(1);
-	await model.selectOption("scripted");
+	await pickModel(page.getByRole("region", { name: "Comment chat" }), "scripted");
 	await question.fill("What should this comment say?");
 	await question.press("Enter");
 	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(answer);
@@ -280,9 +278,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	await page.locator('.udl-plugin-slot button:text-is("Chat about this")').click();
 	const question = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
 	await expect(question).toBeVisible();
-	const model = page.locator('.udl-plugin-slot select[aria-label="Model"]');
-	await expect(model.locator("option", { hasText: "scripted" })).toHaveCount(1);
-	await model.selectOption("scripted");
+	await pickModel(page.getByRole("region", { name: "Comment chat" }), "scripted");
 	await question.fill("What should this comment say?");
 	await question.press("Enter");
 	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(first);
@@ -298,8 +294,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	// (Another chat is picked in the panel before the box pops its own chat out.)
 	await inside(page, "Start a new chat").click();
 	await expect(inside(page, "A new chat")).toBeVisible();
-	await inside(page, "Harness").selectOption("scripted");
-	await inside(page, "Folder").fill("/tmp");
+	await pickProgram(page.getByRole("form", { name: "A new chat" }), "scripted", "/tmp");
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(inside(page, "Transcript")).toBeVisible();
 	const panelMessage = panel(page).getByLabel("Message");

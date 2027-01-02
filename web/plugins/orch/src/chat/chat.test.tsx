@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { JsonObject, PanelProps } from "@udl/ui-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setCurrentAbout, setPlace } from "../chatLink";
+import { CHAT_MODELS } from "../testing/chatModels";
 import { fakeCtx } from "../testing/fake";
 import { ChatPanel } from "./chat";
 
@@ -51,25 +52,6 @@ const ASKED: JsonObject = {
 	asked_at: "2026-11-24T10:04:00Z",
 };
 
-/** The harnesses as `orch_list_runners` answers them (25.11). */
-const RUNNERS: JsonObject = {
-	items: [
-		{
-			host: "local",
-			runner: "claude-code",
-			health: { installed: true, signed_in: true, version: "2.0.0" },
-			models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
-		},
-		{
-			host: "local",
-			runner: "codex",
-			health: { installed: false, signed_in: false, version: "" },
-			models: [],
-		},
-	],
-	problems: [],
-};
-
 /** The panel's props: a fake context, and Close and Pop out recorded. */
 function panel(answer: (name: string, request: JsonObject) => JsonObject) {
 	const fake = fakeCtx(async (name, request) => answer(name, request));
@@ -90,8 +72,8 @@ function answered(over: JsonObject = {}) {
 		if (name === "orch_chat_list") {
 			return { items: [chat()] };
 		}
-		if (name === "orch_list_runners") {
-			return RUNNERS;
+		if (name === "orch_list_chat_models") {
+			return CHAT_MODELS;
 		}
 		if (name.startsWith("orch_list_")) {
 			return { items: [] };
@@ -269,8 +251,8 @@ describe("the chat's panel", () => {
 			if (name === "orch_chat_list") {
 				return { items: [] };
 			}
-			if (name === "orch_list_runners") {
-				return RUNNERS;
+			if (name === "orch_list_chat_models") {
+				return CHAT_MODELS;
 			}
 			if (name === "orch_chat_start") {
 				return chat({ state: "running" });
@@ -281,8 +263,9 @@ describe("the chat's panel", () => {
 
 		const form = await screen.findByLabelText("A new chat");
 		await waitFor(() => {
-			expect(within(form).getByLabelText("Harness")).toBeTruthy();
+			expect(within(form).getByRole("button", { name: /Claude Code's own choice/ })).toBeTruthy();
 		});
+		fireEvent.click(within(form).getByRole("button", { name: "Choose a folder" }));
 		fireEvent.change(within(form).getByLabelText("Folder"), {
 			target: { value: "/work/udl" },
 		});
@@ -307,8 +290,8 @@ describe("the chat's panel", () => {
 			if (name === "orch_chat_list") {
 				return { items: [chat(), chat({ id: "c-2", title: "the second chat" })] };
 			}
-			if (name === "orch_list_runners") {
-				return RUNNERS;
+			if (name === "orch_list_chat_models") {
+				return CHAT_MODELS;
 			}
 			if (name.startsWith("orch_list_")) {
 				return { items: [] };
@@ -335,8 +318,8 @@ describe("the chat's panel", () => {
 			if (name === "orch_chat_list") {
 				return { items: [chat()] };
 			}
-			if (name === "orch_list_runners") {
-				return RUNNERS;
+			if (name === "orch_list_chat_models") {
+				return CHAT_MODELS;
 			}
 			// (The operations answer their own collection, as udl does: `tasks`, not `items`.)
 			if (name === "orch_list_tasks") {

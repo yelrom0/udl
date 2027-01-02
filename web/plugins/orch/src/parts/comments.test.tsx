@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftKey, putInComment } from "../chatLink";
 import { type Mentionable, type MentionRun, mentionablesOf, type Note } from "../model";
+import { CHAT_MODELS } from "../testing/chatModels";
 import { fakeCtx } from "../testing/fake";
 import { Comments, type MentionSource } from "./comments";
 
@@ -26,6 +27,7 @@ function chatAnswer() {
 				keys: [],
 			};
 		}
+		if (name === "orch_list_chat_models") return CHAT_MODELS;
 		if (name === "orch_get_task") return { task: { spec: "selected text" } };
 		if (name === "orch_chat_list") return { items: [] };
 		if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
@@ -167,7 +169,7 @@ describe("<Comments>", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Chat about this" }));
 		const question = await screen.findByRole("textbox", { name: "Question" });
 		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+			expect(screen.getByRole("button", { name: /^Model: Claude Code/ })).toBeTruthy();
 		});
 		fireEvent.change(question, { target: { value: "Help" } });
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -212,7 +214,7 @@ describe("<Comments>", () => {
 		expect(await screen.findByText("Quoted: selected text")).toBeTruthy();
 		const question = await screen.findByRole("textbox", { name: "Question" });
 		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+			expect(screen.getByRole("button", { name: /^Model: Claude Code/ })).toBeTruthy();
 		});
 		fireEvent.change(question, { target: { value: "Help" } });
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -338,6 +340,7 @@ describe("<Comments>", () => {
 
 	it("picks a model before a space, inserts a mention-free answer and opens a chat for a page", async () => {
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_chat_models") return CHAT_MODELS;
 			if (name === "orch_chat_list") return { items: [] };
 			if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
 			if (name === "orch_chat_send") return { id: "c-1", state: "idle", events: [] };
@@ -360,7 +363,7 @@ describe("<Comments>", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Chat about this" }));
 		const question = await screen.findByRole("textbox", { name: "Question" });
 		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+			expect(screen.getByRole("button", { name: /^Model: Claude Code/ })).toBeTruthy();
 		});
 		fireEvent.change(question, { target: { value: "Help" } });
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));

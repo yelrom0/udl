@@ -329,7 +329,7 @@ class Harnesses:
         )
         items: list[RunnerStatus] = []
         for host in hosts:
-            for name in self._names():
+            for name in self.names:
                 health, models = await self._checked(host.name, name)
                 items.append(
                     RunnerStatus(host=host.name, runner=name, health=health, models=models)
@@ -365,7 +365,8 @@ class Harnesses:
             )
         return health, models
 
-    def _names(self) -> list[str]:
+    @property
+    def names(self) -> list[str]:
         """The runners udl has, sorted."""
         return [info.name for info in self._service.registry.plugins(RUNNERS)]
 

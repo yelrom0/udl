@@ -19,6 +19,8 @@ the real thing: a process, lines in, lines out. What it does is what `argv[1]` s
 - `tool` — a turn whose one command fails (`ok=False` in the transcript);
 - `retry` — an error Codex will retry, then a clean turn;
 - `failed` and `interrupted` — a turn that failed (with its `TurnError`) and one interrupted;
+- `models` — it lists its models in two pages, one of them hidden (`model/list`);
+- `no-models` — it refuses `model/list`;
 - `no-server` — `app-server --help` fails, as a Codex without it does.
 
 Every message it sends is validated against `tests/fixtures/codex-app-server/` by a test, so the
@@ -147,6 +149,20 @@ def _approval(mode: str) -> Json:
     }
 
 
+def _model(model: str, name: str, *, hidden: bool = False) -> Json:
+    """One of `model/list`'s models, in the schema's shape."""
+    return {
+        "id": model,
+        "model": model,
+        "displayName": name,
+        "description": "",
+        "hidden": hidden,
+        "isDefault": False,
+        "defaultReasoningEffort": "medium",
+        "supportedReasoningEfforts": [],
+    }
+
+
 def main(argv: list[str]) -> int:
     """Read requests until the client closes its end, answering each as the mode says."""
     mode = argv[1] if len(argv) > 1 else "turn"
@@ -165,6 +181,20 @@ def main(argv: list[str]) -> int:
         method = message.get("method")
         if method == "initialize":
             answer(message, {"userAgent": "codex-cli 0.171.0"})
+        elif method == "model/list":
+            if mode == "no-models":
+                refused = {"code": -32600, "message": "restart Codex"}
+                send({"jsonrpc": "2.0", "id": message.get("id"), "error": refused})
+                continue
+            asked: Json = message.get("params") or {}
+            after = asked.get("cursor")
+            page = [_model("gpt-6", "GPT-6"), _model("gpt-6-old", "Old", hidden=True)]
+            answer(
+                message,
+                {"data": [_model("gpt-6-mini", "")]}
+                if after == "next"
+                else {"data": page, "nextCursor": "next"},
+            )
         elif method == "thread/start":
             if mode == "error":
                 # (An error answers the request it was sent, whatever id the driver gave it.)

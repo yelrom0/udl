@@ -152,6 +152,7 @@ export const operations = {
 	orch_issue_token: { method: "post", path: "/plugins/orch/issue_token" },
 	orch_list_actions: { method: "post", path: "/plugins/orch/list_actions" },
 	orch_list_agents: { method: "post", path: "/plugins/orch/list_agents" },
+	orch_list_chat_models: { method: "post", path: "/plugins/orch/list_chat_models" },
 	orch_list_features: { method: "post", path: "/plugins/orch/list_features" },
 	orch_list_guards: { method: "post", path: "/plugins/orch/list_guards" },
 	orch_list_mentionable: { method: "post", path: "/plugins/orch/list_mentionable" },

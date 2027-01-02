@@ -2,30 +2,20 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPlace } from "../chatLink";
+import { usedPicks } from "../stores/chatModels";
+import { CHAT_MODELS } from "../testing/chatModels";
 import { fakeCtx } from "../testing/fake";
 import { CommentChat } from "./commentChat";
-import type { MentionSource } from "./comments";
 
-const MODELS: MentionSource["models"] = [
-	{
-		name: "sonnet",
-		kind: "model",
-		runner: "claude-code",
-		provider: null,
-		host: "local",
-		model: "claude-sonnet",
-		costs_money: false,
-	},
-	{
-		name: "gpt",
-		kind: "model",
-		runner: null,
-		provider: "openai",
-		host: "local",
-		model: "gpt-5",
-		costs_money: true,
-	},
-];
+/** The picker's button: it says what is chosen. */
+const picker = () => screen.findByRole("button", { name: /^Model: / });
+
+/** Wait until the picker says `name`. */
+async function chosen(name: string): Promise<void> {
+	await waitFor(() => {
+		expect(screen.getByRole("button", { name: `Model: ${name}` })).toBeTruthy();
+	});
+}
 
 function chat(over: JsonObject = {}): JsonObject {
 	return {
@@ -59,12 +49,14 @@ function chat(over: JsonObject = {}): JsonObject {
 function props(
 	answer: (name: string, request: JsonObject) => JsonValue | Promise<JsonValue>,
 	over: Partial<Parameters<typeof CommentChat>[0]> = {},
+	models: JsonValue = CHAT_MODELS,
 ) {
-	const fake = fakeCtx(answer);
+	const fake = fakeCtx((name, request) =>
+		name === "orch_list_chat_models" ? models : answer(name, request),
+	);
 	const onInsert = vi.fn();
 	const onReplace = vi.fn();
 	const onClose = vi.fn();
-	const source = vi.fn(async () => ({ models: MODELS, keys: [] }));
 	const result = render(
 		<CommentChat
 			ctx={fake.ctx}
@@ -75,11 +67,10 @@ function props(
 			onInsert={onInsert}
 			onReplace={onReplace}
 			quote="quoted"
-			source={source}
 			{...over}
 		/>,
 	);
-	return { fake, onInsert, onReplace, onClose, source, result };
+	return { fake, onInsert, onReplace, onClose, result };
 }
 
 beforeEach(() => {
@@ -157,11 +148,9 @@ describe("<CommentChat>", () => {
 			if (name === "orch_chat_list") return { items: [] };
 			return chat();
 		});
-		const select = await screen.findByRole("combobox", { name: "Model" });
-		await waitFor(() => {
-			expect(select).toHaveProperty("value", "sonnet");
-		});
-		fireEvent.change(select, { target: { value: "gpt" } });
+		await chosen("Claude Code's own choice");
+		fireEvent.click(await picker());
+		fireEvent.click(screen.getByText("gpt-5"));
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});
@@ -212,26 +201,53 @@ describe("<CommentChat>", () => {
 		expect(onClose).toHaveBeenCalled();
 	});
 
-	it("reports failures of the source, the list and a send", async () => {
+	it("says that the list failed, and that a model must be chosen", async () => {
 		const { fake } = props(
 			(name) => {
 				if (name === "orch_chat_list") throw new Error("list failed");
-				if (name === "orch_chat_start") throw new Error("no start");
 				return chat();
 			},
-			{ source: vi.fn(async () => Promise.reject(new Error("source failed"))) },
+			{},
+			{ groups: [], problems: [] },
 		);
-		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "source failed");
+		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "list failed");
+		await chosen("Choose a model");
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
-		expect(await screen.findByText("No model is available to ask.")).toBeTruthy();
+		expect(await screen.findByText("Choose a model to ask first.")).toBeTruthy();
+		expect(fake.calls.some((one) => one.name === "orch_chat_start")).toBe(false);
+	});
+
+	it("keeps what it asked with, for the next chat anywhere", async () => {
+		props((name) => (name === "orch_chat_list" ? { items: [] } : chat()));
+		await chosen("Claude Code's own choice");
+		fireEvent.click(await picker());
+		fireEvent.click(screen.getByText("Claude Code · Sonnet"));
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});
-		// A model exists in the second test; here no model is known, so the send fails clearly.
-		expect(fake.calls.some((one) => one.name === "orch_chat_start")).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+		await waitFor(() => {
+			expect(usedPicks()).toEqual([
+				{ runner: "claude-code", host: "local", provider: "", model: "claude-sonnet" },
+			]);
+		});
+	});
+
+	it("says what answers the chat that is open, and goes on with something else when it is gone", async () => {
+		const open = { provider: "openai", runner: "", model: "gpt-5" };
+		const { result } = props((name) =>
+			name === "orch_chat_list" ? { items: [chat(open)] } : chat(open),
+		);
+		await chosen("gpt-5");
+		result.unmount();
+
+		const gone = { provider: "", runner: "pi", model: "kimi" };
+		props((name) => (name === "orch_chat_list" ? { items: [chat(gone)] } : chat(gone)));
+		await chosen("Claude Code's own choice");
 	});
 
 	it("reports a send failure when a model is chosen", async () => {
@@ -244,10 +260,7 @@ describe("<CommentChat>", () => {
 			},
 			{ quote: "" },
 		);
-		await screen.findByRole("combobox", { name: "Model" });
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
-		});
+		await chosen("Claude Code's own choice");
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});
@@ -272,7 +285,7 @@ describe("<CommentChat>", () => {
 			return chat();
 		});
 		await vi.waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+			expect(screen.getByRole("button", { name: "Model: Claude Code's own choice" })).toBeTruthy();
 		});
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
@@ -290,7 +303,7 @@ describe("<CommentChat>", () => {
 		});
 	});
 
-	it("says no model is available when there is no source and no model, and omits an empty note and quote", async () => {
+	it("says so when there is no model to ask, and omits an empty note and quote", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_chat_list") return { items: [] };
 			return chat();
@@ -305,7 +318,6 @@ describe("<CommentChat>", () => {
 				onInsert={() => {}}
 				onReplace={() => {}}
 				quote=""
-				source={undefined}
 			/>,
 		);
 		expect(screen.queryByText(/Quoted:/)).toBeNull();
@@ -315,7 +327,7 @@ describe("<CommentChat>", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
-			"No model is available to ask.",
+			"Choose a model to ask first.",
 		);
 	});
 
@@ -394,9 +406,7 @@ describe("<CommentChat>", () => {
 			}
 			return chat();
 		});
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
-		});
+		await chosen("Claude Code's own choice");
 		const question = screen.getByRole("textbox", { name: "Question" });
 		fireEvent.change(question, { target: { value: "Hi" } });
 		fireEvent.keyDown(question, { key: "Enter", shiftKey: true });
@@ -408,39 +418,17 @@ describe("<CommentChat>", () => {
 		fake.emit("orch.chat.answered", { chat: "c-1" });
 	});
 
-	it("uses defaults for a bare model, ignores an empty Enter, and restarts a failed chat", async () => {
+	it("ignores an empty Enter, and restarts a failed chat", async () => {
 		let starts = 0;
-		const { fake } = props(
-			(name) => {
-				if (name === "orch_chat_list") return { items: [] };
-				if (name === "orch_chat_start") {
-					starts += 1;
-					return chat({ id: "c-1", state: "failed", events: [] });
-				}
-				if (name === "orch_chat_send") return chat({ id: "c-1", state: "failed", events: [] });
-				if (name === "orch_chat_get") return chat({ id: "c-1", state: "failed", events: [] });
-				return chat();
-			},
-			{
-				source: vi.fn(async () => ({
-					models: [
-						{
-							name: "bare",
-							kind: "model",
-							runner: null,
-							provider: null,
-							host: null,
-							model: "",
-							costs_money: null,
-						},
-					],
-					keys: [],
-				})),
-			},
-		);
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "bare");
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") {
+				starts += 1;
+				return chat({ id: "c-1", state: "failed", events: [] });
+			}
+			return chat({ id: "c-1", state: "failed", events: [] });
 		});
+		await chosen("Claude Code's own choice");
 		const question = screen.getByRole("textbox", { name: "Question" });
 		fireEvent.keyDown(question, { key: "Enter" });
 		expect(fake.calls.some((one) => one.name === "orch_chat_start")).toBe(false);
@@ -450,7 +438,7 @@ describe("<CommentChat>", () => {
 			expect(starts).toBe(1);
 		});
 		const start = fake.calls.find((one) => one.name === "orch_chat_start");
-		expect(start?.request).toMatchObject({ runner: "claude-code", model: "bare", host: "local" });
+		expect(start?.request).toMatchObject({ runner: "claude-code", model: "", host: "local" });
 		fireEvent.change(question, { target: { value: "Two" } });
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
 		await waitFor(() => {
@@ -504,9 +492,8 @@ describe("<CommentChat>", () => {
 			return chat(failed);
 		});
 		await screen.findByRole("alert");
-		fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
-			target: { value: "gpt" },
-		});
+		fireEvent.click(await picker());
+		fireEvent.click(screen.getByRole("option", { name: /^gpt-5/ }));
 
 		const question = screen.getByRole("textbox", { name: "Question" });
 		expect(question).toHaveProperty("value", "Explain the above");
@@ -536,14 +523,13 @@ describe("<CommentChat>", () => {
 		await screen.findByRole("alert");
 		const question = screen.getByRole("textbox", { name: "Question" });
 		fireEvent.change(question, { target: { value: "Something else" } });
-		fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
-			target: { value: "gpt" },
-		});
+		fireEvent.click(await picker());
+		fireEvent.click(screen.getByRole("option", { name: /^gpt-5/ }));
 
 		expect(question).toHaveProperty("value", "Something else");
 	});
 
-	it("stops quietly when unmounted while the source, list or chat is still loading", async () => {
+	it("stops quietly when unmounted while the list or the chat is still loading", async () => {
 		const deferred = <T,>() => {
 			let resolve!: (value: T) => void;
 			const promise = new Promise<T>((done) => {
@@ -551,7 +537,6 @@ describe("<CommentChat>", () => {
 			});
 			return { promise, resolve };
 		};
-		const sourceWait = deferred<MentionSource>();
 		const listWait = deferred<JsonValue>();
 		const fake = fakeCtx((name) => {
 			if (name === "orch_chat_list") return listWait.promise;
@@ -566,11 +551,9 @@ describe("<CommentChat>", () => {
 				onInsert={() => {}}
 				onReplace={() => {}}
 				quote=""
-				source={() => sourceWait.promise}
 			/>,
 		);
 		view.unmount();
-		sourceWait.resolve({ models: MODELS, keys: [] });
 		listWait.resolve({ items: [] });
 		await waitFor(() => {
 			expect(fake.calls.length).toBeGreaterThanOrEqual(0);
@@ -622,9 +605,7 @@ describe("<CommentChat>", () => {
 			},
 			{ draft: "", quote: "" },
 		);
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
-		});
+		await chosen("Claude Code's own choice");
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});
@@ -717,9 +698,7 @@ describe("<CommentChat>", () => {
 			return chat({ id: "c-9" });
 		});
 		const quick = await screen.findByRole("region", { name: "Quick starts" });
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
-		});
+		await chosen("Claude Code's own choice");
 		fireEvent.click(within(quick).getByRole("button", { name: "Explain the above" }));
 		fireEvent.click(screen.getByRole("button", { name: "Send" }));
 		await waitFor(() => {
@@ -774,7 +753,7 @@ describe("<CommentChat>", () => {
 			return chat();
 		});
 		await vi.waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+			expect(screen.getByRole("button", { name: "Model: Claude Code's own choice" })).toBeTruthy();
 		});
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
@@ -801,9 +780,7 @@ describe("the comment chat's places (66.4)", () => {
 			if (name === "orch_chat_start") return chat({ state: "idle", events: [] });
 			return chat();
 		});
-		await waitFor(() => {
-			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
-		});
+		await chosen("Claude Code's own choice");
 		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
 			target: { value: "Hi" },
 		});

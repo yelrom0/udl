@@ -17,7 +17,7 @@ import {
 	useChatPlace,
 	useCurrentAbout,
 } from "../chatLink";
-import { useChat, useChatRunners, useKeys } from "../hooks";
+import { useChat, useKeys } from "../hooks";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { type Chat, isChatting, isOver } from "../model";
@@ -39,7 +39,6 @@ import { Transcript } from "./transcript";
  */
 export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 	const chat = useChat(ctx);
-	const runners = useChatRunners(ctx);
 	const keys = useKeys(ctx);
 	const said = chat.chat;
 	const inWindow = isWindowPath();
@@ -202,8 +201,7 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{said === null && (
 					<NewChat
-						runners={runners.items}
-						started={chat.loaded}
+						ctx={ctx}
 						onStart={async (request) => {
 							await chat.start(request);
 						}}

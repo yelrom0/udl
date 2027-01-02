@@ -145,6 +145,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         "names one session; other records' requests name none",
     ),
     "orch_host_health": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
+    "orch_list_chat_models": (
+        {"NotAllowed"},
+        "local operation, refused in a file-only workspace, as starting a chat is",
+    ),
     "orch_list_runners": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "orch_pr_status": (
         {"DoesNotExist"},

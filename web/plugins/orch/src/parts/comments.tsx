@@ -909,7 +909,6 @@ export function Comments({
 							onInsert={insertChatText}
 							onReplace={replaceChatText}
 							quote={quote}
-							source={chatSource}
 						/>
 					)}
 				</div>

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { expect, type Page, type Playwright, type Response } from "@playwright/test";
+import { expect, type Locator, type Page, type Playwright, type Response } from "@playwright/test";
 
 /** The API key `tests/support/e2e.py` gives the server (its `API_KEY`). */
 export const API_KEY = "e2e-key";
@@ -370,4 +370,19 @@ export async function mcpInitialize(
 	} finally {
 		await context.dispose();
 	}
+}
+
+/** Choose what a chat is started with, in `scope`'s model picker: the first that has `words`. */
+export async function pickModel(scope: Locator, words: string): Promise<void> {
+	await scope.getByRole("button", { name: /^Model: / }).click();
+	await scope.getByRole("combobox", { name: "Search the models" }).fill(words);
+	await scope.getByRole("option").first().click();
+	await expect(scope.getByRole("listbox", { name: "Models" })).toBeHidden();
+}
+
+/** Choose the program of a new chat in `form`, and the folder it works in. */
+export async function pickProgram(form: Locator, words: string, folder: string): Promise<void> {
+	await pickModel(form, words);
+	await form.getByRole("button", { name: "Choose a folder" }).click();
+	await form.getByLabel("Folder").fill(folder);
 }

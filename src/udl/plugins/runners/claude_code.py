@@ -170,6 +170,8 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
     supports_only_udl_tools: ClassVar[bool] = True
 
     name: ClassVar[str] = "claude-code"
+    title: ClassVar[str] = "Claude Code"
+    subscription: ClassVar[bool] = True
     options_model: ClassVar[type[RunnerOptions]] = ClaudeCodeOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("claude"),)
 
@@ -198,14 +200,20 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
         return tuple(self.options.cli[:1])
 
     async def health(self) -> RunnerHealth:
+        found = await self.account()
+        # (Its doctor says what is wrong; a doctor that cannot run is not a broken harness.)
+        if not found.installed:
+            return found
+        return found.model_copy(update={"problems": await self._problems()})
+
+    async def account(self) -> RunnerHealth:
+        """Its version and its sign-in, without its doctor, which may take its whole time."""
         try:
             version = await self.shell.run([*self.options.cli, "--version"])
             status = await self.shell.run([*self.options.cli, "auth", "status"])
         except (ToolUnavailable, PluginFailed) as failure:
             return RunnerHealth(installed=False, detail=str(failure))
-        # (Its doctor says what is wrong; a doctor that cannot run is not a broken harness.)
-        problems = await self._problems()
-        return _health(version.stdout.strip(), status.stdout, problems)
+        return _health(version.stdout.strip(), status.stdout, [])
 
     async def _problems(self) -> list[str]:
         """What `claude doctor` says is wrong (an empty list when it says nothing, or cannot run:

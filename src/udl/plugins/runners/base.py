@@ -385,6 +385,10 @@ class AgentRunner[O: RunnerOptions](ABC):
 
     name: ClassVar[str]
     """What it is called (`claude-code`, `opencode`, `command`): the `[runners.<name>]` table's."""
+    title: ClassVar[str] = ""
+    """What a person calls it (`Claude Code`), when that is not its name."""
+    subscription: ClassVar[bool] = False
+    """Whether a person signs in to it with a plan of their own."""
     options_model: ClassVar[type[RunnerOptions]]
     """Its options' model (its own extends RunnerOptions)."""
     requires: ClassVar[tuple[Requirement, ...]] = ()
@@ -440,6 +444,11 @@ class AgentRunner[O: RunnerOptions](ABC):
     @abstractmethod
     async def health(self) -> RunnerHealth:
         """Whether its harness is on the host, signed in, and which version."""
+
+    async def account(self) -> RunnerHealth:
+        """Whether it is there and signed in, for somebody who waits for the answer: `health`,
+        without what takes a harness long (45.66)."""
+        return await self.health()
 
     @abstractmethod
     async def models(self) -> list[RunnerModel]:
