@@ -2883,6 +2883,7 @@ class Orch(AppPlugin[OrchSettings]):
                 permission_minutes=self.settings.chat_permission_minutes,
                 memory=self.settings.session_memory,
                 idle=timedelta(hours=self.settings.chat_idle),
+                hub_url=self.settings.hub_url,
             )
         return self._chats
 
@@ -7292,6 +7293,11 @@ class Orch(AppPlugin[OrchSettings]):
             if runners is not None:
                 for status in runners.items:
                     if status.health.problems:
+                        continue
+                    if not status.health.installed:
+                        not_offered.append(
+                            f"{status.runner}@{status.host}: it isn't installed there"
+                        )
                         continue
                     if not _runner_keeps_only_udl_tools(service, status.runner):
                         not_offered.append(f"{status.runner}: it cannot switch off its own tools")

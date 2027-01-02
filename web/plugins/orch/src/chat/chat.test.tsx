@@ -375,6 +375,64 @@ describe("the chat's panel", () => {
 		expect(box.placeholder).toBe("This chat is over.");
 	});
 
+	it("says why a chat failed, and sends what was said again in a new chat", async () => {
+		const { props, fake } = panel(answered({ state: "failed", last_error: "exit code 1" }));
+		render(<ChatPanel {...props} />);
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("The chat stopped because of an error.");
+		fireEvent.click(within(alert).getByRole("button", { name: "Send again" }));
+
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_start")?.request).toEqual({
+				runner: "claude-code",
+				host: "local",
+				directory: "/work/udl",
+				model: "claude-opus-5-5",
+				text: "why is the queue stuck?",
+			});
+		});
+	});
+
+	it("starts again with the provider and the item a failed chat had, in a folder of its own", async () => {
+		const { props, fake } = panel(
+			answered({
+				state: "failed",
+				last_error: "exit code 1",
+				runner: "ai",
+				provider: "openrouter",
+				about: { item: "task:udl:1", note: "n1", quote: "quoted" },
+			}),
+		);
+		render(<ChatPanel {...props} />);
+
+		fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_start")?.request).toEqual({
+				provider: "openrouter",
+				host: "local",
+				directory: "",
+				model: "claude-opus-5-5",
+				text: "why is the queue stuck?",
+				about: { item: "task:udl:1", note: "n1", quote: "quoted" },
+			});
+		});
+	});
+
+	it("offers a new chat when the program isn't installed where the chat was", async () => {
+		const { props } = panel(
+			answered({ state: "failed", last_error: "[Errno 2] No such file or directory: 'claude'" }),
+		);
+		render(<ChatPanel {...props} />);
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("claude isn't installed on udl's own machine.");
+		fireEvent.click(within(alert).getByRole("button", { name: "Start a chat elsewhere" }));
+
+		expect(await screen.findByLabelText("A new chat")).toBeTruthy();
+	});
+
 	it("says how many things are waiting their turn", async () => {
 		const { props } = panel(answered({ pending: 2 }));
 		render(<ChatPanel {...props} />);

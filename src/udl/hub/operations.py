@@ -1622,11 +1622,17 @@ class HubOperations:
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
         try:
+            from udl.people.principals import current_principal
             from udl.people.roles import ensure_may_change
 
             async with self._access_context(request.name) as context:
                 await ensure_may_change(context, None, [], [])
             await forget_workspace(self.services.hub, request.name, self._forget_oauth)
+            # (Without a membership its creator could open it, but not connect a program to it.
+            # The server's key and the command line are nobody's account.)
+            who = current_principal.get()
+            if who is not None and who.is_user:
+                await self._memberships().set(who.name, request.name, Role.OWNER)
             await self.hub.upsert_record(
                 workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
             )

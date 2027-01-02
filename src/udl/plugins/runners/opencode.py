@@ -412,6 +412,10 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
 
     # -- the service ------------------------------------------------------------------------
 
+    @property
+    def programs(self) -> tuple[str, ...]:
+        return tuple(self.options.cli[:1])
+
     async def health(self) -> RunnerHealth:
         try:
             said = await self.shell.run([*self.options.cli, "--version"])

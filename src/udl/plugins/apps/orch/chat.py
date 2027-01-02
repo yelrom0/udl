@@ -416,6 +416,7 @@ class Chats:
         permission_minutes: int = 10,
         memory: int | None = None,
         idle: timedelta = timedelta(hours=24),
+        hub_url: str | None = None,
     ) -> None:
         self._service = service
         self._records = records
@@ -429,6 +430,8 @@ class Chats:
         self._idle = idle
         """How long a chat's Codex server may live untouched (`[apps.orch] chat_idle`): the same
         setting the chat's token keeps working by, so the two cannot drift apart."""
+        self._hub_url = hub_url
+        """Where a harness on another machine reaches udl (`[apps.orch] hub_url`)."""
         self._codex: dict[UUID, CodexChat] = {}
         """The `app-server` driver of each Codex chat (27.11's Codex half): its harness is a
         process of the chat's own, not a runner's turn."""
@@ -493,7 +496,10 @@ class Chats:
             return await self.info(chat)
         if request.runner is None:  # (validated by StartChatRequest)
             raise NotAllowed("Name a harness runner or an AI provider")
-        runner = await self._harnesses.runner(request.host, request.runner)
+        # (Asked before anything is saved: a chat whose program isn't there never runs, and the
+        # person's words are still in the box when they hear it.)
+        runner = await self._harnesses.require(request.host, request.runner)
+        self._mcp_url(request.host)
         directory = request.directory
         temporary = False
         if not directory:
@@ -559,7 +565,7 @@ class Chats:
                     permission_tool=PERMISSION_TOOL,
                     memory=self._memory,
                     unit="udl-session-chat",  # (its turn is named for the chat, not an agent)
-                    mcp=McpEndpoint(url=self._mcp_url(), token=token),
+                    mcp=McpEndpoint(url=self._mcp_url(chat.host), token=token),
                 )
             )
         except Exception as error:  # noqa: BLE001 - (a harness that cannot start is reported)
@@ -621,7 +627,7 @@ class Chats:
                 own_settings=True,
                 memory=self._memory,
                 unit="udl-session-chat",
-                mcp=McpEndpoint(url=self._mcp_url(), token=token),
+                mcp=McpEndpoint(url=self._mcp_url(chat.host), token=token),
                 secret_env={"UDL_CHAT_TOKEN": token},
             )
         )
@@ -661,11 +667,21 @@ class Chats:
         await stored.ChatTokenRecords(self._records).issue(chat, token)
         return SecretStr(token)
 
-    def _mcp_url(self) -> str:
-        """Where a chat's harness finds udl's MCP server (the loopback, for a local host)."""
+    def _mcp_url(self, host: str) -> str:
+        """Where a chat's harness on `host` finds udl's MCP server: the loopback on udl's own
+        machine, `hub_url` on another one (whose loopback is that machine itself)."""
+        if host != LOCAL:
+            if not self._hub_url:
+                raise NotAllowed(
+                    f"{host} cannot reach udl, so a chat there could not ask before it acts",
+                    hint="Set `hub_url` under [apps.orch] to udl's address, as that machine "
+                    "reaches it.",
+                )
+            base = self._hub_url.rstrip("/")
+            return base if base.endswith("/mcp") else f"{base}/mcp"
         api = self._service.settings.api
-        host = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
-        address = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        bound = "127.0.0.1" if api.host in ("0.0.0.0", "::") else api.host  # noqa: S104
+        address = f"[{bound}]" if ":" in bound and not bound.startswith("[") else bound
         return f"http://{address}:{api.port}/mcp"
 
     # -- a turn --------------------------------------------------------------------------------

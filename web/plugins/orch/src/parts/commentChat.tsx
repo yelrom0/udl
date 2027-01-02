@@ -9,6 +9,7 @@ import { TextBox } from "@udl/ui";
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
+import { Failed, lastSaid, whyFailed } from "../chat/failed";
 import { Permission } from "../chat/permission";
 import {
 	clearPlace,
@@ -291,12 +292,13 @@ export function CommentChat({
 		return made;
 	};
 
-	const send = async (): Promise<void> => {
-		const said = question.trim();
+	const send = async (again = ""): Promise<void> => {
+		const said = again === "" ? question.trim() : again;
 		if (said === "" || asking) return;
 		setAsking(true);
 		setError(null);
-		setQuestion("");
+		// (What is in the box stays there when something else is sent again.)
+		if (again === "") setQuestion("");
 		setProposed(null);
 		try {
 			let current = chat;
@@ -325,6 +327,11 @@ export function CommentChat({
 	const pickModel = (name: string): void => {
 		setModelName(name);
 		keepModel(name);
+		if (chat?.state === "failed") {
+			// (Its question goes back into the box: the chat it was asked in goes away.)
+			const asked = lastSaid(chat.events);
+			setQuestion((old) => (old.trim() === "" ? asked : old));
+		}
 		// (A chat's model is fixed at its start: another model is another chat.)
 		chatId.current = "";
 		keepChat(item, "");
@@ -539,6 +546,20 @@ export function CommentChat({
 					})}
 					{running && <p className="text-xs opacity-70">The model is answering…</p>}
 				</section>
+			)}
+			{chat?.state === "failed" && place !== "panel" && place !== "window" && (
+				<Failed
+					again="Send again"
+					chat={chat}
+					hint={
+						whyFailed(chat).missing ? "Choose another model above, then send again." : undefined
+					}
+					onAgain={
+						asking || lastSaid(chat.events) === ""
+							? undefined
+							: () => void send(lastSaid(chat.events))
+					}
+				/>
 			)}
 			{proposed !== null && (
 				<section

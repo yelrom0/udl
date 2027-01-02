@@ -32,7 +32,12 @@ from udl.hub.config import OAuthRegistration
 from udl.hub.names import current_name
 from udl.hub.records import Workspace, WorkspaceName, WorkspaceStatus
 from udl.people.access_changes import notify_access_changed
-from udl.people.permissions import connect_refusal_message, connect_refused, may_connect
+from udl.people.permissions import (
+    connect_refusal_message,
+    connect_refused,
+    may_connect,
+    not_a_member,
+)
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
     OAUTH_ACCESS_PREFIX,
@@ -1035,7 +1040,7 @@ class OAuthServer:
         asked = self.workspace_of_resource(request.resource)
         named = await current_name(self._hub, asked) if asked is not None else None
         refusal: str | None = None
-        if named is not None:
+        if asked is not None and named is not None:
             if named in workspaces:
                 workspaces = [named]
             else:
@@ -1043,7 +1048,8 @@ class OAuthServer:
                 if any(str(one.workspace) == named for one in memberships):
                     refusal = connect_refusal_message(named)
                 else:
-                    refusal = f"You are not a member of workspace {asked!r}."
+                    outside = not_a_member(asked, hub_admin=user.hub_admin)
+                    refusal = f"{outside.message}. {outside.hint}"
                     named = asked  # (the new name of a renamed one is its members' to know)
         elif not workspaces:
             if not memberships:
@@ -1116,10 +1122,7 @@ class OAuthServer:
             )
         membership = await self._membership(user, workspace)
         if membership is None:
-            raise NotAllowed(
-                f"You are not a member of workspace {given!r}",
-                hint="Ask a hub admin to add you to it.",
-            )
+            raise not_a_member(given, hub_admin=user.hub_admin)
         if not may_connect(membership.role.value, hub_admin=user.hub_admin):
             raise connect_refused(workspace)
         chosen = self._choose_scopes(scopes, request.scopes)
@@ -1499,7 +1502,7 @@ class OAuthServer:
             raise Unauthorized("The person this token belongs to is no longer active")
         membership = await self._membership(user, str(grant.workspace))
         if membership is None:
-            raise NotAllowed(f"You are not a member of workspace {grant.workspace!r}")
+            raise not_a_member(str(grant.workspace), hub_admin=user.hub_admin)
         if not may_connect(membership.role.value, hub_admin=user.hub_admin):
             raise connect_refused(str(grant.workspace))
         await self._note_grant_used(grant)
@@ -1620,10 +1623,7 @@ class OAuthServer:
         if workspace is None:
             raise NotAllowed("Choose a workspace", hint="Pick one of your workspaces.")
         if workspace not in await self._active_workspaces(user):
-            raise NotAllowed(
-                f"You are not a member of workspace {workspace!r}",
-                hint="Ask a hub admin to add you to it.",
-            )
+            raise not_a_member(workspace, hub_admin=user.hub_admin)
         chosen = self._choose_scopes(scopes, pending.scopes)
         if chosen is None:
             raise NotAllowed(

@@ -206,6 +206,10 @@ class Codex(AgentRunner[CodexOptions]):
 
     # -- what it is ----------------------------------------------------------------------------
 
+    @property
+    def programs(self) -> tuple[str, ...]:
+        return tuple(self.options.cli[:1])
+
     async def health(self) -> RunnerHealth:
         """`codex --version` and `codex login status`: whether it is here and signed in, and
         whether udl's rules are on the host."""

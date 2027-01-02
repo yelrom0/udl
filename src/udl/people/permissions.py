@@ -454,6 +454,17 @@ def connect_refused(workspace: str) -> NotAllowed:
     return NotAllowed(connect_refusal_message(workspace))
 
 
+def not_a_member(workspace: str, *, hub_admin: bool) -> NotAllowed:
+    """The refusal of a person who connects a program to a workspace they are not in, with what
+    gets them in: a hub admin can do that themselves."""
+    return NotAllowed(
+        f"You are not a member of workspace {workspace!r}",
+        hint="You are a hub admin: add yourself to it under Settings, Members."
+        if hub_admin
+        else "Ask a hub admin to add you to it.",
+    )
+
+
 _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
     "guest": ("orch.read",),
     "maintainer": (

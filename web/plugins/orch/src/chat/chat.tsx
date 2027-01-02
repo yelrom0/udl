@@ -20,9 +20,10 @@ import {
 import { useChat, useChatRunners, useKeys } from "../hooks";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
-import { isChatting, isOver } from "../model";
+import { type Chat, isChatting, isOver } from "../model";
 import { useSelectedProject } from "../stores/project";
 import { Composer } from "./composer";
+import { Failed, lastSaid, whyFailed } from "./failed";
 import { Chats, Context } from "./header";
 import { NewChat } from "./new";
 import { Permission } from "./permission";
@@ -102,6 +103,19 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 		} catch (failure) {
 			ctx.toast(messageOf(failure), "error");
 		}
+	};
+
+	// (A chat that failed takes no more turns, so what was said goes to a new one like it. A chat
+	// about an item works in a folder udl made for it, so the new one gets its own.)
+	const sendAgain = async (failed: Chat, text: string): Promise<void> => {
+		await chat.start({
+			...(failed.provider === "" ? { runner: failed.runner } : { provider: failed.provider }),
+			host: failed.host,
+			directory: failed.about === null ? failed.directory : "",
+			model: failed.model,
+			text,
+			...(failed.about === null ? {} : { about: failed.about }),
+		});
 	};
 
 	const openWindow = (): void => {
@@ -211,6 +225,29 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 					/>
 				)}
 			</div>
+			{said?.state === "failed" &&
+				place !== "box" &&
+				(whyFailed(said).missing ? (
+					<Failed
+						again="Start a chat elsewhere"
+						chat={said}
+						onAgain={() => {
+							void chat.draft();
+						}}
+					/>
+				) : (
+					<Failed
+						again="Send again"
+						chat={said}
+						onAgain={
+							lastSaid(said.events) === ""
+								? undefined
+								: () => {
+										void sendAgain(said, lastSaid(said.events));
+									}
+						}
+					/>
+				))}
 			{said?.permission != null && place !== "box" && (
 				<Permission
 					chat={said}

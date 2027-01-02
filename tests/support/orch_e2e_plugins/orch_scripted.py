@@ -14,6 +14,7 @@ the file back without that turn, so each turn happens once. A step is one of:
 - `{"mcp": {"tool": "orch_ask", "arguments": {...}}}` — a call on udl's MCP server, with the
   token the session was given, as a real agent's tool call is;
 - `{"shell": ["git", "add", "-A"]}` — a program, in the session's own folder;
+- `{"fail": "no more credit"}` — the turn stops with that error;
 - `{"wait": 0.1}` — a pause, for a turn that has to let the server get somewhere first.
 
 A turn ends with its last step's answer as its text. Nothing here reaches the network but udl's
@@ -35,6 +36,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 
 # Local Imports
+from udl.errors import PluginFailed
 from udl.plugins.runners.base import (
     AgentEvent,
     AgentRunner,
@@ -155,6 +157,8 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
             if "wait" in step:
                 await asyncio.sleep(float(str(step["wait"])))
                 continue
+            if "fail" in step:
+                raise PluginFailed(str(step["fail"]))
             if "say" in step:
                 said = str(step["say"])
                 continue

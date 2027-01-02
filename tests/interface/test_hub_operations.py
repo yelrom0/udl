@@ -68,6 +68,7 @@ from udl.hub.records import Workspace, WorkspaceStatus
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
+from udl.people.memberships import Memberships
 from udl.people.oauth_server import AuthorizationRequest, OAuthServer
 from udl.people.operations import DeleteOAuthClientRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -1115,6 +1116,69 @@ async def _assert_leftovers_gone(db: DBManager, workspace: str) -> None:
     assert await db.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})) == []
     user = next(one for one in await db.list_records(User, RecordQuery()) if one.handle == handle)
     assert user.default_workspace is None
+
+
+async def test_whoever_creates_a_workspace_is_its_owner(tmp_path: Path) -> None:
+    """(45.64) A hub admin could open the workspace they had made, but a program they connected
+    was refused: nobody was a member of it."""
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        alice = await services.hub.upsert_record(
+            User(
+                handle="alice",
+                display_name="Alice",
+                email="alice@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=True,
+            )
+        )
+        token = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name=alice.handle, user_id=alice.id, hub_admin=True)
+        )
+        try:
+            await HubOperations(services).call("create_workspace", CreateWorkspaceRequest(name="b"))
+        finally:
+            current_principal.reset(token)
+
+        found = await services.hub.list_records(Membership, RecordQuery(where={"workspace": "b"}))
+        assert [(one.user, one.role) for one in found] == [("alice", Role.OWNER)]
+
+
+async def test_a_workspace_made_with_the_server_s_key_has_no_members(tmp_path: Path) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await HubOperations(services).call("create_workspace", CreateWorkspaceRequest(name="b"))
+
+        found = await services.hub.list_records(Membership, RecordQuery(where={"workspace": "b"}))
+        assert found == []
+
+
+async def test_a_workspace_whose_first_member_cannot_be_saved_is_not_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+
+    async def failing(*_args: object, **_kwargs: object) -> Membership:
+        raise DatabaseError("the hub's database is down")
+
+    monkeypatch.setattr(Memberships, "set", failing)
+    async with await hub.services() as services:
+        token = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name="alice", user_id=UUID(int=1), hub_admin=True)
+        )
+        try:
+            with pytest.raises(DatabaseError, match="is down"):
+                await HubOperations(services).call(
+                    "create_workspace", CreateWorkspaceRequest(name="b")
+                )
+        finally:
+            current_principal.reset(token)
+
+        found = await services.hub.list_records(Workspace, RecordQuery(where={"name": "b"}))
+        assert found == []
 
 
 async def test_create_workspace_forgets_leftovers_and_leaves_an_existing_name_untouched(

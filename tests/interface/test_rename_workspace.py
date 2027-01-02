@@ -596,7 +596,9 @@ async def test_a_program_connected_at_the_old_address_stays_connected(tmp_path: 
         request_id = start.headers["location"].split("#", 1)[1]
         [bob] = await db.list_records(User, RecordQuery(where={"handle": "bob"}, limit=1))
         page = await app.state.oauth_server.page_request(UUID(request_id), bob)
-        assert page["refusal"] == "You are not a member of workspace 'default'."
+        assert page["refusal"] == (
+            "You are not a member of workspace 'default'. Ask a hub admin to add you to it."
+        )
         assert "personal" not in str(page)
         with pytest.raises(NotAllowed) as refused:
             await app.state.oauth_server.answer_request(

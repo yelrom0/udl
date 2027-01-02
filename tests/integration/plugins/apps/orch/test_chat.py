@@ -37,8 +37,9 @@ from udl.automations.models import EventList
 from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, UDLError
-from udl.hosts.shell import HostShell
+from udl.errors import NotAllowed, PluginFailed, UDLError
+from udl.hosts.models import SetHostRequest
+from udl.hosts.shell import Host, HostShell, HostTransport
 from udl.interfaces.security import CHAT_PREFIX, AgentTokens, authenticate
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppEvents, AppRecords
@@ -62,6 +63,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.tokens import OrchTokens, tokens_for
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
+from udl.plugins.runners import manage
 from udl.plugins.runners.base import AgentEvent, SessionRef, TextDelta, TurnEnded, TurnReason
 from udl.plugins.runners.manage import Harnesses
 from udl.plugins.secrets.base import SecretRef
@@ -92,10 +94,31 @@ class BrokenRunner(FakeRunner):
         raise RuntimeError("no harness here")
 
 
+WITHOUT: set[str] = set()
+"""The hosts the fake harness isn't installed on (a test says which)."""
+
+
+class AbsentRunner(ChatRunner):
+    """A harness that is installed on some hosts only."""
+
+    name: ClassVar[str] = "absent"
+
+    async def missing(self) -> str | None:
+        host = self.shell.host.name
+        if host == "asleep":
+            raise TimeoutError
+        if host == "hanging":
+            await asyncio.Event().wait()
+        if host == "unreachable":
+            raise PluginFailed("The host did not say: ssh: no route to host")
+        return "absent-cli" if host in WITHOUT else None
+
+
 def orch_registry(*, broken: bool = False) -> PluginRegistry:
     """The memory database, the secret store, the fake harness, and orch."""
     plugins = registry()
     plugins.register(RUNNERS, ChatRunner)
+    plugins.register(RUNNERS, AbsentRunner)
     if broken:
         plugins.register(RUNNERS, BrokenRunner)
     plugins.register(APPS, Orch)
@@ -111,6 +134,7 @@ def fresh() -> None:
     STORE.turns = 0
     STORE.gates.clear()
     SERVICE.clear()
+    WITHOUT.clear()
 
 
 @pytest.fixture
@@ -235,6 +259,123 @@ async def test_a_chat_in_a_folder_that_is_not_absolute_is_refused(service: UDLSe
     chats: object = await service.call("orch_chat_list", {})
     assert isinstance(chats, ChatList)
     assert chats.items == [], "no chat is left behind"
+
+
+@pytest.mark.parametrize(
+    ("without", "hint"),
+    [
+        ({"local"}, "It is installed on elsewhere: choose it there."),
+        ({"local", "elsewhere"}, "Install it there, or choose another model."),
+    ],
+)
+async def test_a_chat_with_a_program_that_is_not_installed_is_refused(
+    service: UDLService, without: set[str], hint: str
+) -> None:
+    """(45.64) The person hears it while their words are still in the box, and where the program
+    is: before, the chat was saved, failed at its first turn and never said why."""
+    for name in ("elsewhere", "asleep"):
+        await add_host(service, name)
+    WITHOUT.update(without)
+    token = as_owner()
+    try:
+        with pytest.raises(NotAllowed) as refused:
+            await service.call(
+                "orch_chat_start", {"runner": "absent", "directory": "/work", "text": "hello"}
+            )
+    finally:
+        current_principal.reset(token)
+
+    assert refused.value.message == "absent-cli isn't installed on udl's own machine"
+    assert refused.value.hint == hint
+    assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+@pytest.mark.parametrize("host", ["asleep", "hanging", "unreachable"])
+async def test_a_chat_on_a_machine_that_is_off_says_that_it_cannot_be_reached(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """(45.64) Not "isn't installed", which would send the person to install it."""
+    monkeypatch.setattr(manage, "HAS_WITHIN", 0.05)
+    await add_host(service, host)
+    app = await orch_of(service)
+    monkeypatch.setattr(
+        app, "settings", app.settings.model_copy(update={"hub_url": "https://udl.example/mcp"})
+    )
+    token = as_owner()
+    try:
+        with pytest.raises(PluginFailed) as refused:
+            await service.call(
+                "orch_chat_start",
+                {"runner": "absent", "host": host, "directory": "/work", "text": "hello"},
+            )
+    finally:
+        current_principal.reset(token)
+
+    assert refused.value.message == f"udl can't reach {host}"
+    assert refused.value.hint == "Check that it is switched on, or choose another machine."
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+async def add_host(service: UDLService, name: str) -> None:
+    """Another machine, which udl reaches over SSH."""
+    await service.hosts.set(
+        SetHostRequest(
+            host=Host(
+                name=name, transport=HostTransport.SSH, ssh=f"{name}.example", work_dir="/work"
+            )
+        )
+    )
+
+
+async def orch_of(service: UDLService) -> Orch:
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    return app
+
+
+async def test_a_chat_on_another_machine_is_told_where_udl_is(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(45.64) It was given `127.0.0.1`, which is the other machine itself: its harness reached
+    no tool of udl's, and could not ask before it acted."""
+    await add_host(service, "elsewhere")
+    app = await orch_of(service)
+    monkeypatch.setattr(
+        app, "settings", app.settings.model_copy(update={"hub_url": "https://udl.example/mcp"})
+    )
+
+    await started(service, host="elsewhere")
+    await started(service)
+
+    given = [str(spec.mcp.url) for spec in STORE.specs.values() if spec.mcp is not None]
+    assert given == ["https://udl.example/mcp", "http://127.0.0.1:8765/mcp"]
+
+
+async def test_a_chat_on_another_machine_is_refused_when_udl_has_no_address(
+    service: UDLService,
+) -> None:
+    await add_host(service, "elsewhere")
+
+    with pytest.raises(NotAllowed, match="elsewhere cannot reach udl") as refused:
+        await started(service, host="elsewhere")
+
+    assert refused.value.hint is not None
+    assert "hub_url" in refused.value.hint
+    assert STORE.specs == {}, "no harness is started"
+    chats: object = await service.call("orch_chat_list", {})
+    assert isinstance(chats, ChatList)
+    assert chats.items == [], "no chat is left behind"
+
+
+async def test_a_chat_with_a_program_that_is_there_starts(service: UDLService) -> None:
+    WITHOUT.add("elsewhere")
+    chat = await started(service, runner="absent")
+    assert chat.state is SessionState.IDLE
 
 
 async def test_what_the_person_said_is_the_first_line_of_the_transcript(

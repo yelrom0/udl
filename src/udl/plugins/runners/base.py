@@ -29,7 +29,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 from uuid import uuid4
 
 # Package Imports
@@ -49,7 +49,7 @@ from udl.config import Duration
 
 # Local Imports
 from udl.core.markdown import Markdown
-from udl.errors import ErrorCode, PluginError, UDLError
+from udl.errors import ErrorCode, PluginError, PluginFailed, UDLError
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits, unit_name
 from udl.plugins.requirements import Requirement
 from udl.plugins.ui.base import UIBundle
@@ -375,6 +375,11 @@ class RunnerModel(_Model):
     """What it is for, when the runner says."""
 
 
+_NOT_THERE: Final = (1, 127)
+"""What `command -v` ends with when there is no such program: bash says 1, dash 127. Anything else
+is not its answer (ssh ends with 255 when it does not reach the host)."""
+
+
 class AgentRunner[O: RunnerOptions](ABC):
     """A harness udl drives, on one host (the kind's interface)."""
 
@@ -407,6 +412,30 @@ class AgentRunner[O: RunnerOptions](ABC):
     def clock(self) -> Clock:
         """Its clock (what it waits with, and what a limit's time is read from)."""
         return self._clock
+
+    @property
+    def programs(self) -> tuple[str, ...]:
+        """The programs of the host a session needs (none: it runs nothing there)."""
+        return ()
+
+    async def missing(self) -> str | None:
+        """The first of `programs` that is not on the host, or None when they all are. Quicker
+        than `health`, which also asks for the sign-in and runs the harness's doctor, so it can
+        be asked before a session is started (45.64). Raises PluginFailed when the host did not
+        say: one that is off says nothing about its programs."""
+        for program in self.programs:
+            asked = await self.shell.run(
+                ["sh", "-c", f"command -v {shlex.quote(program)}"], check=False
+            )
+            if asked.returncode in _NOT_THERE:
+                return program
+            if asked.returncode != 0:
+                said = (asked.stderr or asked.stdout).strip().splitlines()
+                raise PluginFailed(
+                    f"The host did not say whether it has {program}: "
+                    f"{said[-1] if said else f'exit code {asked.returncode}'}"
+                )
+        return None
 
     @abstractmethod
     async def health(self) -> RunnerHealth:

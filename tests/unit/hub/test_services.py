@@ -938,9 +938,12 @@ async def test_statuses_time_out_a_hanging_workspace_and_report_the_others(
     services = WorkspaceServices(
         settings_for(tmp_path, hub), found, clock=clock, workspace_timeout=0.5
     )
-    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    _, answering = await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
     hung = asyncio.Event()
     original = services.status_of
+    # (Its database is made before the clock runs: on a busy machine that alone can take longer
+    # than the limit, which is for the workspace that hangs.)
+    await original(answering)
 
     async def status(workspace: Workspace) -> WorkspaceRuntimeStatus:
         if workspace.name == "a":

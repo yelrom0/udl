@@ -27,8 +27,15 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 # Local Imports
-from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, ToolUnavailable
-from udl.hosts.shell import DEFAULT_TIMEOUT, Host
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    PluginError,
+    PluginFailed,
+    ToolUnavailable,
+)
+from udl.hosts.shell import DEFAULT_TIMEOUT, LOCAL, Host
 from udl.plugins.registry import RUNNERS
 from udl.plugins.runners.base import (
     AnAgentRunner,
@@ -66,6 +73,10 @@ version. Anything else is refused before a command runs."""
 
 TAIL: Final = 4_000
 """How much of an install's output is kept: its end, in characters, where a problem shows."""
+
+HAS_WITHIN: Final = 5.0
+"""How many seconds a host gets to say whether it has a program: a person is waiting for the
+answer, and a host that is off must not hold it up."""
 
 LOGIN_TIMEOUT = timedelta(minutes=10)
 """How long a relayed sign-in gets before it is ended."""
@@ -370,6 +381,40 @@ class Harnesses:
         key = (host, name)
         async with self._lock(key):
             return await self._runner(key, host, name)
+
+    async def require(self, host: str, name: str) -> AnAgentRunner:
+        """The runner called `name` on `host`, when its program is there. Raises NotAllowed when
+        it isn't, naming the hosts that have it, and PluginFailed when the host does not answer
+        (45.64)."""
+        runner = await self.runner(host, name)
+        where = "udl's own machine" if host == LOCAL else host
+        try:
+            program = await asyncio.wait_for(runner.missing(), HAS_WITHIN)
+        except (PluginFailed, ToolUnavailable, TimeoutError) as failure:
+            raise PluginFailed(
+                f"udl can't reach {where}",
+                hint="Check that it is switched on, or choose another machine.",
+            ) from failure
+        if program is None:
+            return runner
+        others = [one.name for one in await self._service.hosts.all() if one.name != host]
+        found = await asyncio.gather(*(self._has(other, name) for other in others))
+        there = [other for other, has in zip(others, found, strict=True) if has]
+        raise NotAllowed(
+            f"{program} isn't installed on {where}",
+            hint=f"It is installed on {' and '.join(there)}: choose it there."
+            if there
+            else "Install it there, or choose another model.",
+        )
+
+    async def _has(self, host: str, name: str) -> bool:
+        """Whether `host` has the program of the runner called `name` (a host that cannot be
+        asked is not one to send a person to)."""
+        try:
+            runner = await self.runner(host, name)
+            return await asyncio.wait_for(runner.missing(), HAS_WITHIN) is None
+        except _ASK_FAILED:
+            return False
 
     def _lock(self, key: tuple[str, str]) -> asyncio.Lock:
         """The lock for `key` (made the first time it is asked for)."""
