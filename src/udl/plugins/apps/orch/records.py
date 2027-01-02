@@ -664,6 +664,9 @@ class HumanAction(Record):
     """Who that task was assigned to then."""
     task_waited_on: str | None = None
     """What that task waited on then, when it was blocked."""
+    made_due: list[Key] = Field(default_factory=list[Key])
+    """The to-dos that waited `after` that task, and became `now` as it was merged: an undo lets
+    them wait again."""
 
     @classmethod
     def example(cls) -> Self:

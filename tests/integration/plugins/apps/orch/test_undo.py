@@ -43,6 +43,7 @@ from udl.plugins.apps.orch.models import (
     QUEUED,
     Action,
     ActionState,
+    ActionWhen,
     AQuestion,
     NoteKind,
     OwnerKind,
@@ -455,6 +456,99 @@ async def test_a_person_s_task_that_waited_on_a_question_waits_on_it_again(
 
     task = await task_of(service, "F-1.3")
     assert (task.state, task.blocked_on) == (BLOCKED, asked_in.key)
+
+
+async def blocked_and_finished(service: UDLService) -> tuple[str, str]:
+    """A person's task, `F-1.3`, that waited on a question when its to-do was finished; the keys
+    of the to-do and the question."""
+    await person_s_task(service, "F-1.4")
+    key = await person_s_task(service, "F-1.3")
+    asked_in = await service.call(
+        "orch_ask", {"project": "udl", "task": "F-1.3", "title": "Which?", "blocking": True}
+    )
+    assert isinstance(asked_in, Question)
+    await finish(service, key)
+    return key, asked_in.key
+
+
+async def test_a_task_whose_question_was_answered_meanwhile_waits_on_nothing(
+    service: UDLService,
+) -> None:
+    """(What the answer would have done had the task still waited: first in the person's list.)"""
+    key, question = await blocked_and_finished(service)
+    await answer(service, question, "The left one.")
+
+    await undo_action(service, key)
+
+    task = await task_of(service, "F-1.3")
+    assert (task.state, task.blocked_on, task.assignee) == (QUEUED, None, "user:claude")
+    queue = await queue_of(TaskRecords(AppRecords(service.db)), project="udl", agent="user:claude")
+    assert [(one.key, one.position) for one in queue] == [("F-1.3", 0), ("F-1.4", 1)]
+
+
+async def test_a_task_whose_question_was_closed_meanwhile_still_waits_for_a_person(
+    service: UDLService,
+) -> None:
+    """(Closing a question unblocks nothing, whether its task was finished or not.)"""
+    key, question = await blocked_and_finished(service)
+    await service.call(
+        "orch_close_question", {"project": "udl", "key": question, "outcome": "Not needed."}
+    )
+
+    await undo_action(service, key)
+
+    task = await task_of(service, "F-1.3")
+    assert (task.state, task.blocked_on) == (BLOCKED, question)
+
+
+async def waits_for(service: UDLService, task: str, title: str = "Then this") -> str:
+    """A to-do that is due once `task` is merged; its key."""
+    found = await service.call(
+        "orch_set_action", {"project": "udl", "title": title, "when": "after", "after": task}
+    )
+    assert isinstance(found, Action)
+    return found.key
+
+
+async def due(service: UDLService, key: str) -> tuple[str, str | None]:
+    """When the to-do `key` is due, and after which task."""
+    found = await acted.ActionRecords(AppRecords(service.db)).action("udl", key)
+    assert found is not None
+    return found.when.value, found.after
+
+
+async def test_what_was_due_only_because_of_it_waits_again(service: UDLService) -> None:
+    key = await person_s_task(service, "F-1.3")
+    waiting = [await waits_for(service, "F-1.3"), await waits_for(service, "F-1.3", "And this")]
+    elsewhere = await waits_for(service, "F-1.1")
+    at_once = await to_do(service)
+    await finish(service, key)
+    assert [await due(service, one) for one in waiting] == [("now", None), ("now", None)]
+
+    await undo_action(service, key)
+
+    assert [await due(service, one) for one in waiting] == [("after", "F-1.3")] * 2
+    assert await due(service, elsewhere) == ("after", "F-1.1")
+    assert await due(service, at_once) == ("now", None)
+
+    await finish(service, key)
+    assert [await due(service, one) for one in waiting] == [("now", None), ("now", None)]
+
+
+async def test_what_was_done_or_put_off_meanwhile_stays_as_it_is(service: UDLService) -> None:
+    key = await person_s_task(service, "F-1.3")
+    done, later = await waits_for(service, "F-1.3"), await waits_for(service, "F-1.3", "Later")
+    await finish(service, key)
+    await finish(service, done, "Did that already.")
+    actions = acted.ActionRecords(AppRecords(service.db))
+    put_off = await actions.action("udl", later)
+    assert put_off is not None
+    await actions.save_action(put_off.model_copy(update={"when": ActionWhen.LATER}))
+
+    await undo_action(service, key)
+
+    assert await due(service, done) == ("now", None)
+    assert await due(service, later) == ("later", None)
 
 
 async def test_a_person_s_task_nobody_had_goes_back_to_nobody(service: UDLService) -> None:

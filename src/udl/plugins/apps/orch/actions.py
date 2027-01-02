@@ -43,15 +43,18 @@ from udl.plugins.apps.orch.events import (
 )
 from udl.plugins.apps.orch.models import (
     AFTER,
+    BLOCKED,
     CANCELLED,
     DONE,
     MERGED,
     OPEN,
+    QUEUED,
     ActionState,
     ActionWhen,
     NoteKind,
     OwnerKind,
     Principal,
+    QuestionState,
 )
 from udl.plugins.apps.orch.records import (
     Counters,
@@ -60,6 +63,7 @@ from udl.plugins.apps.orch.records import (
     NoteRecords,
     Project,
     ProjectRecords,
+    QuestionRecords,
     Task,
     TaskRecords,
     matching_values,
@@ -387,6 +391,7 @@ async def finish(
         author = (by.who if by is not None else "") or "human"
         tasks = TaskRecords(actions.records)
         merged: Task | None = None
+        made_due: list[HumanAction] = []
         if action.task is not None:
             task = await tasks.task(project, action.task)
             if task is not None:
@@ -427,7 +432,7 @@ async def finish(
                             )
                     # (A person's task merges here, with no PR: what waited `after` it is now
                     # due.)
-                    await become_now(actions, project=project, task=task.key)
+                    made_due = await become_now(actions, project=project, task=task.key)
         saved = await actions.save_action(
             action.model_copy(
                 update={
@@ -437,6 +442,7 @@ async def finish(
                     "task_was": merged.state if merged is not None else None,
                     "task_was_of": merged.assignee if merged is not None else None,
                     "task_waited_on": merged.blocked_on if merged is not None else None,
+                    "made_due": [one.key for one in made_due],
                 }
             )
         )
@@ -455,7 +461,8 @@ async def undo(
     """Open the finished action called `key` again (45.45): it is not done after all. Its task
     keeps the result it was told, with a correction behind it. When finishing it had merged the
     task (a person's, `finish()`), that one goes back to the state and the person it had, at the
-    front of their list — unless it has moved on since. All of it is one write.
+    front of their list, and the to-dos that were due only because of that merge wait for it
+    again — unless it has moved on since. All of it is one write.
 
     Raises DoesNotExist when there is no such action, and NotAllowed when it is not done."""
     action = await _action(actions, project=project, key=key)
@@ -475,6 +482,7 @@ async def undo(
                     "task_was": None,
                     "task_was_of": None,
                     "task_waited_on": None,
+                    "made_due": [],
                 }
             )
         ]
@@ -500,6 +508,7 @@ async def undo(
                 who = Principal(kind="human", name=author)
                 moved = await _moved_back(tasks, task, action, by=who)
                 also.append(move_note(task, moved[0], who))
+                also.extend(await _waiting_again(actions, action, task=task.key))
         await tasks.save_all(moved, also=also)
         opened = await _action(actions, project=project, key=key)
         await actions.say_reopened(opened, by=author)
@@ -510,17 +519,36 @@ async def _moved_back(
     tasks: TaskRecords, task: Task, action: HumanAction, *, by: Principal
 ) -> list[Task]:
     """`task` as it was before `action` merged it, first in its person's list, and the rest of
-    that list behind it."""
+    that list behind it. A question it waited on that was answered meanwhile isn't waited on
+    again: the task is where that answer would have put it (`questions.answer()`)."""
     person = action.task_was_of
-    back = transitions.move(
-        task, action.task_was or OPEN, by=by, note=action.task_waited_on or ""
-    ).model_copy(update={"assignee": person, "position": None if person is None else 0})
+    state, waited_on = action.task_was or OPEN, action.task_waited_on
+    if state == BLOCKED and waited_on is not None:
+        question = await QuestionRecords(tasks.records).question(task.project, waited_on)
+        if question is not None and question.state is QuestionState.ANSWERED:
+            state, waited_on = QUEUED if person is not None else OPEN, None
+    back = transitions.move(task, state, by=by, note=waited_on or "").model_copy(
+        update={"assignee": person, "position": None if person is None else 0}
+    )
     if person is None:
         return [back]
     others = await queues.queue_of(tasks, project=task.project, agent=person)
     return [
         back,
         *(one.model_copy(update={"position": at + 1}) for at, one in enumerate(others)),
+    ]
+
+
+async def _waiting_again(
+    actions: ActionRecords, action: HumanAction, *, task: str
+) -> list[HumanAction]:
+    """The to-dos that finishing `action` made due, waiting `after` the task called `task` again:
+    the ones still open and due now. One that was done, dropped or put off meanwhile stays."""
+    found = [await actions.action(action.project, key) for key in action.made_due]
+    return [
+        one.model_copy(update={"when": ActionWhen.AFTER, "after": task})
+        for one in found
+        if one is not None and one.state is ActionState.OPEN and one.when is ActionWhen.NOW
     ]
 
 
