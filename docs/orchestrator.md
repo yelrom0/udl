@@ -534,6 +534,11 @@ udl orch merge --key 12.1 --confirm yelrom0/udl#42 \
     --sha 4f1c2ab                                     # a person's merge (or the merger's)
 ```
 
+A task that is still open, queued or in progress becomes ready and merged once GitHub has merged its
+pull. One that is blocked, cancelled or moved is refused before anything is asked of GitHub: move it
+back to work first. `--repo` of `udl orch tasks set` takes a repo's short name or its name on
+GitHub (`yelrom0/udl`), and refuses one the project doesn't have.
+
 The merge publishes `orch.task.merged`, takes the worktree away when the session ends, and moves the
 next task that needed it a step closer. A task merged into a promotion branch waits there for
 `udl orch promote --tasks 12.1`.
