@@ -139,14 +139,20 @@ def _builtin_operations() -> dict[str, Operation | None]:
 
 
 def _op_allows(statements: tuple[Statement, ...] | None, name: str, admin: bool) -> bool:
-    from udl.people.permissions import evaluate_for, required_permission
-    from udl.people.policy import WORKSPACE
-
     if statements is None:
         return False
     op = _builtin_operations().get(name)
-    if op is None:
-        return False
+    return op is not None and _allows(statements, op)
+
+
+def _allows(statements: tuple[Statement, ...], op: Operation) -> bool:
+    """Whether `statements` allow `op`, or could for something addressed to the agent (45.55:
+    a question asked of it is its to answer; the operation's own check knows which are)."""
+    from udl.people.permissions import evaluate_for, evaluate_read, required_permission
+    from udl.people.policy import WORKSPACE
+
+    if op.hints.theirs is not None and evaluate_read(statements, WORKSPACE).allowed:
+        return True
     return evaluate_for(statements, required_permission(op), op.hints.narrow, WORKSPACE).allowed
 
 
@@ -159,18 +165,11 @@ def agent_allowed(
     operations: dict[str, Operation] | None = None,
 ) -> bool:
     """Whether the statements of an agent's roles allow the operation `name` (57.4)."""
-    from udl.people.permissions import evaluate_for, required_permission
-    from udl.people.policy import WORKSPACE
-
     if admin and role is AgentRole.REVIEWER:
         return False
     if operations is not None:
         op = operations.get(name)
-        if op is None:
-            return False
-        return evaluate_for(
-            agent_statements(role, powers), required_permission(op), op.hints.narrow, WORKSPACE
-        ).allowed
+        return op is not None and _allows(agent_statements(role, powers), op)
     return _op_allows(agent_statements(role, powers), name, admin)
 
 

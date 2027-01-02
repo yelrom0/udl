@@ -54,7 +54,7 @@ from udl.core.operations import (
 )
 from udl.db.changes import ChangeKind
 from udl.db.manager import DBManager
-from udl.db.models import JsonObject
+from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name, Record, RecordQuery
 from udl.errors import (
     ConfigError,
@@ -102,6 +102,7 @@ from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import resources as res
 from udl.plugins.apps.orch import suggest as suggested
 from udl.plugins.apps.orch import workspace as space
+from udl.plugins.apps.orch.addressing import HUMANS, Addressing, rule_for
 from udl.plugins.apps.orch.agents import (
     Agent,
     AgentInfo,
@@ -698,6 +699,8 @@ class _ProjectReferences:
     questions: dict[str, stored.Question]
     actions: dict[str, stored.HumanAction]
     links: list[stored.Link]
+    rule: Addressing
+    """Which of the questions and to-dos are there for the caller (45.55)."""
 
 
 @dataclass
@@ -806,6 +809,7 @@ _AGENT_WORK_OPS: frozenset[str] = frozenset(
         "block",
         "reply",
         "list_questions",
+        "list_actions",
         "get_question",
         "push",
         "run_checks",
@@ -1006,113 +1010,32 @@ async def _visible_projects_for(
     return [one for one in projects if visibility.reads(one.name)]
 
 
-class _OwnRule:
-    """The inbox's own rule for `who=me` (45.17): what the current person sees by their handle
-    and permissions. The inbox and the waiting count both use it, so there is one rule."""
+async def _question_is_theirs(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the question a request names is asked of the caller."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    found = await AppRecords(service.db).list(
+        stored.Question,
+        RecordQuery(where={"project": name or "", "key": getattr(request, "key", "")}, limit=1),
+    )
+    if not found:
+        return False
+    rule = await rule_for(service, now=utcnow())
+    await rule.learn([found[0].to])
+    return rule.question_is_theirs(found[0])
 
-    def __init__(
-        self,
-        service: PermissionService,
-        principal: principals.Principal | None,
-        visibility: _Visibility,
-        policy_checked: bool,
-    ) -> None:
-        self.service = service
-        self.principal = principal
-        self.visibility = visibility
-        self.policy_checked = policy_checked
-        self.hub = service.hub_db
-        self.records = AppRecords(service.db)
-        self.workspace = service.workspace or "default"
-        self.personal_handle: str | None = None
-        self.wanted: set[str] = set()
-        self._active: dict[str, bool] = {}
 
-    async def setup(self) -> None:
-        """Work out whose inbox it is: the person behind the caller (a chat's or an agent's
-        owner when it acts for one)."""
-        person = _behind(self.principal)
-        if (
-            person is not None
-            and person.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT)
-            and person.on_behalf_of is not None
-        ):
-            person = _behind(person.on_behalf_of)
-        if person is None or person.is_owner:
-            self.personal_handle = "owner"
-        elif person.kind is principals.PrincipalKind.USER:
-            self.personal_handle = _name_of(person)
-        if self.personal_handle is not None:
-            self.wanted = set(
-                await stored.matching_values(self.records, names.make(self.personal_handle))
-            )
-
-    def allows(self, project: str, permission: str) -> bool:
-        """Whether the caller holds `permission` on `project` (or the whole workspace)."""
-        if not self.policy_checked:
-            return True
-        if not self.visibility.statements:
-            return False
-        return (
-            evaluate(self.visibility.statements, permission, WORKSPACE).allowed
-            or evaluate(
-                self.visibility.statements, permission, res.project(escape_glob(project))
-            ).allowed
-        )
-
-    async def _is_active(self, handle: str) -> bool:
-        if handle not in self._active:
-            if self.hub is None:
-                self._active[handle] = True
-            else:
-                self._active[handle] = await name_rewrite.is_active_member(
-                    self.hub, self.workspace, handle
-                )
-        return self._active[handle]
-
-    async def assigned_to_somebody(self, assignee: str | None) -> bool:
-        """Whether an action's assignee is somebody who can pick it up (a person still here)."""
-        if not assignee:
-            return False
-        if assignee in self.wanted:
-            return True
-        if names.is_person(assignee):
-            handle = names.handle(assignee) or ""
-            if handle == "owner":
-                return True
-            if self.hub is not None:
-                return await self._is_active(handle)
-        return True
-
-    def may_answer(self, project: str) -> bool:
-        """Whether the person may answer questions in `project`."""
-        return self.personal_handle is None or self.allows(project, "decide.answer")
-
-    def merge(self, project: str, merge: MergeList) -> MergeList:
-        """The merge list as the person may read it in `project`."""
-        if self.personal_handle is None:
-            return merge
-        if not self.allows(project, "decide.merge"):
-            return merge.model_copy(update={"ready": [], "coming": [], "held": [], "done": []})
-        return merge
-
-    def may_merge(self, project: str) -> bool:
-        """Whether the person may merge in `project`."""
-        return self.personal_handle is None or self.allows(project, "decide.merge")
-
-    async def actions(self, project: str, actions: list[Action]) -> list[Action]:
-        """The actions that are the person's in `project` (assigned to them, or unassigned and
-        they may write)."""
-        if self.personal_handle is None:
-            return list(actions)
-        may_write = self.allows(project, "orch.write")
-        kept: list[Action] = []
-        for one in actions:
-            if one.assignee in self.wanted or (
-                may_write and not await self.assigned_to_somebody(one.assignee)
-            ):
-                kept.append(one)
-        return kept
+async def _action_is_theirs(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the to-do a request names is the caller's."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    found = await AppRecords(service.db).list(
+        stored.HumanAction,
+        RecordQuery(where={"project": name or "", "key": getattr(request, "key", "")}, limit=1),
+    )
+    if not found:
+        return False
+    rule = await rule_for(service, now=utcnow())
+    await rule.learn([found[0].assignee])
+    return rule.action_is_theirs(found[0].project, found[0].assignee)
 
 
 def _redact_agent_list(
@@ -1377,7 +1300,8 @@ async def _set_task_resource(service: PermissionService, request: BaseModel) -> 
 
 
 async def _question_resource_for(service: PermissionService, project: object, key: object) -> str:
-    """A question's resource: the task it was asked in, else its project."""
+    """A question's resource: the task it was asked in, else its project. One that is not there
+    for the caller (45.55) is missing, as if it did not exist."""
     name = await _resolve_project(service, project)
     if not name:
         return WORKSPACE
@@ -1386,6 +1310,10 @@ async def _question_resource_for(service: PermissionService, project: object, ke
             stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
         if not found:
+            return MissingResource(res.project(name))
+        rule = await rule_for(service, now=utcnow())
+        await rule.learn([found[0].to])
+        if not rule.sees_question(found[0]):
             return MissingResource(res.project(name))
         if found[0].task:
             return await _task_resource_for(service, name, found[0].task)
@@ -1406,7 +1334,8 @@ async def _ask_resource(service: PermissionService, request: BaseModel) -> str:
 
 
 async def _action_resource_for(service: PermissionService, project: object, key: object) -> str:
-    """A human action's resource: the task it is about (or waits for), else its project."""
+    """A human action's resource: the task it is about (or waits for), else its project. One
+    that is not there for the caller (45.55) is missing, as if it did not exist."""
     name = await _resolve_project(service, project)
     if not name:
         return WORKSPACE
@@ -1417,6 +1346,10 @@ async def _action_resource_for(service: PermissionService, project: object, key:
         if not found:
             return MissingResource(res.project(name))
         action = found[0]
+        rule = await rule_for(service, now=utcnow())
+        await rule.learn([action.assignee])
+        if not rule.sees_action(action):
+            return MissingResource(res.project(name))
         task = action.task or action.after
         if task:
             return await _task_resource_for(service, name, task)
@@ -2268,8 +2201,16 @@ class Orch(AppPlugin[OrchSettings]):
                 title="What is to be done",
                 hints=OperationHints(read_only=True, filters_itself=True),
             ),
-            cls.operation("finish_action", title="Finish a human action"),
-            cls.operation("undo_action", title="Open a finished human action again"),
+            cls.operation(
+                "finish_action",
+                title="Finish a human action",
+                hints=OperationHints(theirs=_action_is_theirs),
+            ),
+            cls.operation(
+                "undo_action",
+                title="Open a finished human action again",
+                hints=OperationHints(theirs=_action_is_theirs),
+            ),
             cls.operation(
                 "drop_action",
                 title="Drop a human action",
@@ -2280,14 +2221,18 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "answer",
                 title="Answer a question",
-                hints=OperationHints(permission="decide.answer"),
+                hints=OperationHints(permission="decide.answer", theirs=_question_is_theirs),
             ),
             cls.operation(
                 "undo_answer",
                 title="Take an answer back",
-                hints=OperationHints(permission="decide.answer"),
+                hints=OperationHints(permission="decide.answer", theirs=_question_is_theirs),
             ),
-            cls.operation("reply", title="Reply on a question"),
+            cls.operation(
+                "reply",
+                title="Reply on a question",
+                hints=OperationHints(theirs=_question_is_theirs),
+            ),
             cls.operation("escalate", title="Pass a question up"),
             cls.operation("close_question", title="Close a question unanswered"),
             cls.operation(
@@ -3358,6 +3303,7 @@ class Orch(AppPlugin[OrchSettings]):
         needed = request.offset + request.limit
         page_size = max(needed, 50)
         item_cache: dict[tuple[OwnerKind, str, str], tuple[str, bool] | None] = {}
+        rule = await self._rule()
 
         def project_ok(project: str) -> bool:
             if visibility.full:
@@ -3407,7 +3353,8 @@ class Orch(AppPlugin[OrchSettings]):
                             if question.task
                             else project_ok(run.project)
                         )
-                        found = (question.title, allowed)
+                        await rule.learn([question.to])
+                        found = (question.title, allowed and rule.sees_question(question))
                 elif run.owner_kind is OwnerKind.ACTION:
                     action = await acted.ActionRecords(self.records).action(
                         run.project, run.owner_key
@@ -3419,7 +3366,8 @@ class Orch(AppPlugin[OrchSettings]):
                             if key
                             else project_ok(run.project)
                         )
-                        found = (action.title, allowed)
+                        await rule.learn([action.assignee])
+                        found = (action.title, allowed and rule.sees_action(action))
                 item_cache[cache_key] = found
             return item_cache[cache_key]
 
@@ -6340,8 +6288,17 @@ class Orch(AppPlugin[OrchSettings]):
             RecordQuery(where={"project": project}, among={"key": frozenset(extra)}),
         ):
             tasks[one.key] = one
+        rule = await self._rule(state.read.statements)
+        await rule.learn(
+            [*(one.to for one in questions.values()), *(one.assignee for one in actions.values())]
+        )
         data = _ProjectReferences(
-            features=features, tasks=tasks, questions=questions, actions=actions, links=links
+            features=features,
+            tasks=tasks,
+            questions=questions,
+            actions=actions,
+            links=links,
+            rule=rule,
         )
         state.projects[project] = data
         for task in tasks.values():
@@ -6633,7 +6590,7 @@ class Orch(AppPlugin[OrchSettings]):
             if question is None:
                 return None
             resource = _task_resource_or_project(where, question.task, state.resources)
-            if not state.read.allows(resource):
+            if not state.read.allows(resource) or not data.rule.sees_question(question):
                 return None
             return Reference(
                 ref=ref,
@@ -6653,7 +6610,7 @@ class Orch(AppPlugin[OrchSettings]):
             resource = _task_resource_or_project(
                 where, action.task or action.after, state.resources
             )
-            if not state.read.allows(resource):
+            if not state.read.allows(resource) or not data.rule.sees_action(action):
                 return None
             return Reference(
                 ref=ref,
@@ -7562,16 +7519,14 @@ class Orch(AppPlugin[OrchSettings]):
         if owner_kind is OwnerKind.FEATURE:
             return [(await self._require_feature(project, owner)).id]
         if owner_kind is OwnerKind.QUESTION:
-            found = await stored.QuestionRecords(self.records).question(project, owner)
-            if found is None:
-                raise DoesNotExist(
-                    f"There is no question called {owner!r} in {project!r}",
-                    hint="Name a question of this project as the note's owner.",
-                )
+            found, _ = await self._their_question(project, owner)
             return [found.id]
         if owner_kind is OwnerKind.ACTION:
             action = await acted.ActionRecords(self.records).action(project, owner)
-            if action is None:
+            rule = await self._rule()
+            if action is not None:
+                await rule.learn([action.assignee])
+            if action is None or not rule.sees_action(action):
                 raise DoesNotExist(
                     f"There is no action called {owner!r} in {project!r}",
                     hint="Name an action of this project as the note's owner.",
@@ -7843,9 +7798,8 @@ class Orch(AppPlugin[OrchSettings]):
 
         An action `after` a task names it, and becomes `now` when that task merges (28.3)."""
         project = await self._project(request.project)
-        assignee = names.normalize(request.assignee) if request.assignee is not None else None
-        if assignee is not None:
-            await self._check_assignable(assignee)
+        rule = await self._rule()
+        to = await rule.require(request.assignee)
         found = await acted.set_action(
             acted.ActionRecords(self.records),
             project=project,
@@ -7854,9 +7808,42 @@ class Orch(AppPlugin[OrchSettings]):
             when=request.when,
             after=request.after,
             task=request.task,
-            assignee=assignee,
+            assignee=None if to == HUMANS else to,
+            made_by=_by(_caller()).name,
         )
-        return _action(found)
+        return _action(found, rule)
+
+    async def _rule(self, statements: Sequence[Statement] | None = None) -> Addressing:
+        """Who questions and to-dos are for, as the caller sees them (45.55)."""
+        return await rule_for(
+            self._permission_service(), now=self.clock.now(), statements=statements
+        )
+
+    async def _their_action(self, project: str, key: str) -> Addressing:
+        """The rule, with the to-do `key` read: it is there for the caller, or DoesNotExist. An
+        agent touches only what is its own."""
+        rule = await self._rule()
+        found = await acted.ActionRecords(self.records).action(project, key)
+        if found is not None:
+            await rule.learn([found.assignee])
+        if found is None or not rule.sees_action(found):
+            if key.startswith("model-"):
+                raise DoesNotExist(
+                    "A model ask is not stored: it goes away when a model is back.",
+                    hint="Clear an outage or set another model on the agent's page.",
+                )
+            raise DoesNotExist(f"There is no action called {key!r} in {project!r}")
+        who = _caller()
+        if (
+            who is not None
+            and who.is_agent
+            and not rule.action_is_theirs(found.project, found.assignee)
+        ):
+            raise NotAllowed(
+                f"{key!r} is not yours: it is for {found.assignee or 'the humans'}",
+                hint="An agent finishes only the to-dos that are for it, or for a group of it.",
+            )
+        return rule
 
     async def list_actions(self, request: ListActionsRequest) -> Actions:
         """What is to be done, in the order it is due: now, then after, then later."""
@@ -7868,13 +7855,17 @@ class Orch(AppPlugin[OrchSettings]):
             when=request.when,
             assignee=request.assignee,
         )
+        rule = await self._rule(read.statements)
+        await rule.learn([one.assignee for one in all_actions])
         wanted: dict[str, set[str]] = {project: set()}
         for one in all_actions:
             key = one.task or one.after
             if key:
                 wanted[project].add(key)
         resources = await self._task_resources(wanted)
-        return await self._actions_of(project, all_actions, resources, read)
+        return await self._actions_of(
+            project, all_actions, resources, read, rule, mine=request.who == "me"
+        )
 
     async def _actions_of(
         self,
@@ -7882,12 +7873,19 @@ class Orch(AppPlugin[OrchSettings]):
         every: Sequence[stored.HumanAction],
         resources: dict[tuple[str, str], str],
         read: ResourceFilter,
+        rule: Addressing,
+        *,
+        mine: bool = False,
     ) -> Actions:
-        """Those of `every` the caller may read, each with its notes (one read for them all)."""
+        """Those of `every` that are there for the caller (with `mine`, that are theirs), each
+        with its notes (one read for them all)."""
         found = [
             one
             for one in every
             if _readable_task(read, one.project, one.task or one.after, resources)
+            and (
+                rule.action_is_theirs(one.project, one.assignee) if mine else rule.sees_action(one)
+            )
         ]
         notes = await stored.NoteRecords(self.records).for_owners(
             OwnerKind.ACTION, [one.id for one in found]
@@ -7899,7 +7897,7 @@ class Orch(AppPlugin[OrchSettings]):
         return Actions(
             project=project,
             actions=[
-                _action(one).model_copy(
+                _action(one, rule).model_copy(
                     update={"notes": [said[note.id] for note in notes.get(one.id, [])]}
                 )
                 for one in found
@@ -7907,30 +7905,25 @@ class Orch(AppPlugin[OrchSettings]):
         )
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
-        """Finish something only a person could do: the result is written as a note on the task
-        it is about, and that task, when it is a person's, is `merged`."""
+        """Finish something that was to be done: the result is written as a note on the task it
+        is about, and that task, when it is a person's, is `merged`. Whoever it is for may, and
+        whoever may write and sees it."""
         project = await self._project(request.project)
-        try:
-            found = await acted.finish(
-                acted.ActionRecords(self.records),
-                project=project,
-                key=request.key,
-                result=request.result,
-                by=_principal(),
-            )
-        except DoesNotExist:
-            if request.key.startswith("model-"):
-                raise DoesNotExist(
-                    "A model ask is not stored: it goes away when a model is back.",
-                    hint="Clear an outage or set another model on the agent's page.",
-                ) from None
-            raise
-        return _action(found)
+        rule = await self._their_action(project, request.key)
+        found = await acted.finish(
+            acted.ActionRecords(self.records),
+            project=project,
+            key=request.key,
+            result=request.result,
+            by=_principal(),
+        )
+        return _action(found, rule)
 
     async def undo_action(self, request: UndoActionRequest) -> Action:
         """Open a finished action again, because it is not done after all. Its result stays as a
         note on its task, and a correction is written behind it."""
         project = await self._project(request.project)
+        rule = await self._their_action(project, request.key)
         found = await acted.undo(
             acted.ActionRecords(self.records),
             project=project,
@@ -7938,37 +7931,32 @@ class Orch(AppPlugin[OrchSettings]):
             why=request.why,
             by=_principal(),
         )
-        return _action(found)
+        return _action(found, rule)
 
     async def drop_action(self, request: DropActionRequest) -> Action:
         """Drop something that is not going to be done, with the reason."""
         project = await self._project(request.project)
-        try:
-            found = await acted.drop(
-                acted.ActionRecords(self.records),
-                project=project,
-                key=request.key,
-                reason=request.reason,
-                by=_principal(),
-            )
-        except DoesNotExist:
-            if request.key.startswith("model-"):
-                raise DoesNotExist(
-                    "A model ask is not stored: it goes away when a model is back.",
-                    hint="Clear an outage or set another model on the agent's page.",
-                ) from None
-            raise
-        return _action(found)
+        rule = await self._their_action(project, request.key)
+        found = await acted.drop(
+            acted.ActionRecords(self.records),
+            project=project,
+            key=request.key,
+            reason=request.reason,
+            by=_principal(),
+        )
+        return _action(found, rule)
 
     # -- questions (28.1) ----------------------------------------------------------------------
 
     async def ask(self, request: AskRequest) -> Question:
-        """Ask something only the manager or a person can answer: it goes to the agent's manager
-        when that manager may answer, and to the humans when it may not.
+        """Ask something you cannot answer yourself: of whoever `to` names (a person, an agent, a
+        role or a group: only they see it), else of the agent's manager when that manager may
+        answer, and of the humans when it may not.
 
         A blocking question moves the task to `blocked`, so the agent's loop takes its next
         queued one (27.7); a non-blocking one leaves it working."""
         project = await self._project(request.project)
+        rule = await self._rule()
         found = await asked.ask(
             stored.QuestionRecords(self.records),
             project=project,
@@ -7980,33 +7968,38 @@ class Orch(AppPlugin[OrchSettings]):
             tasks=request.tasks,
             features=request.features,
             asked_by=await self._asker(request.task, project=project),
+            to=None if request.to is None else await rule.require(request.to),
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
     async def block(self, request: BlockRequest) -> Question:
         """Say that only a person can do this (28.1): `orch_ask`, blocking."""
         project = await self._project(request.project)
+        rule = await self._rule()
         found = await asked.block(
             stored.QuestionRecords(self.records),
             project=project,
             task=request.task,
             reason=request.reason,
             asked_by=await self._asker(request.task, project=project),
+            to=None if request.to is None else await rule.require(request.to),
             clock=self.clock,
             service=self.service,
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
     async def answer(self, request: AnswerRequest) -> Question:
         """Answer a question: the answer is written as a `decision` note on every task and
         feature it names, and a task it blocked is queued again at the front.
 
-        An agent answers only what was asked of it (a manager its reports' questions); a person
-        answers any."""
+        Whoever it is asked of may answer it, and whoever may answer questions and sees it; an
+        agent answers only what was asked of it (a manager its reports' questions)."""
         project = await self._project(request.project)
-        await self._may_answer(project, request.key)
+        rule = await self._may_answer(project, request.key)
         found = await asked.answer(
             stored.QuestionRecords(self.records),
             project=project,
@@ -8015,7 +8008,8 @@ class Orch(AppPlugin[OrchSettings]):
             by=_principal(),
             clock=self.clock,
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
     async def undo_answer(self, request: UndoAnswerRequest) -> Question:
         """Take an answer back: the question is open again. The answer stays in its thread and on
@@ -8023,7 +8017,7 @@ class Orch(AppPlugin[OrchSettings]):
 
         Whoever may answer the question may take its answer back."""
         project = await self._project(request.project)
-        await self._may_answer(project, request.key)
+        rule = await self._may_answer(project, request.key)
         found = await asked.undo(
             stored.QuestionRecords(self.records),
             project=project,
@@ -8032,23 +8026,32 @@ class Orch(AppPlugin[OrchSettings]):
             by=_principal(),
             clock=self.clock,
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
-    async def _may_answer(self, project: str, key: str) -> None:
-        """Refuse an agent a question that is not asked of it. A person answers any.
+    async def _their_question(self, project: str, key: str) -> tuple[stored.Question, Addressing]:
+        """The question `key`, when it is there for the caller, and the rule that says so.
+        Raises DoesNotExist for one that is not."""
+        rule = await self._rule()
+        found = await stored.QuestionRecords(self.records).question(project, key)
+        if found is not None:
+            await rule.learn([found.to])
+        if found is None or not rule.sees_question(found):
+            raise DoesNotExist(f"There is no question called {key!r} in {project!r}")
+        return found, rule
+
+    async def _may_answer(self, project: str, key: str) -> Addressing:
+        """Refuse an agent a question that is not asked of it. A person answers any they see.
 
         Raises DoesNotExist when there is no such question, and NotAllowed when it is another's."""
+        found, rule = await self._their_question(project, key)
         who = _caller()
-        if who is None or not who.is_agent:
-            return
-        mine = await stored.QuestionRecords(self.records).question(project, key)
-        if mine is None:
-            raise DoesNotExist(f"There is no question called {key!r} in {project!r}")
-        if mine.to != who.name:
+        if who is not None and who.is_agent and not rule.question_is_theirs(found):
             raise NotAllowed(
-                f"{key!r} is not yours to answer: it is asked of {mine.to!r}",
+                f"{key!r} is not yours to answer: it is asked of {found.to!r}",
                 hint="A manager answers what its own reports ask it.",
             )
+        return rule
 
     async def reply(self, request: ReplyRequest) -> Message:
         """Add a follow-up to a question's thread, from either side.
@@ -8069,7 +8072,7 @@ class Orch(AppPlugin[OrchSettings]):
         """Pass a question up: to the manager's manager when that one may answer, and to the
         humans at the top."""
         project = await self._project(request.project)
-        await self._may_touch(project, request.key)
+        rule = await self._may_touch(project, request.key)
         found = await asked.escalate(
             stored.QuestionRecords(self.records),
             project=project,
@@ -8078,14 +8081,15 @@ class Orch(AppPlugin[OrchSettings]):
             by=_principal(),
             service=self.service,
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
     async def close_question(self, request: CloseQuestionRequest) -> Question:
         """Close a question nobody answered, with what was done about it instead.
 
         An agent closes only what was asked of it; a person closes any."""
         project = await self._project(request.project)
-        await self._may_touch(project, request.key)
+        rule = await self._may_touch(project, request.key)
         found = await asked.close(
             stored.QuestionRecords(self.records),
             project=project,
@@ -8093,28 +8097,25 @@ class Orch(AppPlugin[OrchSettings]):
             outcome=request.outcome,
             by=_principal(),
         )
-        return _question(found)
+        await rule.learn([found.to])
+        return _question(found, rule)
 
-    async def _may_touch(self, project: str, key: str, *, sides: bool = False) -> None:
+    async def _may_touch(self, project: str, key: str, *, sides: bool = False) -> Addressing:
         """Refuse an agent that may not touch question `key`: what is asked of it, and — with
-        `sides` — what it asked itself. A person (or udl itself) may touch any.
+        `sides` — what it asked itself. A person (or udl itself) may touch any they see.
 
         Raises DoesNotExist when there is no such question, and NotAllowed when it is another's."""
+        found, rule = await self._their_question(project, key)
         who = _caller()
-        if who is None or not who.is_agent:
-            return
-        found = await stored.QuestionRecords(self.records).question(project, key)
-        if found is None:
-            raise DoesNotExist(f"There is no question called {key!r} in {project!r}")
-        mine: set[str] = {found.to}
-        if sides and found.asked_by:
-            mine.add(found.asked_by)
-        if who.name not in mine:
+        if who is None or not who.is_agent or rule.question_is_theirs(found):
+            return rule
+        if not sides or found.asked_by != who.name:
             raise NotAllowed(
                 f"{key!r} is not yours: it is asked of {found.to!r}"
                 + (f" and was asked by {found.asked_by!r}" if found.asked_by else ""),
                 hint="An agent touches the questions asked of it (and, in a thread, its own).",
             )
+        return rule
 
     async def list_questions(self, request: ListQuestionsRequest) -> Questions:
         """The questions waiting, oldest first, narrowed by state, who they are asked of, and the
@@ -8124,6 +8125,8 @@ class Orch(AppPlugin[OrchSettings]):
         all_questions = await stored.QuestionRecords(self.records).questions(
             project, state=request.state, to=request.to, task=request.task
         )
+        rule = await self._rule(read.statements)
+        await rule.learn([one.to for one in all_questions])
         resources = await self._task_resources(
             {project: {one.task for one in all_questions if one.task}}
         )
@@ -8131,22 +8134,21 @@ class Orch(AppPlugin[OrchSettings]):
             one
             for one in all_questions
             if read.allows(_task_resource_or_project(one.project, one.task, resources))
+            and (rule.question_is_theirs(one) if request.who == "me" else rule.sees_question(one))
         ]
-        return Questions(project=project, questions=[_question(one) for one in found])
+        return Questions(project=project, questions=[_question(one, rule) for one in found])
 
     async def get_question(self, request: GetQuestionRequest) -> AQuestion:
         """One question with everything about it: its thread, and the tasks and features it
         names. It reads: nothing changes."""
         project = await self._project(request.project)
         questions = stored.QuestionRecords(self.records)
-        found = await questions.question(project, request.key)
-        if found is None:
-            raise DoesNotExist(f"There is no question called {request.key!r} in {project!r}")
+        found, rule = await self._their_question(project, request.key)
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
         return AQuestion(
-            question=_question(found),
+            question=_question(found, rule),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
@@ -8408,30 +8410,42 @@ class Orch(AppPlugin[OrchSettings]):
                 hosts=[],
                 updated_at=self.clock.now(),
             )
-        # (Only what is asked of the humans: a question a manager is asked waits on that agent,
-        # not on a person. Blocking first, then newest first: what blocks an agent today is what
-        # a person reads first, and the rest are the most recent asks. The records carry the
-        # times the shape does not, so the inbox reads them itself.)
+        # (A question an agent is asked waits on that agent, not on a person, so it isn't here.
+        # Blocking first, then newest first: what blocks an agent today is what a person reads
+        # first, and the rest are the most recent asks. The records carry the times the shape
+        # does not, so the inbox reads them itself.)
         open_questions = await stored.QuestionRecords(self.records).questions(
-            project, state=QuestionState.OPEN, to="humans"
+            project, state=QuestionState.OPEN
         )
+        open_actions = await acted.ActionRecords(self.records).actions(
+            project, state=ActionState.OPEN
+        )
+        rule = await self._rule(read.statements)
+        await rule.learn(
+            [*(one.to for one in open_questions), *(one.assignee for one in open_actions)]
+        )
+        mine = who == "me"
         inbox_resources = {(project, one.key): _task_resource_of(one) for one in tasks}
         questions = [
-            _question(one)
+            _question(one, rule)
             for one in sorted(
                 [
                     one
                     for one in open_questions
                     if _readable_task(read, one.project, one.task, inbox_resources)
+                    and not rule.waits_on_an_agent(one.to)
+                    and (rule.question_is_theirs(one) if mine else rule.sees_question(one))
                 ],
                 key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )
         ]
         to_do = await self._actions_of(
             project,
-            await acted.ActionRecords(self.records).actions(project, state=ActionState.OPEN),
+            open_actions,
             inbox_resources,
             read,
+            rule,
+            mine=mine,
         )
         stored_agents = await stored.AgentRecords(self.records).agents()
         agents = await self._agent_lines(self.service, visibility, stored_agents)
@@ -8461,20 +8475,15 @@ class Orch(AppPlugin[OrchSettings]):
                 and line.models_out_until - now > MODEL_OUT_ASK_AFTER
                 and await asks_here(line, owners.get(line.name))
             ):
-                actions.append(
-                    _model_action(project, line, line.models_out_until, owners.get(line.name))
-                )
+                ask = _model_action(project, line, line.models_out_until, owners.get(line.name))
+                await rule.learn([ask.assignee])
+                theirs = rule.action_is_theirs(project, ask.assignee)
+                if theirs or (rule.oversees and not mine):
+                    actions.append(ask.model_copy(update={"for_me": theirs}))
         to_do = to_do.model_copy(update={"actions": actions})
 
-        if who == "me":
-            rule = _OwnRule(service, principal, visibility, policy_checked)
-            await rule.setup()
-            if not rule.may_answer(project):
-                questions = []
-            merge = rule.merge(project, merge)
-            to_do = to_do.model_copy(
-                update={"actions": await rule.actions(project, list(to_do.actions))}
-            )
+        if mine and not rule.allows(project, "decide.merge"):
+            merge = merge.model_copy(update={"ready": [], "coming": [], "held": [], "done": []})
         answers: list[MentionAnswer] = []
         asked_by = _by(_caller()).name
         for run in await stored.MentionRunRecords(self.records).answered_for(
@@ -8528,15 +8537,13 @@ class Orch(AppPlugin[OrchSettings]):
         visible = {one.name for one in projects if read.may_see(res.project(one.name))}
         if not visible or (policy_checked and not read.statements):
             return Waiting(lines=[], updated_at=now)
-        rule = _OwnRule(service, principal, visibility, policy_checked)
-        await rule.setup()
         lines: list[WaitingLine] = []
-        # (Open questions asked of people and open actions: the state is in the query, and only
-        # the projects the caller may see are asked for.)
+        # (Open questions and open actions: the state is in the query, and only the projects the
+        # caller may see are asked for. Whose they are is the rule's to say.)
         stored_questions = await self.records.list(
             stored.Question,
             RecordQuery(
-                where={"to": "humans", "state": QuestionState.OPEN},
+                where={"state": QuestionState.OPEN},
                 among={"project": frozenset(visible)},
             ),
         )
@@ -8547,6 +8554,14 @@ class Orch(AppPlugin[OrchSettings]):
                 among={"project": frozenset(visible)},
             ),
         )
+        rule = await self._rule(read.statements)
+        await rule.learn(
+            [*(one.to for one in stored_questions), *(one.assignee for one in stored_actions)]
+        )
+        stored_questions = [one for one in stored_questions if rule.question_is_theirs(one)]
+        stored_actions = [
+            one for one in stored_actions if rule.action_is_theirs(one.project, one.assignee)
+        ]
         named_keys = {one.task for one in stored_questions if one.task}
         named_keys.update(
             key for one in stored_actions if (key := one.task or one.after) is not None
@@ -8570,8 +8585,6 @@ class Orch(AppPlugin[OrchSettings]):
                 read, one.project, one.task, resources
             ):
                 continue
-            if not rule.may_answer(one.project):
-                continue
             lines.append(
                 WaitingLine(
                     kind="question",
@@ -8585,7 +8598,7 @@ class Orch(AppPlugin[OrchSettings]):
             )
         # (Open actions, and the model asks of agents whose models are all out.)
         actions: list[tuple[Action, datetime | None]] = [
-            (_action(one), one.created_at)
+            (_action(one, rule), one.created_at)
             for one in stored_actions
             if one.project in visible
             and _readable_task(read, one.project, one.task or one.after, resources)
@@ -8624,28 +8637,24 @@ class Orch(AppPlugin[OrchSettings]):
                                 members.setdefault(member.user, set()).add(member.project)
                         targets = members.get(handle, set())
                 for project in sorted(targets & visible):
-                    actions.append(
-                        (_model_action(project, line, line.models_out_until, owner), None)
-                    )
-        by_project: dict[str, list[Action]] = {}
-        since_of = {(action.project, action.key): since for action, since in actions}
-        for action, _when in actions:
-            by_project.setdefault(action.project, []).append(action)
-        for project, found in by_project.items():
-            due = [one for one in await rule.actions(project, found) if one.when is ActionWhen.NOW]
-            for one in due:
-                since = since_of.get((one.project, one.key))
-                lines.append(
-                    WaitingLine(
-                        kind="action",
-                        key=one.key,
-                        title=one.title,
-                        project=one.project,
-                        blocking=False,
-                        since=since,
-                        task=one.task,
-                    )
+                    ask = _model_action(project, line, line.models_out_until, owner)
+                    await rule.learn([ask.assignee])
+                    if rule.action_is_theirs(project, ask.assignee):
+                        actions.append((ask, None))
+        for one, since in actions:
+            if one.when is not ActionWhen.NOW:
+                continue
+            lines.append(
+                WaitingLine(
+                    kind="action",
+                    key=one.key,
+                    title=one.title,
+                    project=one.project,
+                    blocking=False,
+                    since=since,
+                    task=one.task,
                 )
+            )
         # (Pulls ready to merge: only ready tasks' links are read; no pull is fetched.)
         ready_pairs = {(task.project, task.key) for task in ready_tasks}
         links_by_task: dict[tuple[str, str], list[stored.Link]] = {}
@@ -8675,7 +8684,7 @@ class Orch(AppPlugin[OrchSettings]):
                 continue
             if not _readable_task(read, task.project, task.key, resources):
                 continue
-            if not rule.may_merge(task.project):
+            if not rule.allows(task.project, "decide.merge"):
                 continue
             link = stored.choose_pull(links_by_task.get((task.project, task.key), []))
             if link is None or pull_ref(link.url) is None:
@@ -10527,13 +10536,15 @@ def _principal() -> Principal | None:
     return Principal(kind="human", name=names.make(_name_of(who)))
 
 
-def _question(found: stored.Question) -> Question:
-    """`found` as the operations answer with it."""
+def _question(found: stored.Question, rule: Addressing) -> Question:
+    """`found` as the operations answer with it, to the one `rule` is of."""
     return Question(
         key=found.key,
         project=found.project,
         asked_by=found.asked_by,
         to=found.to,
+        for_me=rule.question_is_theirs(found),
+        returned=rule.returned(found.to),
         title=found.title,
         text=found.text,
         options=found.options,
@@ -10547,8 +10558,8 @@ def _question(found: stored.Question) -> Question:
     )
 
 
-def _action(found: stored.HumanAction) -> Action:
-    """`found` as the operations answer with it."""
+def _action(found: stored.HumanAction, rule: Addressing) -> Action:
+    """`found` as the operations answer with it, to the one `rule` is of."""
     return Action(
         key=found.key,
         project=found.project,
@@ -10558,6 +10569,9 @@ def _action(found: stored.HumanAction) -> Action:
         after=found.after,
         task=found.task,
         assignee=found.assignee,
+        made_by=found.made_by,
+        for_me=rule.action_is_theirs(found.project, found.assignee),
+        returned=rule.returned(found.assignee),
         state=found.state,
         result=found.result,
     )

@@ -59,6 +59,8 @@ from udl.errors import DoesNotExist, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
 from udl.interfaces.security import credentialless_is_owner
+from udl.people.principals import Principal as Caller
+from udl.people.principals import PrincipalKind
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
 from udl.plugins.apps.orch import choosing, managers, names
 from udl.plugins.apps.orch import fallback as models
@@ -69,6 +71,8 @@ from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import stacking as stack
 from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
+from udl.plugins.apps.orch.actions import ActionRecords
+from udl.plugins.apps.orch.addressing import Addressing
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AnAgentEvent, ManagerPowers, SessionState, an_event
 from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
@@ -78,6 +82,8 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     QUEUED,
     READY,
+    ActionState,
+    ActionWhen,
     GatePurpose,
     GateState,
     MergeList,
@@ -1007,7 +1013,6 @@ class Dispatcher:
         powers = await self._powers_of(agent)
         tasks = stored.TaskRecords(self._records)
         sessions = stored.SessionRecords(self._records)
-        questions = stored.QuestionRecords(self._records)
         found: list[str] = []
         for name in reports:
             if (
@@ -1046,18 +1051,52 @@ class Dispatcher:
                             f"against the task's spec, then `orch_review_task` with `approve` or "
                             f"`changes` and the reasons."
                         )
-        if powers.answer:
-            for project in await self._projects_of_any():
-                for one in await questions.questions(
-                    project, state=QuestionState.OPEN, to=agent.name
-                ):
-                    found.append(
-                        f'answer: {one.asked_by} asked {one.key} "{one.title}" about '
-                        f"{project}:{one.task} (project {project}). Answer it (`orch_answer`) only "
-                        f"where the spec or a recorded decision covers it, and say which; else "
-                        f"escalate it (`orch_escalate`)."
-                    )
+        for project in await self._projects_of_any():
+            found.extend(await self._asked_of(agent.name, project, manages=True))
         return found
+
+    async def _asked_of(self, name: str, project: str, *, manages: bool = False) -> list[str]:
+        """The open questions and to-dos of `project` that are for the agent `name`, by its name
+        or a group or role it is in (45.55), as the lines its turn is told. One that `manages`
+        may pass a question up; any other says in its thread why it cannot answer."""
+        open_questions = await stored.QuestionRecords(self._records).questions(
+            project, state=QuestionState.OPEN
+        )
+        open_actions = await ActionRecords(self._records).actions(project, state=ActionState.OPEN)
+        if not open_questions and not open_actions:
+            return []
+        rule = Addressing(
+            self._service,
+            Caller(kind=PrincipalKind.AGENT, name=name),
+            statements=(),
+            checked=True,
+            now=self._clock.now(),
+        )
+        await rule.setup()
+        await rule.learn(
+            [*(one.to for one in open_questions), *(one.assignee for one in open_actions)]
+        )
+        otherwise = (
+            "escalate it (`orch_escalate`)"
+            if manages
+            else "say in its thread why you cannot (`orch_reply`)"
+        )
+        return [
+            *(
+                f'answer: {one.asked_by or "udl"} asked {one.key} "{one.title}" about '
+                f"{project}:{one.task} (project {project}). Answer it (`orch_answer`) only "
+                f"where the spec or a recorded decision covers it, and say which; else "
+                f"{otherwise}."
+                for one in open_questions
+                if rule.question_is_theirs(one)
+            ),
+            *(
+                f'do: {one.key} "{one.title}" (project {project}) is for you. Read it with '
+                f"`orch_list_actions`, and say what came of it with `orch_finish_action`."
+                for one in open_actions
+                if one.when is ActionWhen.NOW and rule.action_is_theirs(project, one.assignee)
+            ),
+        ]
 
     async def _reaching(self, agent: stored.Agent) -> None:
         """Check `agent`'s host, then wait: an agent whose host does not answer is `offline`, so no
@@ -1796,7 +1835,13 @@ class Dispatcher:
             if note is not None:
                 prompt = handover(task, note, prompt=prompt)
                 kind = "changed"
-            ran = await self._turn(agent, session, prompt)
+            asks = await self._asked_of(agent.name, task.project)
+            told = "\n".join(f"- {one}" for one in asks)
+            ran = await self._turn(
+                agent,
+                session,
+                f"{prompt}\n\nThis waits on you as well:\n\n{told}" if asks else prompt,
+            )
             if ran is None:
                 return WorkResult(
                     spoke=spoke

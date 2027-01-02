@@ -652,7 +652,10 @@ class HumanAction(Record):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`user:<handle>`), or None."""
+    """Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`), a
+    group (`group:<name>`), or None for everybody who may write."""
+    made_by: str = ""
+    """Who made it: an agent's name, or `user:<handle>` (empty: udl itself, or before 45.55)."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: Markdown | None = None
@@ -720,7 +723,7 @@ class Question(Record):
     is.
 
     Its key is `Q-<n>` of its project's counter, and it is unique by it. `to` is who it is asked
-    of — an agent's name, or `humans` — and `task` is the task it was asked in, which a blocking
+    of (an address, orch.addressing), and `task` is the task it was asked in, which a blocking
     question moves to `blocked` (its `blocked_on` is the question's key) until it is answered or
     closed. Its thread is its `Message`s."""
 
@@ -735,7 +738,8 @@ class Question(Record):
     asked_by: str = ""
     """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
-    """Who it is asked of: an agent's name (its manager), or `humans`."""
+    """Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role
+    (`role:<name>`) or a group (`group:<name>`)."""
     title: Title
     """What it is, in a line."""
     text: Markdown = ""

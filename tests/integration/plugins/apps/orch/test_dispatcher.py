@@ -46,6 +46,7 @@ from udl.hosts.shell import Host, HostShell
 from udl.hub.config import HubSettings
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
+from udl.people.records import Group, GroupMember
 from udl.plugins.apps.base import (
     AppContext,
     AppEvent,
@@ -94,6 +95,7 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    HumanAction,
     LinkRecords,
     NoteRecords,
     Project,
@@ -780,6 +782,32 @@ async def test_the_first_prompt_names_the_task_and_says_to_call_my_task(
     assert "F-1.1" in PROMPTS[0]
     assert "orch_my_task" in PROMPTS[0]
     assert "orch_ready" in PROMPTS[0]
+
+
+async def test_an_agent_is_told_what_is_asked_of_it_and_nothing_of_anothers(
+    service: UDLService,
+) -> None:
+    """(45.55: a question or a to-do for one agent reaches it with its next turn, and a group's
+    reaches each agent in it. What is for somebody else is not said.)"""
+    records = AppRecords(service.db)
+    await service.db.upsert_record(Group(workspace="default", name="builders"))
+    await service.db.upsert_record(
+        GroupMember(workspace="default", group="builders", member=f"agent:{AGENT}")
+    )
+    for key, to in {"Q-71": AGENT, "Q-72": "group:builders", "Q-73": "humans"}.items():
+        await records.save(Question(project="udl", key=key, title=f"Asked as {key}", to=to))
+    for key, to in {"A-71": AGENT, "A-72": "user:kim", "A-73": None}.items():
+        await records.save(HumanAction(project="udl", key=key, title=f"Do {key}", assignee=to))
+
+    await ran(service, clock=FakeClock())
+
+    assert "Asked as Q-71" in PROMPTS[0]
+    assert "Asked as Q-72" in PROMPTS[0]
+    assert "Do A-71" in PROMPTS[0]
+    assert "orch_answer" in PROMPTS[0]
+    assert "orch_finish_action" in PROMPTS[0]
+    for hidden in ("Q-73", "A-72", "A-73"):
+        assert hidden not in PROMPTS[0]
 
 
 async def test_what_the_runner_says_is_the_transcript(service: UDLService) -> None:

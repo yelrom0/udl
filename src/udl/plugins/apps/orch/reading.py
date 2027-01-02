@@ -16,7 +16,7 @@ from uuid import uuid4
 
 # Local Imports
 from udl.config import data_dir
-from udl.db.models import JsonObject
+from udl.db.models import JsonObject, utcnow
 from udl.errors import UDLError
 from udl.people.grants import statements_for
 from udl.people.policy import evaluate
@@ -24,6 +24,7 @@ from udl.people.principals import OWNER, Principal, PrincipalKind, current_princ
 from udl.plugins.ai.base import ChatMessage, ChatRole, ToolCall, ToolSpec
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.addressing import rule_for
 from udl.plugins.apps.orch.models import NoteKind, OwnerKind
 
 if TYPE_CHECKING:
@@ -335,6 +336,10 @@ async def item_detail(
 
             found_action = await acted.ActionRecords(records).action(project, key)
             if found_action is None:
+                return ""
+            rule = await rule_for(service, now=utcnow())
+            await rule.learn([found_action.assignee])
+            if not rule.sees_action(found_action):
                 return ""
             head = f"Action {found_action.key}: {found_action.title}"
             spec = found_action.text

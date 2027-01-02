@@ -1368,7 +1368,14 @@ class Action(_Model):
     agent: Name | None = None
     """The agent it is about, when it is about one (44.2's model ask)."""
     assignee: str | None = None
-    """The person it is for (`user:<handle>`), or None for whoever picks it up."""
+    """Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a
+    group (`group:<name>`), or None for whoever picks it up."""
+    made_by: str = ""
+    """Who made it: an agent's name, or `user:<handle>` (empty: udl itself)."""
+    for_me: bool = False
+    """Whether it is for the one who asked for it (directly, by a role, or in a group)."""
+    returned: bool = False
+    """Whether whoever it was for is not here any more, so that it is everybody's again."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: Markdown | None = None
@@ -1391,7 +1398,8 @@ class SetActionRequest(_Model):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`user:<handle>`)."""
+    """Who it is for: a person (`user:<handle>`), an agent's name, a role (`role:<name>`) or a
+    group (`group:<name>`). None: everybody who may write."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -1404,7 +1412,10 @@ class ListActionsRequest(_Model):
     when: ActionWhen | None = None
     """Only the actions due at this time (None: now, after and later)."""
     assignee: str | None = None
-    """Only the actions of this person (`user:<handle>`)."""
+    """Only the actions for exactly this person, agent, role or group."""
+    who: Literal["me", "all"] = "all"
+    """`me`: only what is for the one who asks. `all`: what they made too, and for an owner or
+    admin of the workspace what is for anybody."""
     project: Name | None = None
     """The project they are of (None: the only one, while udl has one)."""
 
@@ -1487,7 +1498,7 @@ class Question(_Model):
     """Something an agent cannot answer itself (28.1): what it asked, of whom, and what came of
     it.
 
-    `to` is an agent's name (its manager, when that manager may answer) or `humans`; `blocking`
+    `to` is who it is asked of (`humans`: everybody who may answer); `blocking`
     says whether the task it was asked in waits for the answer. Its thread is its `Message`s."""
 
     key: Key
@@ -1497,7 +1508,12 @@ class Question(_Model):
     asked_by: str = ""
     """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
-    """Who it is asked of: an agent's name (its manager), or `humans`."""
+    """Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role
+    (`role:<name>`) or a group (`group:<name>`)."""
+    for_me: bool = False
+    """Whether it is asked of the one who reads it (directly, by a role, or in a group)."""
+    returned: bool = False
+    """Whether whoever it was asked of is not here any more, so that it is everybody's again."""
     title: Title
     """What it is, in a line."""
     text: Markdown = ""
@@ -1572,6 +1588,10 @@ class AskRequest(_Model):
     """The other tasks it is about (the answer is written on each)."""
     features: list[Key] = Field(default_factory=list[Key])
     """The features it is about (the answer is written on each)."""
+    to: str | None = None
+    """Who it is asked of: `humans`, a person (`user:<handle>`), an agent's name, a role
+    (`role:<name>`) or a group (`group:<name>`); only they see it. None: an agent's question
+    goes to its manager when that one may answer, and any other to `humans`."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -1583,6 +1603,8 @@ class BlockRequest(_Model):
     """The task that cannot go on."""
     reason: Markdown
     """What is needed, and why the agent cannot do it itself."""
+    to: str | None = None
+    """Who it is asked of, as `orch_ask` takes it."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -1648,7 +1670,11 @@ class ListQuestionsRequest(_Model):
     state: QuestionState | None = QuestionState.OPEN
     """Only the questions in this state (None: every state)."""
     to: str | None = None
-    """Only the questions asked of this: an agent's name, or `humans`."""
+    """Only the questions asked of exactly this: `humans`, a person, an agent, a role or a
+    group."""
+    who: Literal["me", "all"] = "all"
+    """`me`: only what is asked of the one who reads. `all`: what they asked too, a manager
+    what its agents asked, and an owner or admin of the workspace every question."""
     task: Key | None = None
     """Only the questions asked in this task."""
     project: Name | None = None

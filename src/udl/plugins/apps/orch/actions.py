@@ -30,6 +30,7 @@ from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names, transitions
 from udl.plugins.apps.orch import queue as queues
+from udl.plugins.apps.orch.addressing import HUMANS, normalize
 from udl.plugins.apps.orch.corrections import in_a_line, with_why
 from udl.plugins.apps.orch.events import (
     ACTION_DROPPED,
@@ -233,10 +234,11 @@ async def set_action(
     after: str | None = None,
     task: str | None = None,
     assignee: str | None = None,
+    made_by: str = "",
 ) -> HumanAction:
     """Add an action to `project`, with the next `A-` number. Raises DoesNotExist when the
     project is not there, and NotAllowed for a `when` that does not match what it waits for, or
-    for an assignee that is an agent (an action is a person's)."""
+    for an assignee that names nobody."""
     planned = await plan_action(
         actions,
         project=project,
@@ -246,6 +248,7 @@ async def set_action(
         after=after,
         task=task,
         assignee=assignee,
+        made_by=made_by,
     )
     return await actions.save_action(planned)
 
@@ -285,6 +288,7 @@ async def plan_action(
     after: str | None = None,
     task: str | None = None,
     assignee: str | None = None,
+    made_by: str = "",
 ) -> HumanAction:
     """The action `set_action` would store, with its `A-` number already claimed, and not
     stored: what a caller that writes a task in one batch carries in it (28.2's review: a
@@ -299,9 +303,7 @@ async def plan_action(
     for named in (task, after):
         if named is not None and await tasks.task(project, named) is None:
             raise DoesNotExist(f"There is no task called {named!r} in {project!r}")
-    if assignee is not None:
-        assignee = names.normalize(assignee)
-        _check_person(assignee)
+    to = normalize(assignee)
     number = await Counters(actions.records).claim(project, ACTIONS)
     return HumanAction(
         project=project,
@@ -311,7 +313,8 @@ async def plan_action(
         when=due,
         after=after,
         task=task,
-        assignee=assignee,
+        assignee=None if to == HUMANS else to,
+        made_by=made_by,
     )
 
 
@@ -327,20 +330,6 @@ def _check_when(when: ActionWhen, *, after: str | None) -> None:
         raise NotAllowed(
             f"An action that is {when.value} does not wait for a task",
             hint="Only an action `after` a task names one.",
-        )
-
-
-def _check_person(assignee: str) -> None:
-    """Raises NotAllowed when `assignee` is not a person (`user:<handle>`)."""
-    if not names.is_person(assignee):
-        raise NotAllowed(
-            f"An action is a person's: {assignee!r} is an agent's name",
-            hint=f"Assign it to {names.PREFIX}<handle>, or to nobody.",
-        )
-    if not (names.handle(assignee) or "").strip():
-        raise NotAllowed(
-            f"An action is a person's: {assignee!r} has no name",
-            hint=f"Assign it to {names.PREFIX}<handle>, or to nobody.",
         )
 
 
