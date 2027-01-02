@@ -20,6 +20,7 @@ import contextlib
 import logging
 import re
 import traceback
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -719,6 +720,9 @@ class WorkspaceRuntimes:
         self._runtimes: dict[str, AutomationRuntime] = {}
         self._stops: dict[str, asyncio.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # (One start or stop of a workspace at a time: a second start would hide the first
+        # runtime, which nothing could stop any more, and a stop would miss one that is starting.)
+        self._changing: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
@@ -921,58 +925,62 @@ class WorkspaceRuntimes:
             self._recovered(name)
 
     async def _start_runtime(self, name: str) -> None:
-        service = await self.services.get(name)
-        runtime = AutomationRuntime(service)
-        stop = asyncio.Event()
-        failure: BaseException | None = None
-        self._runtimes[name] = runtime
-        self._stops[name] = stop
+        async with self._changing[name]:
+            if name in self._tasks:
+                return
+            service = await self.services.get(name)
+            runtime = AutomationRuntime(service)
+            stop = asyncio.Event()
+            failure: BaseException | None = None
+            self._runtimes[name] = runtime
+            self._stops[name] = stop
 
-        async def run() -> None:
-            nonlocal failure
+            async def run() -> None:
+                nonlocal failure
+                try:
+                    async with runtime:
+                        await stop.wait()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - reported once by reconcile
+                    failure = e
+                    runtime.ready.set()
+                finally:
+                    self._runtimes.pop(name, None)
+                    self._stops.pop(name, None)
+                    self._tasks.pop(name, None)
+
+            self._tasks[name] = asyncio.create_task(run(), name=f"udl workspace {name} runtime")
             try:
-                async with runtime:
-                    await stop.wait()
-            except asyncio.CancelledError:
+                await runtime.ready.wait()
+            except BaseException:
+                stop.set()
+                task = self._tasks.get(name)
+                if task is not None and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+                self._runtimes.pop(name, None)
+                self._stops.pop(name, None)
+                self._tasks.pop(name, None)
                 raise
-            except Exception as e:  # noqa: BLE001 - reported once by reconcile
-                failure = e
-                runtime.ready.set()
+            if failure is not None:
+                raise failure
+
+    async def _stop_runtime(self, name: str) -> None:
+        async with self._changing[name]:
+            stop = self._stops.get(name)
+            task = self._tasks.get(name)
+            try:
+                if stop is not None:
+                    stop.set()
+                if task is not None:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
             finally:
                 self._runtimes.pop(name, None)
                 self._stops.pop(name, None)
                 self._tasks.pop(name, None)
-
-        self._tasks[name] = asyncio.create_task(run(), name=f"udl workspace {name} runtime")
-        try:
-            await runtime.ready.wait()
-        except BaseException:
-            stop.set()
-            task = self._tasks.get(name)
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-            self._runtimes.pop(name, None)
-            self._stops.pop(name, None)
-            self._tasks.pop(name, None)
-            raise
-        if failure is not None:
-            raise failure
-
-    async def _stop_runtime(self, name: str) -> None:
-        stop = self._stops.get(name)
-        task = self._tasks.get(name)
-        try:
-            if stop is not None:
-                stop.set()
-            if task is not None:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-        finally:
-            self._runtimes.pop(name, None)
-            self._stops.pop(name, None)
-            self._tasks.pop(name, None)
 
     async def stop(self, name: str) -> None:
         """Stop the workspace's runtime, if it has one."""

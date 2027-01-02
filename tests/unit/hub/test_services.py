@@ -19,6 +19,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 # Package Imports
@@ -31,6 +32,7 @@ from support.threads import aiosqlite_workers
 from udl.automations.events import EventRecord
 from udl.automations.models import SetActionRequest, SetScheduleRequest
 from udl.automations.runtime import (
+    AutomationRuntime,
     AutomationState,
     RuntimeStatus,
     WorkspaceRuntimeStatus,
@@ -694,6 +696,95 @@ async def test_stopping_cancels_a_reconcile_that_hangs(
         await asyncio.wait_for(runtimes.__aenter__(), timeout=2)
         await asyncio.wait_for(entered.wait(), timeout=2)
         await asyncio.wait_for(runtimes.__aexit__(None, None, None), timeout=1)
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+def _runtime_tasks() -> list[str]:
+    """The workspaces whose automations run now, one entry for each runtime."""
+    names = [task.get_name() for task in asyncio.all_tasks()]
+    return sorted(name for name in names if name.startswith("udl workspace "))
+
+
+async def test_two_passes_at_once_start_each_workspace_once(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    """45.58: each pass started the workspace, and the first of the two was never stopped."""
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), plugins(), clock=clock)
+    await seed_workspaces(services, Workspace(name="a"), Workspace(name="b"))
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        await asyncio.gather(runtimes.reconcile(), runtimes.reconcile(), runtimes.reconcile())
+        assert _runtime_tasks() == ["udl workspace a runtime", "udl workspace b runtime"]
+        await asyncio.gather(runtimes.stop("a"), runtimes.stop("a"))
+        assert _runtime_tasks() == ["udl workspace b runtime"]
+        await runtimes.stop("b")
+        assert _runtime_tasks() == []
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_stop_during_a_start_leaves_nothing_running(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), plugins(), clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    runtimes = WorkspaceRuntimes(services)
+    asked = asyncio.Event()
+    go_on = asyncio.Event()
+    get = services.get
+
+    async def slow(name: str) -> UDLService:
+        asked.set()
+        await go_on.wait()
+        return await get(name)
+
+    monkeypatch.setattr(services, "get", slow)
+    try:
+        starting = asyncio.create_task(runtimes.reconcile())
+        await asyncio.wait_for(asked.wait(), timeout=5)
+        stopping = asyncio.create_task(runtimes.stop("a"))
+        await asyncio.sleep(0)
+        go_on.set()
+        await asyncio.gather(starting, stopping)
+        assert _runtime_tasks() == []
+        assert runtimes.runtimes == {}
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
+async def test_a_stop_that_takes_too_long_ends_the_runtime(
+    tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), plugins(), clock=clock)
+    await seed_workspaces(services, Workspace(name="a"))
+    runtimes = WorkspaceRuntimes(services)
+    leave = AutomationRuntime.__aexit__
+
+    async def slow(
+        self: AutomationRuntime,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await leave(self, exc_type, exc, tb)
+
+    try:
+        await runtimes.reconcile()
+        monkeypatch.setattr(AutomationRuntime, "__aexit__", slow)
+        runtimes.workspace_timeout = 0.05
+        await asyncio.wait_for(runtimes.stop("a"), timeout=5)
+        assert _runtime_tasks() == []
+        assert runtimes.runtimes == {}
     finally:
         await services.close_all()
         await services.hub.close()
