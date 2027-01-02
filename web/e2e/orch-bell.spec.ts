@@ -63,12 +63,13 @@ test("a question counts at its own icon and not at the bell, as it's asked and a
 	const held = await holdInbox(page);
 	await gotoWorkspace(page, "/ui/");
 	await seeded(page);
-	await held.held;
 	// (The bell is drawn before the inbox answers, and says 0 until it does: the expected count
 	// is worked out from the new page's own answer, and the bell's own read is waited for with a
 	// poll that can fail — the page's read and the bell's are two POSTs, so the poll is what
 	// waits.)
 	await gotoWorkspace(page, "/ui/p/orch/inbox");
+	// (The page's own read: the start page asks nothing of the inbox, 45.56.)
+	await held.held;
 	const said = await inbox(page);
 	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
