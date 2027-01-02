@@ -102,6 +102,12 @@ _LIST_ITEM: Final = re.compile(r"^\s*(?:(\d+)\.|[-*])\s+(.*)$")
 """A numbered or bulleted line of a status list."""
 _BOLD: Final = re.compile(r"^\*\*(.+?)\*\*\s*(.*)$")
 """`**<the bold part>** <what follows it>`."""
+_STATUS_BESIDE: Final = re.compile(
+    rf"^\*\*(.+?)\*\*\s*(?:[-\u2013\u2014:\u2192]\s*)?\*\*\s*({_WORDS})\s*[.!]?\s*\*\*",
+    re.IGNORECASE,
+)
+"""`**<what the item is>** **<STATUS>**`: the status is the whole of a bold part of its own,
+right behind the item (45.54)."""
 _STATUS_FIRST: Final = re.compile(rf"^({_WORDS})\s*(?:\([^)]*\))?\s*:\s*(.*)$", re.IGNORECASE)
 """`<STATUS>: <what the item is>`, how a new-issues list writes one."""
 _STATUS_AFTER: Final = re.compile(rf"^(.*?):\s*({_WORDS})\b", re.IGNORECASE)
@@ -517,7 +523,8 @@ def _cells(line: str) -> list[str]:
 
 def _listed_items(lines: list[str]) -> list[ReviewItem]:
     """The items of a numbered or bulleted list, each written `<the item>: <STATUS>` (an
-    earlier item) or `<STATUS>: <the item>` (a new issue), in bold or not.
+    earlier item) or `<STATUS>: <the item>` (a new issue), in bold or not, or
+    `**<the item>** **<STATUS>**`.
 
     A bold label with no status in it (`- **Nit:** ...`) is an item too: the bot listed it, and
     only an item it calls fixed is one udl may forget."""
@@ -527,6 +534,11 @@ def _listed_items(lines: list[str]) -> list[ReviewItem]:
         if found is None:
             continue
         number, rest = found[1] or "", found[2].strip()
+        beside = _STATUS_BESIDE.match(rest)
+        if beside is not None:
+            text, status = beside[1].strip(), _status(beside[2])
+            items.append(ReviewItem(number=number, text=text, status=status))
+            continue
         plain = rest.replace("**", "").strip()
         first = _STATUS_FIRST.match(plain)
         if first is not None:
