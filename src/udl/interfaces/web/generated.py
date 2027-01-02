@@ -15,6 +15,7 @@ test's API routes (the OpenAPI schema's) do not list it.
 
 # System Imports
 import logging
+import threading
 from collections.abc import Iterable, Mapping
 from typing import Final, Literal, Protocol, cast
 
@@ -42,6 +43,8 @@ log = logging.getLogger(__name__)
 
 UDL: Final = "udl"
 """The pseudo-plugin udl's own operations are listed under."""
+_DRAWING: Final = threading.Lock()
+"""Held while the JSON is put together, so that loads at the same moment draw a schema once."""
 
 
 class _Frozen(BaseModel):
@@ -175,12 +178,16 @@ def generated(
     hub_ops: Mapping[str, Operation] | None = None,
 ) -> GeneratedUI:
     """The generated UI's JSON: udl's own operations under `udl`, then each plugin's, with its
-    settings form, its accounts and its event types; on a hub, the four hub pages."""
-    found = [_of_udl(ops, plugins)]
-    for info, cls in plugins.entries():
-        found.append(_of_plugin(info, cls, ops, plugins))
-    if hub_ops is not None:
-        found.extend(_hub_pages(hub_ops))
+    settings form, its accounts and its event types; on a hub, the four hub pages.
+
+    The first one after a start draws every schema, which takes about a second: call it in a
+    thread, not on the event loop. The others wait for it, and then find the schemas drawn."""
+    with _DRAWING:
+        found = [_of_udl(ops, plugins)]
+        for info, cls in plugins.entries():
+            found.append(_of_plugin(info, cls, ops, plugins))
+        if hub_ops is not None:
+            found.extend(_hub_pages(hub_ops))
     return GeneratedUI(plugins=found)
 
 

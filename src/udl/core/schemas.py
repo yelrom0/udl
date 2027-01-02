@@ -10,6 +10,7 @@ generated UI is given (GET /ui/generated.json), and what 17.4's schema routes wi
 """
 
 # System Imports
+from functools import cache
 from typing import Final, cast
 
 # Package Imports
@@ -54,6 +55,8 @@ def inlined(schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return found
 
 
+@cache
 def model_schema(model: type[BaseModel]) -> dict[str, JsonValue]:
-    """`model`'s schema, its `$defs` inlined."""
+    """`model`'s schema, its `$defs` inlined. It is drawn once and kept, since a model's never
+    changes (45.63): read it, don't change it."""
     return inlined(json_schema(model))

@@ -21,6 +21,7 @@ revalidated each load, by its ETag.
 """
 
 # System Imports
+import asyncio
 import hashlib
 from collections.abc import Mapping
 from pathlib import Path
@@ -134,10 +135,14 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
         await authenticate(request.app.state.settings, request, tokens=tokens_for_request(request))
         service = request.app.state.service
         hub_ops = hub_operations() if settings.hub.enabled else None
-        body = generated(service.operations, service.registry, hub_ops).model_dump_json(
-            by_alias=True
-        )
-        etag = f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
+
+        def drawn() -> tuple[str, str]:
+            found = generated(service.operations, service.registry, hub_ops)
+            body = found.model_dump_json(by_alias=True)
+            return body, f'"{hashlib.sha256(body.encode()).hexdigest()[:32]}"'
+
+        # (In a thread: the first one after a start takes about a second — 45.63.)
+        body, etag = await asyncio.to_thread(drawn)
         if_none_match = request.headers.get("if-none-match")
         if if_none_match is not None and etag in {
             part.strip() for part in if_none_match.split(",")
